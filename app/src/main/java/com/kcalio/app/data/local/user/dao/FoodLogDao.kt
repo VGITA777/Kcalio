@@ -58,6 +58,15 @@ data class DailySummaryRow(
     val entryCount: Int,
 )
 
+data class RecentFoodTimestampRow(
+    @ColumnInfo(name = "food_id")
+    val foodId: Long,
+    @ColumnInfo(name = "last_logged_at")
+    val lastLoggedAt: Long,
+    @ColumnInfo(name = "last_log_id")
+    val lastLogId: Long,
+)
+
 @Dao
 interface FoodLogDao {
 
@@ -88,6 +97,61 @@ interface FoodLogDao {
         """
     )
     fun observeLogsForDate(dateIso: String): Flow<List<FoodLogWithSourceRow>>
+
+    @Query(
+        """
+        SELECT
+            fl.id,
+            fl.date_iso,
+            fl.meal_slot,
+            fl.food_name,
+            fl.grams,
+            fl.kcal,
+            fl.protein_g,
+            fl.carbs_g,
+            fl.fat_g,
+            fl.ai_source,
+            fl.notes,
+            flcat.catalog_food_id,
+            flcust.custom_food_id,
+            fl.created_at,
+            fl.updated_at
+        FROM food_logs fl
+        LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
+        LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+        WHERE fl.deleted_at IS NULL
+          AND fl.date_iso = :dateIso
+        ORDER BY fl.created_at ASC, fl.id ASC
+        """
+    )
+    suspend fun getActiveLogsWithSourcesForDate(dateIso: String): List<FoodLogWithSourceRow>
+
+    @Query(
+        """
+        SELECT s.catalog_food_id AS food_id, MAX(fl.created_at) AS last_logged_at, MAX(fl.id) AS last_log_id
+        FROM food_log_catalog_sources s
+        CROSS JOIN food_logs fl ON fl.id = s.food_log_id
+        WHERE fl.deleted_at IS NULL
+        GROUP BY s.catalog_food_id
+        ORDER BY last_logged_at DESC, last_log_id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentCatalogFoodRows(limit: Int = 50): List<RecentFoodTimestampRow>
+
+    @Query(
+        """
+        SELECT s.custom_food_id AS food_id, MAX(fl.created_at) AS last_logged_at, MAX(fl.id) AS last_log_id
+        FROM food_log_custom_sources s
+        CROSS JOIN food_logs fl ON fl.id = s.food_log_id
+        CROSS JOIN custom_foods cf ON cf.id = s.custom_food_id
+        WHERE fl.deleted_at IS NULL AND cf.deleted_at IS NULL
+        GROUP BY s.custom_food_id
+        ORDER BY last_logged_at DESC, last_log_id DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentCustomFoodRows(limit: Int = 50): List<RecentFoodTimestampRow>
 
     @Query(
         """

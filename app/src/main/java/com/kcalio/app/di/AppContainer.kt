@@ -1,14 +1,18 @@
 package com.kcalio.app.di
 
 import android.content.Context
+import com.kcalio.app.data.local.catalog.CatalogDatabase
+import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
+import com.kcalio.app.data.repository.FoodCatalogRepository
 import com.kcalio.app.data.repository.GoalRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
+import com.kcalio.app.data.repository.RoomFoodCatalogRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.data.repository.WeightRepository
@@ -27,9 +31,11 @@ import kotlinx.coroutines.launch
 
 data class AppDependencies(
     val userDatabase: UserDatabase,
+    val catalogDatabase: CatalogDatabase,
     val userPreferencesStore: UserPreferencesStore,
     val diaryRepository: DiaryRepository,
     val customFoodRepository: CustomFoodRepository,
+    val foodCatalogRepository: FoodCatalogRepository,
     val goalRepository: GoalRepository,
     val weightRepository: WeightRepository,
     val calculateGoalPlanUseCase: CalculateGoalPlanUseCase,
@@ -73,9 +79,17 @@ class AppContainer(
         scope.launch {
             try {
                 val database = UserDatabaseHolder.getDatabase(appContext)
+                val catalogDb = CatalogDatabaseHolder.getDatabase(appContext)
                 val prefsStore = userPreferencesStore
-                val diaryRepo: DiaryRepository = RoomDiaryRepository(database)
+                val diaryRepo: DiaryRepository = RoomDiaryRepository(
+                    database = database,
+                    catalogDatabase = catalogDb,
+                )
                 val customFoodRepo: CustomFoodRepository = RoomCustomFoodRepository(database)
+                val foodCatalogRepo: FoodCatalogRepository = RoomFoodCatalogRepository(
+                    catalogDatabase = catalogDb,
+                    userDatabase = database,
+                )
                 val goalRepo: GoalRepository = RoomGoalRepository(database)
                 val weightRepo: WeightRepository = RoomWeightRepository(database)
                 val calculateUseCase = calculateGoalPlanUseCase
@@ -87,9 +101,11 @@ class AppContainer(
                 )
                 val deps = AppDependencies(
                     userDatabase = database,
+                    catalogDatabase = catalogDb,
                     userPreferencesStore = prefsStore,
                     diaryRepository = diaryRepo,
                     customFoodRepository = customFoodRepo,
+                    foodCatalogRepository = foodCatalogRepo,
                     goalRepository = goalRepo,
                     weightRepository = weightRepo,
                     calculateGoalPlanUseCase = calculateUseCase,

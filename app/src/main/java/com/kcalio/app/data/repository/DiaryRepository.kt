@@ -1,12 +1,15 @@
 package com.kcalio.app.data.repository
 
 import androidx.room3.withWriteTransaction
+import com.kcalio.app.data.local.catalog.CatalogDatabase
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.dao.DailySummaryRow
 import com.kcalio.app.data.local.user.dao.FoodLogWithSourceRow
+import com.kcalio.app.data.local.user.entity.FoodLogCatalogSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogCustomSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogEntity
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
 import com.kcalio.app.domain.model.MealSlot
@@ -39,6 +42,17 @@ interface DiaryRepository {
         notes: String = "",
     ): Long
 
+    suspend fun logCatalogFood(
+        date: LocalDate,
+        mealSlot: MealSlot,
+        catalogFoodId: Long,
+        grams: Double,
+        notes: String = "",
+        catalogFoodOverride: CatalogFoodItem? = null,
+    ): Long
+
+    suspend fun copyYesterdayLogs(targetDate: LocalDate): Int
+
     suspend fun softDeleteLog(logId: Long)
 
     suspend fun undoSoftDeleteLog(logId: Long)
@@ -47,6 +61,7 @@ interface DiaryRepository {
 class RoomDiaryRepository(
     private val database: UserDatabase,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
+    private val catalogDatabase: CatalogDatabase? = null,
 ) : DiaryRepository {
 
     private val foodLogDao = database.foodLogDao()
@@ -165,6 +180,142 @@ class RoomDiaryRepository(
                 )
             )
             logId
+        }
+    }
+
+    override suspend fun logCatalogFood(
+        date: LocalDate,
+        mealSlot: MealSlot,
+        catalogFoodId: Long,
+        grams: Double,
+        notes: String,
+        catalogFoodOverride: CatalogFoodItem?,
+    ): Long {
+        val dateIso = ValidationGuards.requireCanonicalDateIso(date.toString(), "date")
+        ValidationGuards.requirePositiveId(catalogFoodId, "catalogFoodId")
+        ValidationGuards.requirePositiveGrams(grams, "grams")
+        ValidationGuards.requireOptionalText(notes, "notes")
+        val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
+
+        val resolvedFood = if (catalogFoodOverride != null) {
+            require(catalogFoodOverride.id == catalogFoodId) {
+                "catalogFoodOverride.id (${catalogFoodOverride.id}) must match catalogFoodId ($catalogFoodId)"
+            }
+            catalogFoodOverride
+        } else {
+            val entity = catalogDatabase?.catalogDao()?.getById(catalogFoodId)
+                ?: throw NoSuchElementException("Catalog food $catalogFoodId not found")
+            CatalogFoodItem(
+                id = entity.id,
+                name = entity.name,
+                brand = entity.brand,
+                kcalPer100g = entity.kcalPer100g,
+                proteinPer100g = entity.proteinPer100g,
+                carbsPer100g = entity.carbsPer100g,
+                fatPer100g = entity.fatPer100g,
+                defaultServingLabel = entity.defaultServingLabel,
+                defaultServingGrams = entity.defaultServingGrams,
+            )
+        }
+
+        val foodName = ValidationGuards.requireNonBlankText(resolvedFood.name, "foodName")
+        val scale = grams / 100.0
+        val scaledKcal = ValidationGuards.requireNonNegativeNutrition(
+            resolvedFood.kcalPer100g * scale,
+            "kcal",
+        )
+        val scaledProtein = ValidationGuards.requireNonNegativeNutrition(
+            resolvedFood.proteinPer100g * scale,
+            "proteinG",
+        )
+        val scaledCarbs = ValidationGuards.requireNonNegativeNutrition(
+            resolvedFood.carbsPer100g * scale,
+            "carbsG",
+        )
+        val scaledFat = ValidationGuards.requireNonNegativeNutrition(
+            resolvedFood.fatPer100g * scale,
+            "fatG",
+        )
+
+        return database.withWriteTransaction {
+            val logId = foodLogDao.insertLog(
+                FoodLogEntity(
+                    dateIso = dateIso,
+                    mealSlot = mealSlot.name,
+                    foodName = foodName,
+                    grams = grams,
+                    kcal = scaledKcal,
+                    proteinG = scaledProtein,
+                    carbsG = scaledCarbs,
+                    fatG = scaledFat,
+                    aiSource = AiSource.CATALOG.name,
+                    notes = notes,
+                    createdAt = now,
+                    updatedAt = now,
+                    deletedAt = null,
+                )
+            )
+            foodLogDao.insertCatalogSource(
+                FoodLogCatalogSourceEntity(
+                    foodLogId = logId,
+                    catalogFoodId = resolvedFood.id,
+                )
+            )
+            logId
+        }
+    }
+
+    override suspend fun copyYesterdayLogs(targetDate: LocalDate): Int {
+        val targetDateIso = ValidationGuards.requireCanonicalDateIso(targetDate.toString(), "targetDate")
+        val sourceDateIso = ValidationGuards.requireCanonicalDateIso(
+            targetDate.minusDays(1).toString(),
+            "sourceDate",
+        )
+        val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
+
+        return database.withWriteTransaction {
+            val sourceRows = foodLogDao.getActiveLogsWithSourcesForDate(sourceDateIso)
+            if (sourceRows.isEmpty()) {
+                return@withWriteTransaction 0
+            }
+
+            sourceRows.forEachIndexed { idx, source ->
+                val timestamp = now + idx
+                val newLogId = foodLogDao.insertLog(
+                    FoodLogEntity(
+                        id = 0L,
+                        dateIso = targetDateIso,
+                        mealSlot = source.mealSlot,
+                        foodName = source.foodName,
+                        grams = source.grams,
+                        kcal = source.kcal,
+                        proteinG = source.proteinG,
+                        carbsG = source.carbsG,
+                        fatG = source.fatG,
+                        aiSource = source.aiSource,
+                        notes = source.notes,
+                        createdAt = timestamp,
+                        updatedAt = timestamp,
+                        deletedAt = null,
+                    )
+                )
+                if (source.catalogFoodId != null) {
+                    foodLogDao.insertCatalogSource(
+                        FoodLogCatalogSourceEntity(
+                            foodLogId = newLogId,
+                            catalogFoodId = source.catalogFoodId,
+                        )
+                    )
+                } else if (source.customFoodId != null) {
+                    foodLogDao.insertCustomSource(
+                        FoodLogCustomSourceEntity(
+                            foodLogId = newLogId,
+                            customFoodId = source.customFoodId,
+                        )
+                    )
+                }
+            }
+            sourceRows.size
         }
     }
 

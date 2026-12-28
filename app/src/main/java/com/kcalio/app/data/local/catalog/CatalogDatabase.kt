@@ -1,0 +1,16 @@
+package com.kcalio.app.data.local.catalog
+
+import androidx.room3.Database
+import androidx.room3.RoomDatabase
+
+@Database(
+    entities = [
+        CatalogFoodEntity::class,
+        CatalogFoodFts::class,
+    ],
+    version = 1,
+    exportSchema = true,
+)
+abstract class CatalogDatabase : RoomDatabase() {
+    abstract fun catalogDao(): CatalogDao
+}

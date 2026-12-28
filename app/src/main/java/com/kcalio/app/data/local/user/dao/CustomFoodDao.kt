@@ -39,6 +39,14 @@ interface CustomFoodDao {
 
     @Query(
         """
+        SELECT * FROM custom_foods
+        WHERE id IN (:ids) AND deleted_at IS NULL
+        """
+    )
+    suspend fun getActiveByIds(ids: List<Long>): List<CustomFoodEntity>
+
+    @Query(
+        """
         SELECT cf.* FROM custom_foods_fts
         CROSS JOIN custom_foods cf ON cf.id = custom_foods_fts.rowid
         WHERE custom_foods_fts MATCH :sanitizedQuery

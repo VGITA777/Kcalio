@@ -6,6 +6,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import com.kcalio.app.data.local.user.entity.WeightLogEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WeightDao {
@@ -19,6 +20,35 @@ interface WeightDao {
         """
     )
     suspend fun getLatestWeightAsOf(dateIso: String): WeightLogEntity?
+
+    @Query(
+        """
+        SELECT * FROM weight_logs
+        WHERE deleted_at IS NULL
+          AND date_iso BETWEEN :startDateIso AND :endDateIso
+        ORDER BY date_iso DESC
+        """
+    )
+    fun observeWeightsInRange(startDateIso: String, endDateIso: String): Flow<List<WeightLogEntity>>
+
+    @Query(
+        """
+        SELECT * FROM weight_logs
+        WHERE deleted_at IS NULL AND date_iso <= :dateIso
+        ORDER BY date_iso DESC
+        LIMIT 1
+        """
+    )
+    fun observeLatestWeightAsOf(dateIso: String): Flow<WeightLogEntity?>
+
+    @Query(
+        """
+        SELECT * FROM weight_logs
+        WHERE deleted_at IS NULL AND date_iso = :dateIso
+        LIMIT 1
+        """
+    )
+    fun observeWeightForDate(dateIso: String): Flow<WeightLogEntity?>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertWeight(entity: WeightLogEntity)
