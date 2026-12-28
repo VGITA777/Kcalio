@@ -4,12 +4,16 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.kcalio.app.domain.model.ActivityLevel
+import com.kcalio.app.domain.model.AiModelValidation
+import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.Sex
 import com.kcalio.app.domain.model.UserProfilePreferences
 import kotlinx.coroutines.flow.Flow
@@ -60,6 +64,47 @@ class UserPreferencesStore(
         }
     }
 
+    val aiPreferences: Flow<AiPreferences> = dataStore.data.map { prefs ->
+        val preset = prefs[KEY_AI_MODEL_PRESET]?.let { raw ->
+            runCatching { GeminiModelPreset.valueOf(raw) }.getOrNull()
+                ?: GeminiModelPreset.entries.firstOrNull { it.modelId == raw }
+        } ?: GeminiModelPreset.GEMINI_HELIUM
+
+        val rawCustomId = prefs[KEY_AI_CUSTOM_MODEL_ID]?.trim().orEmpty()
+        val validCustomId = rawCustomId.takeIf { AiModelValidation.isValidModelId(it) }.orEmpty()
+        val useCustom = (prefs[KEY_AI_USE_CUSTOM_MODEL] ?: false) && validCustomId.isNotEmpty()
+
+        AiPreferences(
+            selectedPreset = preset,
+            useCustomModel = useCustom,
+            customModelId = validCustomId,
+            googleSearchGroundingEnabled = prefs[KEY_AI_GROUNDING_ENABLED] ?: false,
+        )
+    }
+
+    suspend fun getAiPreferences(): AiPreferences = aiPreferences.first()
+
+    suspend fun selectPresetModel(preset: GeminiModelPreset) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_MODEL_PRESET] = preset.name
+            prefs[KEY_AI_USE_CUSTOM_MODEL] = false
+        }
+    }
+
+    suspend fun setCustomModel(modelId: String) {
+        val validated = AiModelValidation.requireValidModelId(modelId)
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_CUSTOM_MODEL_ID] = validated
+            prefs[KEY_AI_USE_CUSTOM_MODEL] = true
+        }
+    }
+
+    suspend fun setGoogleSearchGroundingEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_GROUNDING_ENABLED] = enabled
+        }
+    }
+
     companion object {
         const val PREFERENCES_FILE_NAME = "kcalio_preferences"
 
@@ -67,6 +112,11 @@ class UserPreferencesStore(
         private val KEY_AGE_YEARS = intPreferencesKey("age_years")
         private val KEY_HEIGHT_CM = doublePreferencesKey("height_cm")
         private val KEY_ACTIVITY_LEVEL = stringPreferencesKey("activity_level")
+
+        private val KEY_AI_MODEL_PRESET = stringPreferencesKey("ai_model_preset")
+        private val KEY_AI_USE_CUSTOM_MODEL = booleanPreferencesKey("ai_use_custom_model")
+        private val KEY_AI_CUSTOM_MODEL_ID = stringPreferencesKey("ai_custom_model_id")
+        private val KEY_AI_GROUNDING_ENABLED = booleanPreferencesKey("ai_google_search_grounding")
 
         @Volatile
         private var instance: UserPreferencesStore? = null
