@@ -279,9 +279,9 @@ enum class AiRoutingMode { AUTO, BYOK_ONLY, NANO_ONLY, DISABLED }
 - [x] Implement debounced unified search (`catalog_foods` + `custom_foods`), Recents/Favorites, gram/serving chips, Copy Yesterday, and basic weight log with 7-day rolling average.
 
 ### Milestone 3 — BYOK Gemini Cloud Estimator
-- [ ] Implement DataStore `1.3.0` + Tink `1.24.0` encrypted storage for the BYOK API key and add both `fullBackupContent` (API 30) and `dataExtractionRules` (API 31+) exclusions in `AndroidManifest.xml`.
-- [ ] Build `ByokGeminiRestClient` (Ktor `3.6.3` + JSON Schema) with `Dispatchers.Default` bitmap downscaling (`<= 1024px`).
-- [ ] Build `AiEstimator` + mandatory **Review & Confirm** bottom sheet with **Save to My Foods** caching and Settings **Test Connection**.
+- [x] Implement DataStore `1.3.0` + Tink `1.24.0` encrypted storage for the BYOK API key and add both `fullBackupContent` (API 30) and `dataExtractionRules` (API 31+) exclusions in `AndroidManifest.xml`.
+- [x] Build `ByokGeminiRestClient` (Ktor `3.6.3` + JSON Schema) with `Dispatchers.Default` bitmap downscaling (`<= 1024px`).
+- [x] Build `AiEstimator` + mandatory **Review & Confirm** bottom sheet with **Save to My Foods** caching and Settings **Test Connection**.
 
 ### Milestone 4 — Gemini Nano Backup & SQLite Vault
 - [ ] Integrate ML Kit GenAI `1.0.0` (`genai-prompt`, `genai-schema`, `genai-schema-compiler`) with `checkStatus()`, `download()` progress UI, `warmup()`, `@Generable` structured output, and clean `UNAVAILABLE` degradation on older Android 11+ hardware.
