@@ -92,8 +92,37 @@ class CatalogSearchFormattingTest {
         assertEquals("0.5", formatCompactMacroGrams(0.5))
         assertEquals("2", formatCompactMacroGrams(2.0))
         assertEquals("6.1", formatCompactMacroGrams(6.1))
+        assertEquals("9.9", formatCompactMacroGrams(9.94))
+        assertEquals("10", formatCompactMacroGrams(9.96))
         assertEquals("25", formatCompactMacroGrams(24.6))
         assertEquals("65", formatCompactMacroGrams(64.8))
+    }
+
+    @Test
+    fun toDisplayRow_precomputesMacroTextDotIndicesAndFavoriteDescription() {
+        val item = UnifiedFoodItem(
+            sourceType = FoodOriginType.CATALOG,
+            id = 90000001L,
+            name = "Jollibee Chickenjoy Original",
+            brand = "Jollibee",
+            kcalPer100g = 268.0,
+            proteinPer100g = 20.5,
+            carbsPer100g = 10.2,
+            fatPer100g = 16.2,
+            portions = listOf(
+                FoodPortion(unitLabel = "piece", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
+            isFavorite = false,
+        )
+        val row = item.toDisplayRow()
+        assertEquals("●\u00A0P\u00A025g  ●\u00A0C\u00A012g  ●\u00A0F\u00A019g", row.macroText)
+        assertEquals('●', row.macroText[0])
+        assertEquals('●', row.macroText[row.carbsDotIndex])
+        assertEquals('●', row.macroText[row.fatDotIndex])
+        assertEquals("Add Jollibee Chickenjoy Original to favorites", row.favoriteContentDescription)
+
+        val favRow = item.copy(isFavorite = true).toDisplayRow()
+        assertEquals("Remove Jollibee Chickenjoy Original from favorites", favRow.favoriteContentDescription)
     }
 
     @Test

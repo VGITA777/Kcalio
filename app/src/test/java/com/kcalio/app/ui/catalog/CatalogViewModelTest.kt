@@ -70,6 +70,7 @@ class CatalogViewModelTest {
             customFoodRepository = fakeCustomRepo,
             diaryRepository = fakeDiaryRepo,
             todayProvider = { LocalDate.of(2026, 10, 15) },
+            computeDispatcher = testDispatcher,
         )
 
         try {
@@ -81,6 +82,7 @@ class CatalogViewModelTest {
             vm.updateQuery("chicken")
             runCurrent()
             assertEquals("chicken", vm.uiState.value.query)
+            assertEquals("appliedQuery must stay at previous query during debounce", "", vm.uiState.value.appliedQuery)
             assertEquals(1, fakeCatalogRepo.searchCalls.size)
 
             advanceTimeBy(199)
@@ -98,6 +100,7 @@ class CatalogViewModelTest {
                 listOf("" to CatalogFilter.ALL, "chicken" to CatalogFilter.ALL),
                 fakeCatalogRepo.searchCalls,
             )
+            assertEquals("chicken", vm.uiState.value.appliedQuery)
 
             // Rapid consecutive edits ("ch" -> "chic" -> "chicken") coalesce to a single search at 200ms
             fakeCatalogRepo.searchCalls.clear()
@@ -189,6 +192,7 @@ class CatalogViewModelTest {
             assertNotNull(cached)
             assertEquals(2, cached!!.size)
             assertEquals(90000001L, cached.first().id)
+            CatalogViewModel.prewarmDefaultBrowsePayload(cached)
 
             val vm = CatalogViewModel(
                 savedStateHandle = SavedStateHandle(),
@@ -204,7 +208,17 @@ class CatalogViewModelTest {
                 assertEquals("322", firstSnapshot.displayRows.first().kcalText)
                 assertEquals("kcal · 1 piece", firstSnapshot.displayRows.first().unitText)
                 assertEquals(2, firstSnapshot.catalogRows.size)
+
+                // Toggling favorite on row 0 must reuse exact DisplayRow instance for unchanged row 1
+                val unchangedBefore = firstSnapshot.displayRows[1]
+                vm.toggleFavorite(firstSnapshot.items[0])
+                val afterToggle = vm.awaitState { it.items[0].isFavorite }
+                assertTrue(
+                    "Unchanged display row must preserve object identity for Strong Skipping",
+                    afterToggle.displayRows[1] === unchangedBefore,
+                )
             } finally {
+                CatalogViewModel.prewarmDefaultBrowsePayload(null)
                 vm.viewModelScope.cancel()
             }
         } finally {
