@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">Kcalio</string>
+    <string name="diary_title">Daily diary</string>
+    <string name="today">Today</string>
+    <string name="previous_day">Previous day</string>
+    <string name="next_day">Next day</string>
+    <string name="no_goal_set">No daily goal set</string>
+    <string name="quick_add">Quick add</string>
+    <string name="custom_food">Custom food</string>
+    <string name="undo">Undo</string>
+    <string name="loading_diary">Preparing your nutrition diary…</string>
+    <string name="init_error_title">Unable to open local database</string>
+    <string name="log_meal_action">Log meal</string>
+    <string name="close_menu">Close menu</string>
+    <string name="energy_logged">Energy logged</string>
 </resources>
