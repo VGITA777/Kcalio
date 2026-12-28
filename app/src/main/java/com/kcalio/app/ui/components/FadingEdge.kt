@@ -25,10 +25,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.packFloats
+import androidx.compose.ui.util.unpackFloat1
+import androidx.compose.ui.util.unpackFloat2
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlin.math.abs
 
@@ -80,28 +86,96 @@ private class HorizontalFadeBrushCache {
     }
 }
 
+private fun colorWithScaledAlpha(color: Color, factor: Float): Color = Color(
+    red = color.red,
+    green = color.green,
+    blue = color.blue,
+    alpha = (color.alpha * factor).coerceIn(0f, 1f),
+    colorSpace = color.colorSpace,
+)
+
+private class SolidSurfaceFadeBrushCache(
+    surfaceColor: Color,
+) {
+    private val solid = surfaceColor
+    private val strong = colorWithScaledAlpha(surfaceColor, 0.68f)
+    private val soft = colorWithScaledAlpha(surfaceColor, 0.24f)
+    private val clear = colorWithScaledAlpha(surfaceColor, 0f)
+
+    private var lastLeftWidthPx: Float = -1f
+    private var leftBrush: Brush? = null
+
+    private var lastRightStartPx: Float = -1f
+    private var lastRightEndPx: Float = -1f
+    private var rightBrush: Brush? = null
+
+    fun getLeftBrush(leftFadePx: Float): Brush? {
+        if (leftFadePx <= 0.5f) return null
+        if (abs(leftFadePx - lastLeftWidthPx) >= 0.5f || leftBrush == null) {
+            lastLeftWidthPx = leftFadePx
+            leftBrush = Brush.horizontalGradient(
+                0f to solid,
+                0.35f to strong,
+                0.70f to soft,
+                1f to clear,
+                startX = 0f,
+                endX = leftFadePx,
+            )
+        }
+        return leftBrush
+    }
+
+    fun getRightBrush(startX: Float, endX: Float): Brush? {
+        if (endX - startX <= 0.5f) return null
+        if (abs(startX - lastRightStartPx) >= 0.5f ||
+            abs(endX - lastRightEndPx) >= 0.5f ||
+            rightBrush == null
+        ) {
+            lastRightStartPx = startX
+            lastRightEndPx = endX
+            rightBrush = Brush.horizontalGradient(
+                0f to clear,
+                0.30f to soft,
+                0.65f to strong,
+                1f to solid,
+                startX = startX,
+                endX = endX,
+            )
+        }
+        return rightBrush
+    }
+}
+
 /**
- * Applies a scroll-aware, surface-agnostic alpha fade mask on the leading and trailing edges
- * of a horizontally scrolling [LazyRow] so overflowing items dissolve smoothly instead of
- * showing a hard clip cut.
+ * Applies a scroll-aware alpha fade on the leading and trailing edges of a horizontally
+ * scrolling [LazyRow] so overflowing items dissolve smoothly instead of showing a hard clip cut.
  *
- * Reads scroll geometry in the draw phase for zero scroll-frame recompositions, skips
- * offscreen GPU layer allocation when the list does not overflow, and caches the gradient
- * brush across unchanged frames.
+ * When [surfaceColor] is specified (recommended for any solid-color container background), the
+ * fade is drawn directly as edge-only [BlendMode.SrcOver] gradient strips with **zero**
+ * offscreen GPU render-target allocation (`CompositingStrategy.Offscreen` is skipped entirely).
+ * When [surfaceColor] is [Color.Unspecified], falls back to a surface-agnostic [BlendMode.DstIn]
+ * alpha mask that skips the offscreen layer whenever the list does not overflow.
  */
 fun Modifier.horizontalFadingEdge(
     listState: LazyListState,
     edgeWidth: Dp = DefaultHorizontalFadeWidth,
-): Modifier = this
-    .graphicsLayer {
-        compositingStrategy = if (listState.canScrollBackward || listState.canScrollForward) {
-            CompositingStrategy.Offscreen
-        } else {
-            CompositingStrategy.Auto
+    surfaceColor: Color = Color.Unspecified,
+): Modifier {
+    val useSolidOverlay = surfaceColor.isSpecified
+    val layerModifier = if (useSolidOverlay) {
+        this
+    } else {
+        this.graphicsLayer {
+            compositingStrategy = if (listState.canScrollBackward || listState.canScrollForward) {
+                CompositingStrategy.Offscreen
+            } else {
+                CompositingStrategy.Auto
+            }
         }
     }
-    .drawWithCache {
-        val brushCache = HorizontalFadeBrushCache()
+    return layerModifier.drawWithCache {
+        val dstInCache = if (useSolidOverlay) null else HorizontalFadeBrushCache()
+        val solidCache = if (useSolidOverlay) SolidSurfaceFadeBrushCache(surfaceColor) else null
         val edgeWidthPx = edgeWidth.toPx()
         onDrawWithContent {
             drawContent()
@@ -111,124 +185,227 @@ fun Modifier.horizontalFadingEdge(
 
             val layoutInfo = listState.layoutInfo
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
-            val fractions = computeLazyListFadeFractions(
+            val packedFractions = computeLazyListFadeFractionsPacked(
                 canScrollBackward = canBackward,
                 canScrollForward = canForward,
                 firstVisibleItemIndex = listState.firstVisibleItemIndex,
                 firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-                lastVisibleItemIndex = lastVisible?.index,
-                lastVisibleItemEndOffset = lastVisible?.let { it.offset + it.size },
+                lastVisibleItemIndex = lastVisible?.index ?: -1,
+                lastVisibleItemEndOffset = if (lastVisible != null) lastVisible.offset + lastVisible.size else -1,
                 totalItemsCount = layoutInfo.totalItemsCount,
                 viewportEndOffset = layoutInfo.viewportEndOffset,
                 afterContentPadding = layoutInfo.afterContentPadding,
                 edgeWidthPx = edgeWidthPx,
                 reverseLayout = layoutInfo.reverseLayout,
             )
-            drawCachedHorizontalFadeMask(
-                brushCache = brushCache,
-                fractions = fractions,
+            drawHorizontalFade(
+                dstInCache = dstInCache,
+                solidCache = solidCache,
+                startFraction = unpackFloat1(packedFractions),
+                endFraction = unpackFloat2(packedFractions),
                 edgeWidthPx = edgeWidthPx,
             )
         }
     }
+}
 
 /**
- * Applies a scroll-aware, surface-agnostic alpha fade mask on the leading and trailing edges
- * of a container using `Modifier.horizontalScroll(scrollState)`.
+ * Applies a scroll-aware alpha fade on the leading and trailing edges of a container using
+ * `Modifier.horizontalScroll(scrollState)`. Pass [surfaceColor] on solid backgrounds to skip
+ * offscreen GPU layer allocation entirely.
  */
 fun Modifier.horizontalFadingEdge(
     scrollState: ScrollState,
     edgeWidth: Dp = DefaultHorizontalFadeWidth,
     reverseScrolling: Boolean = false,
-): Modifier = this
-    .graphicsLayer {
-        val maxVal = scrollState.maxValue
-        compositingStrategy = if (maxVal > 0 && maxVal != Int.MAX_VALUE) {
-            CompositingStrategy.Offscreen
-        } else {
-            CompositingStrategy.Auto
+    surfaceColor: Color = Color.Unspecified,
+): Modifier {
+    val useSolidOverlay = surfaceColor.isSpecified
+    val layerModifier = if (useSolidOverlay) {
+        this
+    } else {
+        this.graphicsLayer {
+            val maxVal = scrollState.maxValue
+            compositingStrategy = if (maxVal > 0 && maxVal != Int.MAX_VALUE) {
+                CompositingStrategy.Offscreen
+            } else {
+                CompositingStrategy.Auto
+            }
         }
     }
-    .drawWithCache {
-        val brushCache = HorizontalFadeBrushCache()
+    return layerModifier.drawWithCache {
+        val dstInCache = if (useSolidOverlay) null else HorizontalFadeBrushCache()
+        val solidCache = if (useSolidOverlay) SolidSurfaceFadeBrushCache(surfaceColor) else null
         val edgeWidthPx = edgeWidth.toPx()
         onDrawWithContent {
             drawContent()
             val maxVal = scrollState.maxValue
             if (maxVal <= 0 || maxVal == Int.MAX_VALUE) return@onDrawWithContent
 
-            val fractions = computeScrollStateFadeFractions(
+            val packedFractions = computeScrollStateFadeFractionsPacked(
                 scrollValue = scrollState.value,
                 maxValue = maxVal,
                 edgeWidthPx = edgeWidthPx,
                 reverseScrolling = reverseScrolling,
             )
-            drawCachedHorizontalFadeMask(
-                brushCache = brushCache,
-                fractions = fractions,
+            drawHorizontalFade(
+                dstInCache = dstInCache,
+                solidCache = solidCache,
+                startFraction = unpackFloat1(packedFractions),
+                endFraction = unpackFloat2(packedFractions),
                 edgeWidthPx = edgeWidthPx,
             )
         }
     }
+}
 
 /**
- * Applies an explicit horizontal alpha fade mask with normalized start/end strengths in `[0f, 1f]`.
+ * Applies an explicit horizontal alpha fade with normalized start/end strengths in `[0f, 1f]`.
  */
 fun Modifier.horizontalFadingEdge(
     startFadeFraction: Float,
     endFadeFraction: Float,
     edgeWidth: Dp = DefaultHorizontalFadeWidth,
-): Modifier = this
-    .graphicsLayer {
-        compositingStrategy = if (startFadeFraction > 0f || endFadeFraction > 0f) {
-            CompositingStrategy.Offscreen
-        } else {
-            CompositingStrategy.Auto
+    surfaceColor: Color = Color.Unspecified,
+): Modifier {
+    val useSolidOverlay = surfaceColor.isSpecified
+    val clampedStart = startFadeFraction.coerceIn(0f, 1f)
+    val clampedEnd = endFadeFraction.coerceIn(0f, 1f)
+    val layerModifier = if (useSolidOverlay) {
+        this
+    } else {
+        this.graphicsLayer {
+            compositingStrategy = if (clampedStart > 0f || clampedEnd > 0f) {
+                CompositingStrategy.Offscreen
+            } else {
+                CompositingStrategy.Auto
+            }
         }
     }
-    .drawWithCache {
-        val brushCache = HorizontalFadeBrushCache()
+    return layerModifier.drawWithCache {
+        val dstInCache = if (useSolidOverlay) null else HorizontalFadeBrushCache()
+        val solidCache = if (useSolidOverlay) SolidSurfaceFadeBrushCache(surfaceColor) else null
         val edgeWidthPx = edgeWidth.toPx()
-        val clampedFractions = HorizontalFadeFractions(
-            startFraction = startFadeFraction.coerceIn(0f, 1f),
-            endFraction = endFadeFraction.coerceIn(0f, 1f),
-        )
         onDrawWithContent {
             drawContent()
-            drawCachedHorizontalFadeMask(
-                brushCache = brushCache,
-                fractions = clampedFractions,
+            drawHorizontalFade(
+                dstInCache = dstInCache,
+                solidCache = solidCache,
+                startFraction = clampedStart,
+                endFraction = clampedEnd,
                 edgeWidthPx = edgeWidthPx,
             )
         }
     }
+}
 
-private fun ContentDrawScope.drawCachedHorizontalFadeMask(
-    brushCache: HorizontalFadeBrushCache,
-    fractions: HorizontalFadeFractions,
+private fun ContentDrawScope.drawHorizontalFade(
+    dstInCache: HorizontalFadeBrushCache?,
+    solidCache: SolidSurfaceFadeBrushCache?,
+    startFraction: Float,
+    endFraction: Float,
     edgeWidthPx: Float,
 ) {
-    val leftFraction = if (layoutDirection == LayoutDirection.Ltr) {
-        fractions.startFraction
-    } else {
-        fractions.endFraction
+    val leftFraction = if (layoutDirection == LayoutDirection.Ltr) startFraction else endFraction
+    val rightFraction = if (layoutDirection == LayoutDirection.Ltr) endFraction else startFraction
+    val viewportWidthPx = size.width
+    if (viewportWidthPx <= 0f || edgeWidthPx <= 0f) return
+
+    if (solidCache != null) {
+        val maxEdgePx = viewportWidthPx * 0.5f
+        val leftFadePx = (edgeWidthPx * leftFraction.coerceIn(0f, 1f)).coerceAtMost(maxEdgePx)
+        val rightFadePx = (edgeWidthPx * rightFraction.coerceIn(0f, 1f)).coerceAtMost(maxEdgePx)
+        val heightPx = size.height
+        val leftBrush = solidCache.getLeftBrush(leftFadePx)
+        if (leftBrush != null) {
+            drawRect(
+                brush = leftBrush,
+                topLeft = Offset.Zero,
+                size = Size(leftFadePx, heightPx),
+            )
+        }
+        if (rightFadePx > 0.5f) {
+            val rightStartX = viewportWidthPx - rightFadePx
+            val rightBrush = solidCache.getRightBrush(rightStartX, viewportWidthPx)
+            if (rightBrush != null) {
+                drawRect(
+                    brush = rightBrush,
+                    topLeft = Offset(rightStartX, 0f),
+                    size = Size(rightFadePx, heightPx),
+                )
+            }
+        }
+        return
     }
-    val rightFraction = if (layoutDirection == LayoutDirection.Ltr) {
-        fractions.endFraction
-    } else {
-        fractions.startFraction
-    }
-    val brush = brushCache.getOrBuildBrush(
+
+    val brush = dstInCache?.getOrBuildBrush(
         leftFraction = leftFraction,
         rightFraction = rightFraction,
         edgeWidthPx = edgeWidthPx,
-        viewportWidthPx = size.width,
+        viewportWidthPx = viewportWidthPx,
     ) ?: return
 
     drawRect(
         brush = brush,
         blendMode = BlendMode.DstIn,
     )
+}
+
+private fun computeLazyListFadeFractionsPacked(
+    canScrollBackward: Boolean,
+    canScrollForward: Boolean,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    lastVisibleItemIndex: Int,
+    lastVisibleItemEndOffset: Int,
+    totalItemsCount: Int,
+    viewportEndOffset: Int,
+    afterContentPadding: Int,
+    edgeWidthPx: Float,
+    reverseLayout: Boolean = false,
+): Long {
+    if (edgeWidthPx <= 0f || totalItemsCount <= 0) {
+        return packFloats(0f, 0f)
+    }
+
+    val rawStart = when {
+        !canScrollBackward -> 0f
+        firstVisibleItemIndex == 0 -> (firstVisibleItemScrollOffset.toFloat() / edgeWidthPx).coerceIn(0f, 1f)
+        else -> 1f
+    }
+
+    val rawEnd = when {
+        !canScrollForward -> 0f
+        lastVisibleItemIndex >= 0 && lastVisibleItemIndex >= totalItemsCount - 1 -> {
+            val remainingPx = (lastVisibleItemEndOffset - (viewportEndOffset - afterContentPadding)).toFloat()
+            (remainingPx / edgeWidthPx).coerceIn(0f, 1f)
+        }
+        else -> 1f
+    }
+
+    return if (reverseLayout) {
+        packFloats(rawEnd, rawStart)
+    } else {
+        packFloats(rawStart, rawEnd)
+    }
+}
+
+private fun computeScrollStateFadeFractionsPacked(
+    scrollValue: Int,
+    maxValue: Int,
+    edgeWidthPx: Float,
+    reverseScrolling: Boolean = false,
+): Long {
+    if (edgeWidthPx <= 0f || maxValue <= 0 || maxValue == Int.MAX_VALUE) {
+        return packFloats(0f, 0f)
+    }
+    val rawStart = (scrollValue.toFloat() / edgeWidthPx).coerceIn(0f, 1f)
+    val rawEnd = ((maxValue - scrollValue).toFloat() / edgeWidthPx).coerceIn(0f, 1f)
+    return if (reverseScrolling) {
+        packFloats(rawEnd, rawStart)
+    } else {
+        packFloats(rawStart, rawEnd)
+    }
 }
 
 internal fun computeLazyListFadeFractions(
@@ -244,32 +421,23 @@ internal fun computeLazyListFadeFractions(
     edgeWidthPx: Float,
     reverseLayout: Boolean = false,
 ): HorizontalFadeFractions {
-    if (edgeWidthPx <= 0f || totalItemsCount <= 0) {
-        return HorizontalFadeFractions(startFraction = 0f, endFraction = 0f)
-    }
-
-    val rawStart = when {
-        !canScrollBackward -> 0f
-        firstVisibleItemIndex == 0 -> (firstVisibleItemScrollOffset.toFloat() / edgeWidthPx).coerceIn(0f, 1f)
-        else -> 1f
-    }
-
-    val rawEnd = when {
-        !canScrollForward -> 0f
-        lastVisibleItemIndex != null &&
-            lastVisibleItemEndOffset != null &&
-            lastVisibleItemIndex >= totalItemsCount - 1 -> {
-            val remainingPx = (lastVisibleItemEndOffset - (viewportEndOffset - afterContentPadding)).toFloat()
-            (remainingPx / edgeWidthPx).coerceIn(0f, 1f)
-        }
-        else -> 1f
-    }
-
-    return if (reverseLayout) {
-        HorizontalFadeFractions(startFraction = rawEnd, endFraction = rawStart)
-    } else {
-        HorizontalFadeFractions(startFraction = rawStart, endFraction = rawEnd)
-    }
+    val packed = computeLazyListFadeFractionsPacked(
+        canScrollBackward = canScrollBackward,
+        canScrollForward = canScrollForward,
+        firstVisibleItemIndex = firstVisibleItemIndex,
+        firstVisibleItemScrollOffset = firstVisibleItemScrollOffset,
+        lastVisibleItemIndex = lastVisibleItemIndex ?: -1,
+        lastVisibleItemEndOffset = lastVisibleItemEndOffset ?: -1,
+        totalItemsCount = totalItemsCount,
+        viewportEndOffset = viewportEndOffset,
+        afterContentPadding = afterContentPadding,
+        edgeWidthPx = edgeWidthPx,
+        reverseLayout = reverseLayout,
+    )
+    return HorizontalFadeFractions(
+        startFraction = unpackFloat1(packed),
+        endFraction = unpackFloat2(packed),
+    )
 }
 
 internal fun computeScrollStateFadeFractions(
@@ -278,16 +446,16 @@ internal fun computeScrollStateFadeFractions(
     edgeWidthPx: Float,
     reverseScrolling: Boolean = false,
 ): HorizontalFadeFractions {
-    if (edgeWidthPx <= 0f || maxValue <= 0 || maxValue == Int.MAX_VALUE) {
-        return HorizontalFadeFractions(startFraction = 0f, endFraction = 0f)
-    }
-    val rawStart = (scrollValue.toFloat() / edgeWidthPx).coerceIn(0f, 1f)
-    val rawEnd = ((maxValue - scrollValue).toFloat() / edgeWidthPx).coerceIn(0f, 1f)
-    return if (reverseScrolling) {
-        HorizontalFadeFractions(startFraction = rawEnd, endFraction = rawStart)
-    } else {
-        HorizontalFadeFractions(startFraction = rawStart, endFraction = rawEnd)
-    }
+    val packed = computeScrollStateFadeFractionsPacked(
+        scrollValue = scrollValue,
+        maxValue = maxValue,
+        edgeWidthPx = edgeWidthPx,
+        reverseScrolling = reverseScrolling,
+    )
+    return HorizontalFadeFractions(
+        startFraction = unpackFloat1(packed),
+        endFraction = unpackFloat2(packed),
+    )
 }
 
 /**

@@ -56,7 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -84,7 +84,6 @@ import com.kcalio.app.ui.theme.MacroColorRole
 import kotlinx.coroutines.flow.drop
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
@@ -190,6 +189,7 @@ fun PortionInputSection(
     imeAction: ImeAction = ImeAction.Done,
     modifier: Modifier = Modifier,
     initialUnitTrayExpanded: Boolean = false,
+    fadeSurfaceColor: Color = Color.Unspecified,
 ) {
     val availablePortions = remember(portions) {
         PortionUnitNormalizer.buildAvailablePortions(portions)
@@ -217,14 +217,16 @@ fun PortionInputSection(
             }
     }
 
-    val parsedQuantity by remember(quantityState) {
+    // Keep derived states as State holders so typing quantity only invalidates the hero card
+    // and preset buttons, not the TextField, UnitFieldTrigger, or unit tray.
+    val parsedQuantityState = remember(quantityState) {
         computedStateOf {
             parsePositivePortionDecimal(quantityState.text.toString())
         }
     }
-    val totalGrams by remember(quantityState, activePortion) {
+    val totalGramsState = remember(quantityState, activePortion) {
         computedStateOf {
-            val qty = parsedQuantity ?: return@computedStateOf null
+            val qty = parsedQuantityState.value ?: return@computedStateOf null
             val grams = qty * activePortion.gramsPerUnit
             grams.takeIf { it.isFinite() && it > 0.0 && it <= 1_000_000_000.0 }
         }
@@ -262,9 +264,9 @@ fun PortionInputSection(
             proteinPer100g = proteinPer100g,
             carbsPer100g = carbsPer100g,
             fatPer100g = fatPer100g,
-            quantity = parsedQuantity,
+            quantityProvider = { parsedQuantityState.value },
             activePortion = activePortion,
-            totalGrams = totalGrams,
+            totalGramsProvider = { totalGramsState.value },
             defaultFoodPortion = defaultFoodPortion,
         )
 
@@ -273,7 +275,7 @@ fun PortionInputSection(
                 state = quantityState,
                 label = { Text(stringResource(R.string.portion_amount_label)) },
                 textStyle = DataNumeralTitleStyle,
-                inputTransformation = DecimalInputTransformation(),
+                inputTransformation = SharedInputTransformations.Decimal10,
                 trailingIcon = {
                     Surface(
                         shape = CircleShape,
@@ -322,7 +324,7 @@ fun PortionInputSection(
                     state = quantityState,
                     label = { Text(stringResource(R.string.portion_amount_label)) },
                     textStyle = DataNumeralTitleStyle,
-                    inputTransformation = DecimalInputTransformation(),
+                    inputTransformation = SharedInputTransformations.Decimal10,
                     isError = validationError != null,
                     lineLimits = TextFieldLineLimits.SingleLine,
                     shape = TextFieldDefaults.roundedShape,
@@ -379,60 +381,82 @@ fun PortionInputSection(
                 defaultFoodPortion = defaultFoodPortion,
             )
         }
-        val presetScrollState = rememberScrollState()
-        val presetHeight = ButtonDefaults.ExtraSmallContainerHeight
+        PortionPresetsRow(
+            presets = presets,
+            quantityState = quantityState,
+            parsedQuantityProvider = { parsedQuantityState.value },
+            fadeSurfaceColor = fadeSurfaceColor,
+            onClearError = onClearError,
+        )
+    }
+}
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalFadingEdge(scrollState = presetScrollState)
-                .horizontalScroll(presetScrollState),
-        ) {
-            presets.forEach { preset ->
-                val isActiveExact = when (val action = preset.action) {
-                    is UnitPresetAction.SetQuantity ->
-                        parsedQuantity != null && abs(parsedQuantity!! - action.quantity) < 0.01
-                    is UnitPresetAction.AddQuantity -> false
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PortionPresetsRow(
+    presets: List<UnitPortionPreset>,
+    quantityState: TextFieldState,
+    parsedQuantityProvider: () -> Double?,
+    fadeSurfaceColor: Color,
+    onClearError: () -> Unit,
+) {
+    val presetScrollState = rememberScrollState()
+    val presetHeight = ButtonDefaults.ExtraSmallContainerHeight
+    val parsedQuantity = parsedQuantityProvider()
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalFadingEdge(
+                scrollState = presetScrollState,
+                surfaceColor = fadeSurfaceColor,
+            )
+            .horizontalScroll(presetScrollState),
+    ) {
+        presets.forEach { preset ->
+            val isActiveExact = when (val action = preset.action) {
+                is UnitPresetAction.SetQuantity ->
+                    parsedQuantity != null && abs(parsedQuantity - action.quantity) < 0.01
+                is UnitPresetAction.AddQuantity -> false
+            }
+            val onPresetClick = {
+                val nextQty = when (val action = preset.action) {
+                    is UnitPresetAction.SetQuantity -> action.quantity
+                    is UnitPresetAction.AddQuantity ->
+                        (parseNonNegativePortionDecimal(quantityState.text.toString()) ?: 0.0) + action.delta
                 }
-                val onPresetClick = {
-                    val nextQty = when (val action = preset.action) {
-                        is UnitPresetAction.SetQuantity -> action.quantity
-                        is UnitPresetAction.AddQuantity ->
-                            (parseNonNegativePortionDecimal(quantityState.text.toString()) ?: 0.0) + action.delta
-                    }
-                    quantityState.setTextAndPlaceCursorAtEnd(PortionFormatter.formatQuantity(nextQty))
-                    onClearError()
+                quantityState.setTextAndPlaceCursorAtEnd(PortionFormatter.formatQuantity(nextQty))
+                onClearError()
+            }
+            if (isActiveExact) {
+                FilledTonalButton(
+                    onClick = onPresetClick,
+                    shape = ButtonDefaults.squareShape,
+                    contentPadding = ButtonDefaults.contentPaddingFor(presetHeight),
+                    modifier = Modifier.defaultMinSize(minHeight = presetHeight),
+                ) {
+                    Text(
+                        text = preset.label,
+                        style = DataNumeralSmallStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
-                if (isActiveExact) {
-                    FilledTonalButton(
-                        onClick = onPresetClick,
-                        shape = ButtonDefaults.squareShape,
-                        contentPadding = ButtonDefaults.contentPaddingFor(presetHeight),
-                        modifier = Modifier.defaultMinSize(minHeight = presetHeight),
-                    ) {
-                        Text(
-                            text = preset.label,
-                            style = DataNumeralSmallStyle,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onPresetClick,
-                        shape = ButtonDefaults.squareShape,
-                        contentPadding = ButtonDefaults.contentPaddingFor(presetHeight),
-                        modifier = Modifier.defaultMinSize(minHeight = presetHeight),
-                    ) {
-                        Text(
-                            text = preset.label,
-                            style = DataNumeralSmallStyle,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+            } else {
+                OutlinedButton(
+                    onClick = onPresetClick,
+                    shape = ButtonDefaults.squareShape,
+                    contentPadding = ButtonDefaults.contentPaddingFor(presetHeight),
+                    modifier = Modifier.defaultMinSize(minHeight = presetHeight),
+                ) {
+                    Text(
+                        text = preset.label,
+                        style = DataNumeralSmallStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -447,12 +471,14 @@ private fun PortionHeroNutritionCard(
     proteinPer100g: Double,
     carbsPer100g: Double,
     fatPer100g: Double,
-    quantity: Double?,
+    quantityProvider: () -> Double?,
     activePortion: FoodPortion,
-    totalGrams: Double?,
+    totalGramsProvider: () -> Double?,
     defaultFoodPortion: FoodPortion?,
     modifier: Modifier = Modifier,
 ) {
+    val quantity = quantityProvider()
+    val totalGrams = totalGramsProvider()
     val macroColors = KcalioTheme.macroColors
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
@@ -490,11 +516,6 @@ private fun PortionHeroNutritionCard(
         } else {
             val scale = totalGrams / 100.0
             val targetKcal = (kcalPer100g * scale).roundToInt().coerceAtLeast(0)
-            val animatedKcal by animateIntAsState(
-                targetValue = targetKcal,
-                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                label = "portion_scaled_kcal",
-            )
             val scaledProtein = proteinPer100g * scale
             val scaledCarbs = carbsPer100g * scale
             val scaledFat = fatPer100g * scale
@@ -517,13 +538,8 @@ private fun PortionHeroNutritionCard(
                     verticalAlignment = Alignment.Top,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = formatPortionKcal(animatedKcal.coerceAtLeast(0)),
-                            style = HeroKcalNumeralStyle.copy(
-                                fontSize = 36.sp,
-                                lineHeight = 42.sp,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                        AnimatedPortionKcalText(
+                            targetKcal = targetKcal,
                             modifier = Modifier.alignByBaseline(),
                         )
                         Text(
@@ -583,6 +599,30 @@ private fun PortionHeroNutritionCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AnimatedPortionKcalText(
+    targetKcal: Int,
+    modifier: Modifier = Modifier,
+) {
+    val animatedKcal by animateIntAsState(
+        targetValue = targetKcal,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "portion_scaled_kcal",
+    )
+    Text(
+        text = formatPortionKcal(animatedKcal.coerceAtLeast(0)),
+        style = PortionHeroNumeralStyle,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier,
+    )
+}
+
+private val PortionHeroNumeralStyle = HeroKcalNumeralStyle.copy(
+    fontSize = 36.sp,
+    lineHeight = 42.sp,
+)
+
 @Composable
 private fun PortionMacroCapsule(
     label: String,
@@ -606,8 +646,7 @@ private fun PortionMacroCapsule(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
-                        .clip(CircleShape)
-                        .background(role.color)
+                        .background(role.color, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
                 Text(
@@ -841,7 +880,7 @@ private fun formatMacroGrams(value: Double): String {
 }
 
 private fun formatPortionKcal(value: Int): String {
-    return NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)
+    return formatLocalizedInteger(value)
 }
 
 @FormFactorPreviews

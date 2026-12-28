@@ -1,14 +1,16 @@
 package com.kcalio.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
@@ -79,38 +82,47 @@ fun UnitFieldTrigger(
     unexpandedContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     unexpandedBorderColor: Color? = null,
 ) {
-    val containerColor by animateColorAsState(
-        targetValue = if (expanded) {
+    val motionScheme = MaterialTheme.motionScheme
+    val effectsSpec = motionScheme.fastEffectsSpec<Color>()
+    val spatialSpec = motionScheme.fastSpatialSpec<Float>()
+    val transition = updateTransition(targetState = expanded, label = "unit_trigger")
+
+    val containerColorState = transition.animateColor(
+        transitionSpec = { effectsSpec },
+        label = "unit_trigger_container",
+    ) { isExpanded ->
+        if (isExpanded) {
             MaterialTheme.colorScheme.secondaryContainer
         } else {
             unexpandedContainerColor
-        },
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "unit_trigger_container",
-    )
-    val labelColor by animateColorAsState(
-        targetValue = if (expanded) {
+        }
+    }
+    val labelColorState = transition.animateColor(
+        transitionSpec = { effectsSpec },
+        label = "unit_trigger_caption",
+    ) { isExpanded ->
+        if (isExpanded) {
             MaterialTheme.colorScheme.onSecondaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "unit_trigger_caption",
-    )
-    val valueColor by animateColorAsState(
-        targetValue = if (expanded) {
+        }
+    }
+    val valueColorState = transition.animateColor(
+        transitionSpec = { effectsSpec },
+        label = "unit_trigger_value",
+    ) { isExpanded ->
+        if (isExpanded) {
             MaterialTheme.colorScheme.onSecondaryContainer
         } else {
             MaterialTheme.colorScheme.onSurface
-        },
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "unit_trigger_value",
-    )
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        }
+    }
+    val chevronRotationState = transition.animateFloat(
+        transitionSpec = { spatialSpec },
         label = "unit_trigger_chevron",
-    )
+    ) { isExpanded ->
+        if (isExpanded) 180f else 0f
+    }
     val border = if (!expanded && unexpandedBorderColor != null) {
         BorderStroke(1.dp, unexpandedBorderColor)
     } else {
@@ -127,7 +139,7 @@ fun UnitFieldTrigger(
     Surface(
         onClick = onClick,
         shape = TextFieldDefaults.roundedShape,
-        color = containerColor,
+        color = Color.Transparent,
         border = border,
         modifier = modifier
             .heightIn(min = 56.dp)
@@ -138,7 +150,9 @@ fun UnitFieldTrigger(
             },
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+            modifier = Modifier
+                .drawBehind { drawRect(containerColorState.value) }
+                .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -146,17 +160,17 @@ fun UnitFieldTrigger(
                 modifier = Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                Text(
+                BasicText(
                     text = if (supportingDetail != null) "$caption · $supportingDetail" else caption,
                     style = MaterialTheme.typography.labelSmall,
-                    color = labelColor,
+                    color = { labelColorState.value },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                BasicText(
                     text = selectedUnitLabel,
                     style = MaterialTheme.typography.titleSmallEmphasized,
-                    color = valueColor,
+                    color = { valueColorState.value },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -165,10 +179,10 @@ fun UnitFieldTrigger(
             Icon(
                 painter = painterResource(R.drawable.ic_keyboard_arrow_down),
                 contentDescription = null,
-                tint = labelColor,
+                tint = { labelColorState.value },
                 modifier = Modifier
                     .size(20.dp)
-                    .graphicsLayer { rotationZ = chevronRotation }
+                    .graphicsLayer { rotationZ = chevronRotationState.value }
                     .semantics { hideFromAccessibility() },
             )
         }
