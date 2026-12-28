@@ -26,3 +26,9 @@ data class DailyNutritionSummary(
     val totalFatG: Double = 0.0,
     val entryCount: Int = 0,
 )
+
+data class LoggedDaySummary(
+    val dateIso: String,
+    val totalKcal: Double,
+    val entryCount: Int,
+)

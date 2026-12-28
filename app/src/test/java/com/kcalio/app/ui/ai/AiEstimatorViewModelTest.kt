@@ -2,11 +2,21 @@ package com.kcalio.app.ui.ai
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.data.ai.AiRoutingEngine
 import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
+import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.ai.NanoDownloadEvent
+import com.kcalio.app.data.ai.NanoImagePreprocessor
+import com.kcalio.app.data.ai.NanoMealImage
+import com.kcalio.app.data.ai.NanoParsedFoodItem
+import com.kcalio.app.data.ai.NanoParsedMealResult
+import com.kcalio.app.data.ai.NanoPromptGateway
+import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
@@ -14,11 +24,15 @@ import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
+import com.kcalio.app.domain.model.AiFallbackReason
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.NanoFeatureStatus
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
+import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
 import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -32,6 +46,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -50,6 +66,7 @@ import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import java.io.File
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
 class AiEstimatorViewModelTest {
@@ -355,6 +372,162 @@ class AiEstimatorViewModelTest {
             vm.viewModelScope.cancel()
         } finally {
             harness401.close()
+        }
+    }
+
+    @Test
+    fun milestone4Routing_warmupGating_onClearedClose_401ExplicitNanoFallback_savedState_andDisabledGuard() = runBlocking {
+        val harness = createHarness(
+            initialApiKey = "bad-key-1234",
+            statusCode = HttpStatusCode.Unauthorized,
+            mockResponseJson = """{"error":{"code":401,"message":"API key invalid"}}""",
+        )
+        val warmupCalls = AtomicInteger(0)
+        val closeCalls = AtomicInteger(0)
+        val gateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.AVAILABLE
+            override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
+            override suspend fun warmup() {
+                warmupCalls.incrementAndGet()
+            }
+            override suspend fun supportsStructuredOutput(): Boolean = true
+            override suspend fun generateStructuredMeal(
+                prompt: String,
+                image: NanoMealImage?,
+            ): NanoParsedMealResult {
+                return NanoParsedMealResult(
+                    items = listOf(
+                        NanoParsedFoodItem(
+                            name = "Protein Smoothie",
+                            estimatedGrams = 350.0,
+                            kcal = 280.0,
+                            proteinG = 28.0,
+                            carbsG = 26.0,
+                            fatG = 6.0,
+                            assumptions = "On-device estimate",
+                            confidence = "MEDIUM",
+                        ),
+                    ),
+                )
+            }
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
+            override fun close() {
+                closeCalls.incrementAndGet()
+            }
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { gateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+        val networkMonitor = object : NetworkMonitor {
+            override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
+        }
+        val usageRepo = RoomAiUsageRepository(harness.userDatabase, nowEpochMs = { 1_735_400_000_000L })
+        val routingEngine = AiRoutingEngine(
+            networkMonitor = networkMonitor,
+            apiKeyStore = harness.apiKeyStore,
+            userPreferencesStore = harness.userPreferencesStore,
+            imagePreprocessor = object : ImagePreprocessor {
+                override suspend fun prepareImage(uriString: String): EncodedMealImage =
+                    EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
+            },
+            nanoImagePreprocessor = object : NanoImagePreprocessor {
+                override suspend fun prepareImageForNano(uriString: String): NanoMealImage =
+                    object : NanoMealImage {
+                        override fun close() = Unit
+                    }
+            },
+            geminiCloudClient = harness.restClient,
+            geminiNanoClient = nanoClient,
+            aiUsageRepository = usageRepo,
+        )
+        val routingUseCase = EstimateMealWithRoutingUseCase(routingEngine)
+
+        try {
+            val savedState = SavedStateHandle()
+            val vm = AiEstimatorViewModel(
+                savedStateHandle = savedState,
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.LUNCH.name,
+                todayProvider = { fixedToday },
+                estimateMealWithRoutingUseCase = routingUseCase,
+                geminiNanoClient = nanoClient,
+                networkMonitor = networkMonitor,
+            )
+
+            // 1. BYOK_ONLY does NOT warm up Nano; AUTO DOES warm up Nano
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
+            vm.awaitState { it.routingMode == AiRoutingMode.BYOK_ONLY }
+            vm.onEstimatorOpened()
+            assertEquals(0, warmupCalls.get())
+
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.AUTO)
+            vm.awaitState { it.routingMode == AiRoutingMode.AUTO }
+            vm.onEstimatorOpened()
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (warmupCalls.get() == 0 && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10)
+            }
+            assertEquals(1, warmupCalls.get())
+
+            // 2. 401 in AUTO surfaces Unauthorized(canFallbackToNano = true), then explicit Nano fallback opens review
+            vm.updatePromptText("Protein smoothie")
+            vm.estimateMeal()
+            val unauthState = vm.awaitState { it.estimationError is AiEstimatorError.Unauthorized }
+            val unauthErr = unauthState.estimationError as AiEstimatorError.Unauthorized
+            assertTrue(unauthErr.canFallbackToNano)
+
+            vm.useNanoFallbackAfterUnauthorized()
+            val reviewState = vm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            assertEquals(AiSource.ON_DEVICE_NANO, reviewState.lastEngineUsed)
+            assertEquals(AiFallbackReason.EXPLICIT_USER_AFTER_UNAUTHORIZED, reviewState.fallbackReason)
+            assertEquals(AiSource.ON_DEVICE_NANO, reviewState.reviewItems.single().effectiveAiSource)
+
+            // 3. SavedStateHandle restores fallbackReason & lastEngineUsed across ViewModel recreation
+            val vmStore = ViewModelStore()
+            vmStore.put("ai_m4", vm)
+            vmStore.clear() // invokes onCleared() -> geminiNanoClient.close()
+            assertEquals(1, closeCalls.get())
+
+            val recreatedVm = AiEstimatorViewModel(
+                savedStateHandle = savedState,
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.LUNCH.name,
+                todayProvider = { fixedToday },
+                estimateMealWithRoutingUseCase = routingUseCase,
+                geminiNanoClient = nanoClient,
+                networkMonitor = networkMonitor,
+            )
+            val restoredState = recreatedVm.awaitState { it.isReviewSheetOpen }
+            assertEquals(AiSource.ON_DEVICE_NANO, restoredState.lastEngineUsed)
+            assertEquals(AiFallbackReason.EXPLICIT_USER_AFTER_UNAUTHORIZED, restoredState.fallbackReason)
+
+            // 4. DISABLED mode blocks estimation & updates UI flags
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.DISABLED)
+            val disabledState = recreatedVm.awaitState { it.isAiDisabled }
+            assertFalse(disabledState.canEstimate)
+
+            recreatedVm.dismissReviewSheet()
+            recreatedVm.estimateMeal()
+            val disabledErr = recreatedVm.awaitState { !it.isEstimating && it.estimationError != null }
+            assertTrue(disabledErr.estimationError is AiEstimatorError.General)
+            assertTrue(disabledErr.estimationError!!.requiresSettingsAction)
+
+            recreatedVm.viewModelScope.cancel()
+        } finally {
+            nanoClient.close()
+            harness.close()
         }
     }
 

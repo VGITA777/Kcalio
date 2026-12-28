@@ -37,4 +37,12 @@ interface AiUsageLogDao {
         """
     )
     fun observeUsageStats(engine: String): Flow<AiUsageStatsRow>
+
+    @Query(
+        """
+        SELECT * FROM ai_usage_logs
+        ORDER BY timestamp_epoch_ms ASC, id ASC
+        """
+    )
+    suspend fun getAllUsageLogs(): List<AiUsageLogEntity>
 }

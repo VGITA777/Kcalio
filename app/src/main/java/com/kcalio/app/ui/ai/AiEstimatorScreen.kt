@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -85,8 +87,10 @@ import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.ui.diary.MealSlotSelector
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.Dispatchers
@@ -127,9 +131,16 @@ fun AiEstimatorScreen(
     onConfirmAndLog: () -> Unit,
     onConsumeConfirmedNavigationEvent: (Long) -> Unit,
     onConfirmedLogged: () -> Unit,
+    onEstimatorOpened: () -> Unit = {},
+    onUseNanoFallback: () -> Unit = {},
+    onEnterManually: () -> Unit = onNavigateBack,
 ) {
     val context = LocalContext.current
     val promptFieldState = rememberTextFieldState(initialText = uiState.promptText)
+
+    LaunchedEffect(Unit) {
+        onEstimatorOpened()
+    }
 
     LaunchedEffect(promptFieldState) {
         snapshotFlow { promptFieldState.text.toString() }.collect { text ->
@@ -270,7 +281,14 @@ fun AiEstimatorScreen(
                         ActiveEnginePill(
                             apiKeyStatus = uiState.apiKeyStatus,
                             aiPreferences = uiState.aiPreferences,
+                            isOnline = uiState.isOnline,
+                            nanoAvailability = uiState.nanoAvailability,
                             onOpenSettings = onOpenSettings,
+                        )
+                        AiDisabledBanner(
+                            visible = uiState.isAiDisabled,
+                            onOpenSettings = onOpenSettings,
+                            onEnterManually = onEnterManually,
                         )
                         MealSlotSelector(
                             selectedSlot = uiState.mealSlot,
@@ -278,6 +296,7 @@ fun AiEstimatorScreen(
                         )
                         TextField(
                             state = promptFieldState,
+                            enabled = !uiState.isAiDisabled,
                             label = { Text(stringResource(R.string.ai_estimator_prompt_label)) },
                             placeholder = { Text(stringResource(R.string.ai_estimator_prompt_placeholder)) },
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
@@ -306,14 +325,24 @@ fun AiEstimatorScreen(
                         PhotoAttachmentSection(
                             attachedImageUri = uiState.attachedImageUri,
                             thumbnailBitmap = thumbnailBitmap,
+                            enabled = !uiState.isAiDisabled,
                             onPickPhoto = launchPickPhoto,
                             onTakePhoto = launchTakePhoto,
                             onRemoveImage = onRemoveAttachedImage,
                             modifier = Modifier.widthIn(max = 520.dp),
                         )
+                        val fallbackReason = uiState.fallbackReason
+                        if (fallbackReason != null && !uiState.isReviewSheetOpen) {
+                            AiFallbackNoticeBanner(
+                                fallbackReason = fallbackReason,
+                                modifier = Modifier.widthIn(max = 520.dp),
+                            )
+                        }
                         EstimationErrorBanner(
                             error = uiState.estimationError,
                             onOpenSettings = onOpenSettings,
+                            onUseNanoFallback = onUseNanoFallback,
+                            onEnterManually = onEnterManually,
                             modifier = Modifier.widthIn(max = 520.dp),
                         )
                     }
@@ -338,7 +367,15 @@ fun AiEstimatorScreen(
                         ActiveEnginePill(
                             apiKeyStatus = uiState.apiKeyStatus,
                             aiPreferences = uiState.aiPreferences,
+                            isOnline = uiState.isOnline,
+                            nanoAvailability = uiState.nanoAvailability,
                             onOpenSettings = onOpenSettings,
+                        )
+
+                        AiDisabledBanner(
+                            visible = uiState.isAiDisabled,
+                            onOpenSettings = onOpenSettings,
+                            onEnterManually = onEnterManually,
                         )
 
                         MealSlotSelector(
@@ -348,6 +385,7 @@ fun AiEstimatorScreen(
 
                         TextField(
                             state = promptFieldState,
+                            enabled = !uiState.isAiDisabled,
                             label = { Text(stringResource(R.string.ai_estimator_prompt_label)) },
                             placeholder = { Text(stringResource(R.string.ai_estimator_prompt_placeholder)) },
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
@@ -363,14 +401,22 @@ fun AiEstimatorScreen(
                         PhotoAttachmentSection(
                             attachedImageUri = uiState.attachedImageUri,
                             thumbnailBitmap = thumbnailBitmap,
+                            enabled = !uiState.isAiDisabled,
                             onPickPhoto = launchPickPhoto,
                             onTakePhoto = launchTakePhoto,
                             onRemoveImage = onRemoveAttachedImage,
                         )
 
+                        val fallbackReason = uiState.fallbackReason
+                        if (fallbackReason != null && !uiState.isReviewSheetOpen) {
+                            AiFallbackNoticeBanner(fallbackReason = fallbackReason)
+                        }
+
                         EstimationErrorBanner(
                             error = uiState.estimationError,
                             onOpenSettings = onOpenSettings,
+                            onUseNanoFallback = onUseNanoFallback,
+                            onEnterManually = onEnterManually,
                         )
 
                         EstimateActionSection(
@@ -403,90 +449,293 @@ fun AiEstimatorScreen(
             onToggleSaveToMyFoods = onToggleSaveToMyFoods,
             onConfirm = onConfirmAndLog,
             onDismiss = onDismissReviewSheet,
+            fallbackReason = uiState.fallbackReason,
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ActiveEnginePill(
     apiKeyStatus: ApiKeyStatus,
     aiPreferences: AiPreferences,
+    isOnline: Boolean,
+    nanoAvailability: NanoAvailabilityState,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (apiKeyStatus.isConfigured) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = modifier.fillMaxWidth(),
+    val routingMode = aiPreferences.routingMode
+    val modeLabel = when (routingMode) {
+        AiRoutingMode.AUTO -> stringResource(R.string.ai_routing_mode_auto)
+        AiRoutingMode.BYOK_ONLY -> stringResource(R.string.ai_routing_mode_byok_only)
+        AiRoutingMode.NANO_ONLY -> stringResource(R.string.ai_routing_mode_nano_only)
+        AiRoutingMode.DISABLED -> stringResource(R.string.ai_routing_mode_disabled)
+    }
+    val nanoStatusLabel = when (nanoAvailability) {
+        NanoAvailabilityState.Checking -> stringResource(R.string.ai_nano_status_checking)
+        NanoAvailabilityState.Available -> stringResource(R.string.ai_nano_status_available)
+        NanoAvailabilityState.Downloadable -> stringResource(R.string.ai_nano_status_downloadable)
+        is NanoAvailabilityState.Downloading -> stringResource(R.string.ai_nano_status_downloading)
+        is NanoAvailabilityState.Unavailable -> stringResource(R.string.ai_nano_status_unavailable)
+        is NanoAvailabilityState.DownloadFailed -> stringResource(R.string.ai_nano_status_download_failed)
+    }
+
+    val isWarningState = when (routingMode) {
+        AiRoutingMode.AUTO -> !isOnline || !apiKeyStatus.isConfigured
+        AiRoutingMode.BYOK_ONLY -> !isOnline || !apiKeyStatus.isConfigured
+        AiRoutingMode.NANO_ONLY -> nanoAvailability !is NanoAvailabilityState.Available
+        AiRoutingMode.DISABLED -> false
+    }
+
+    val containerColor = when {
+        routingMode == AiRoutingMode.DISABLED -> MaterialTheme.colorScheme.surfaceContainerHighest
+        isWarningState -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val contentColor = when {
+        routingMode == AiRoutingMode.DISABLED -> MaterialTheme.colorScheme.onSurfaceVariant
+        isWarningState -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    val subtitleText = when (routingMode) {
+        AiRoutingMode.AUTO -> {
+            if (isOnline && apiKeyStatus.isConfigured) {
+                "${aiPreferences.activeModelId} · $nanoStatusLabel"
+            } else {
+                val reasonPrefix = if (!isOnline) {
+                    stringResource(R.string.ai_network_offline)
+                } else {
+                    stringResource(R.string.ai_estimator_configure_key)
+                }
+                "$reasonPrefix · $nanoStatusLabel"
+            }
+        }
+        AiRoutingMode.BYOK_ONLY -> {
+            if (apiKeyStatus.isConfigured) {
+                aiPreferences.activeModelId
+            } else {
+                stringResource(R.string.ai_estimator_configure_key)
+            }
+        }
+        AiRoutingMode.NANO_ONLY -> nanoStatusLabel
+        AiRoutingMode.DISABLED -> stringResource(R.string.ai_estimator_disabled_title)
+    }
+
+    val needsSettingsTap = (routingMode == AiRoutingMode.BYOK_ONLY || routingMode == AiRoutingMode.AUTO) &&
+        !apiKeyStatus.isConfigured
+
+    val pillContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_auto_awesome),
+                    painter = painterResource(
+                        if (needsSettingsTap) R.drawable.ic_key else R.drawable.ic_auto_awesome,
+                    ),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    tint = contentColor,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "Cloud BYOK · ${aiPreferences.activeModelId}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    text = modeLabel,
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (aiPreferences.googleSearchGroundingEnabled) {
+                if (routingMode != AiRoutingMode.DISABLED) {
+                    val networkIcon = if (isOnline) R.drawable.ic_public else R.drawable.ic_warning
+                    val networkLabel = if (isOnline) {
+                        stringResource(R.string.ai_network_online)
+                    } else {
+                        stringResource(R.string.ai_network_offline)
+                    }
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(networkIcon),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = networkLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = subtitleText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (aiPreferences.googleSearchGroundingEnabled &&
+                    (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.BYOK_ONLY) &&
+                    apiKeyStatus.isConfigured
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
                     ) {
                         Text(
-                            text = "Grounded",
+                            text = stringResource(R.string.ai_estimator_grounded_badge),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
                 }
             }
         }
-    } else {
+    }
+
+    if (needsSettingsTap) {
         Surface(
             onClick = onOpenSettings,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.tertiaryContainer,
+            shape = MaterialTheme.shapes.large,
+            color = containerColor,
             modifier = modifier.fillMaxWidth(),
+            content = pillContent,
+        )
+    } else {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = containerColor,
+            modifier = modifier.fillMaxWidth(),
+            content = pillContent,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun AiDisabledBanner(
+    visible: Boolean,
+    onOpenSettings: () -> Unit,
+    onEnterManually: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+            expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+            shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        modifier = modifier,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_key),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = stringResource(R.string.ai_estimator_configure_key),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = stringResource(R.string.settings),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                )
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_warning),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ai_estimator_disabled_title),
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = stringResource(R.string.ai_estimator_disabled_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                    }
+                }
+                val buttonHeight = ButtonDefaults.MinHeight
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenSettings,
+                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_settings),
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.ai_estimator_open_settings),
+                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onEnterManually,
+                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_edit),
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.ai_estimator_enter_manually_cta),
+                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }
@@ -497,6 +746,7 @@ private fun ActiveEnginePill(
 private fun PhotoAttachmentSection(
     attachedImageUri: String?,
     thumbnailBitmap: ImageBitmap?,
+    enabled: Boolean,
     onPickPhoto: () -> Unit,
     onTakePhoto: () -> Unit,
     onRemoveImage: () -> Unit,
@@ -555,6 +805,7 @@ private fun PhotoAttachmentSection(
 
                     FilledTonalIconButton(
                         onClick = onRemoveImage,
+                        enabled = enabled,
                         shapes = IconButtonDefaults.shapes(),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -575,6 +826,7 @@ private fun PhotoAttachmentSection(
             ) {
                 OutlinedButton(
                     onClick = onPickPhoto,
+                    enabled = enabled,
                     shapes = ButtonDefaults.shapesFor(buttonHeight),
                     contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
                     modifier = Modifier
@@ -597,6 +849,7 @@ private fun PhotoAttachmentSection(
 
                 OutlinedButton(
                     onClick = onTakePhoto,
+                    enabled = enabled,
                     shapes = ButtonDefaults.shapesFor(buttonHeight),
                     contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
                     modifier = Modifier
@@ -621,11 +874,13 @@ private fun PhotoAttachmentSection(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EstimationErrorBanner(
     error: AiEstimatorError?,
     onOpenSettings: () -> Unit,
+    onUseNanoFallback: () -> Unit,
+    onEnterManually: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -637,6 +892,12 @@ private fun EstimationErrorBanner(
         modifier = modifier,
     ) {
         val currentError = error ?: return@AnimatedVisibility
+        val showSettingsAction = currentError.requiresSettingsAction
+        val showNanoFallbackAction =
+            currentError is AiEstimatorError.Unauthorized && currentError.canFallbackToNano
+        val showManualEntryAction =
+            currentError is AiEstimatorError.Unauthorized || currentError.suggestManualEntry
+
         Surface(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.errorContainer,
@@ -665,23 +926,75 @@ private fun EstimationErrorBanner(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                if (currentError.requiresSettingsAction) {
+                if (showSettingsAction || showNanoFallbackAction || showManualEntryAction) {
                     val buttonHeight = ButtonDefaults.MinHeight
-                    FilledTonalButton(
-                        onClick = onOpenSettings,
-                        shapes = ButtonDefaults.shapesFor(buttonHeight),
-                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_settings),
-                            contentDescription = null,
-                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.ai_estimator_open_settings),
-                            style = ButtonDefaults.textStyleFor(buttonHeight),
-                        )
+                        if (showNanoFallbackAction) {
+                            Button(
+                                onClick = onUseNanoFallback,
+                                shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_auto_awesome),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.ai_estimator_use_nano_cta),
+                                    style = ButtonDefaults.textStyleFor(buttonHeight),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (showSettingsAction) {
+                            FilledTonalButton(
+                                onClick = onOpenSettings,
+                                shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_settings),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.ai_estimator_open_settings),
+                                    style = ButtonDefaults.textStyleFor(buttonHeight),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if (showManualEntryAction) {
+                            OutlinedButton(
+                                onClick = onEnterManually,
+                                shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_edit),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.ai_estimator_enter_manually_cta),
+                                    style = ButtonDefaults.textStyleFor(buttonHeight),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -852,6 +1165,8 @@ private fun AiEstimatorScreenLightPreview() {
                 promptText = "Grilled salmon bowl with brown rice and avocado",
                 apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
                 aiPreferences = AiPreferences(googleSearchGroundingEnabled = true),
+                isOnline = true,
+                nanoAvailability = NanoAvailabilityState.Available,
             ),
             onNavigateBack = {},
             onOpenSettings = {},
@@ -886,10 +1201,48 @@ private fun AiEstimatorScreenExpandedDarkPreview() {
             uiState = AiEstimatorUiState(
                 targetDate = LocalDate.of(2026, 12, 28),
                 mealSlot = MealSlot.DINNER,
-                apiKeyStatus = ApiKeyStatus(isConfigured = false),
-                estimationError = AiEstimatorError.MissingApiKey(
-                    "Configure your Gemini API key in Settings before using Cloud BYOK.",
+                apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
+                isOnline = true,
+                nanoAvailability = NanoAvailabilityState.Available,
+                estimationError = AiEstimatorError.Unauthorized(
+                    message = "Your Gemini API key was rejected (HTTP 401).",
+                    canFallbackToNano = true,
                 ),
+            ),
+            onNavigateBack = {},
+            onOpenSettings = {},
+            onPromptTextChange = {},
+            onSelectMealSlot = {},
+            onPhotoPicked = {},
+            onPrepareCameraCapture = {},
+            onCameraCaptureResult = {},
+            onRemoveAttachedImage = {},
+            onEstimateMeal = {},
+            onOpenReviewSheet = {},
+            onDismissReviewSheet = {},
+            onToggleItemIncluded = { _, _ -> },
+            onUpdateItemName = { _, _ -> },
+            onUpdateItemGrams = { _, _ -> },
+            onUpdateItemNutrition = { _, _, _, _, _ -> },
+            onUpdateItemAssumptions = { _, _ -> },
+            onUpdateItemConfidence = { _, _ -> },
+            onToggleSaveToMyFoods = { _, _ -> },
+            onConfirmAndLog = {},
+            onConsumeConfirmedNavigationEvent = {},
+            onConfirmedLogged = {},
+        )
+    }
+}
+
+@Preview(name = "AI Estimator Disabled Light", widthDp = 412, showBackground = true)
+@Composable
+private fun AiEstimatorScreenDisabledPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        AiEstimatorScreen(
+            uiState = AiEstimatorUiState(
+                targetDate = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.BREAKFAST,
+                aiPreferences = AiPreferences(routingMode = AiRoutingMode.DISABLED),
             ),
             onNavigateBack = {},
             onOpenSettings = {},

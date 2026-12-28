@@ -25,6 +25,15 @@ interface WeightDao {
         """
         SELECT * FROM weight_logs
         WHERE deleted_at IS NULL
+        ORDER BY date_iso ASC
+        """
+    )
+    suspend fun getAllActiveWeights(): List<WeightLogEntity>
+
+    @Query(
+        """
+        SELECT * FROM weight_logs
+        WHERE deleted_at IS NULL
           AND date_iso BETWEEN :startDateIso AND :endDateIso
         ORDER BY date_iso DESC
         """

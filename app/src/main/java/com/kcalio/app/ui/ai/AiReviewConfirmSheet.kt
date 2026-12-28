@@ -31,6 +31,7 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -55,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
+import com.kcalio.app.domain.model.AiFallbackReason
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogMatchSnapshot
 import com.kcalio.app.domain.model.ConfidenceLevel
@@ -132,6 +135,7 @@ fun AiReviewConfirmSheet(
     onToggleSaveToMyFoods: (localId: String, enabled: Boolean) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    fallbackReason: AiFallbackReason? = null,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -158,6 +162,7 @@ fun AiReviewConfirmSheet(
             onToggleSaveToMyFoods = onToggleSaveToMyFoods,
             onConfirm = onConfirm,
             onDismiss = onDismiss,
+            fallbackReason = fallbackReason,
         )
     }
 }
@@ -187,6 +192,7 @@ internal fun AiReviewConfirmSheetContent(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    fallbackReason: AiFallbackReason? = null,
 ) {
     val itemIdsKey = items.map { it.localId }
     val draftsById = remember(itemIdsKey) {
@@ -247,6 +253,10 @@ internal fun AiReviewConfirmSheetContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+
+            if (fallbackReason != null) {
+                AiFallbackNoticeBanner(fallbackReason = fallbackReason)
             }
 
             MealSlotSelector(
@@ -569,7 +579,7 @@ private fun ReviewMealItemCard(
                     )
                 }
 
-                ProvenanceBadge(isCatalogMatch = item.isUnmodifiedCatalogMatch)
+                ProvenanceBadge(aiSource = item.effectiveAiSource)
             }
 
             AnimatedVisibility(
@@ -746,23 +756,26 @@ private fun ReviewMealItemCard(
 
 @Composable
 private fun ProvenanceBadge(
-    isCatalogMatch: Boolean,
+    aiSource: AiSource,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = if (isCatalogMatch) {
-        MaterialTheme.colorScheme.tertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.secondaryContainer
+    val containerColor = when (aiSource) {
+        AiSource.CATALOG -> MaterialTheme.colorScheme.tertiaryContainer
+        AiSource.CLOUD_BYOK -> MaterialTheme.colorScheme.secondaryContainer
+        AiSource.ON_DEVICE_NANO -> MaterialTheme.colorScheme.primaryContainer
+        AiSource.MANUAL -> MaterialTheme.colorScheme.surfaceContainerHighest
     }
-    val contentColor = if (isCatalogMatch) {
-        MaterialTheme.colorScheme.onTertiaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSecondaryContainer
+    val contentColor = when (aiSource) {
+        AiSource.CATALOG -> MaterialTheme.colorScheme.onTertiaryContainer
+        AiSource.CLOUD_BYOK -> MaterialTheme.colorScheme.onSecondaryContainer
+        AiSource.ON_DEVICE_NANO -> MaterialTheme.colorScheme.onPrimaryContainer
+        AiSource.MANUAL -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val labelRes = if (isCatalogMatch) {
-        R.string.ai_review_badge_catalog
-    } else {
-        R.string.ai_review_badge_cloud_byok
+    val labelRes = when (aiSource) {
+        AiSource.CATALOG -> R.string.ai_review_badge_catalog
+        AiSource.CLOUD_BYOK -> R.string.ai_review_badge_cloud_byok
+        AiSource.ON_DEVICE_NANO -> R.string.ai_review_badge_on_device_nano
+        AiSource.MANUAL -> R.string.ai_review_badge_manual
     }
 
     Surface(
@@ -776,6 +789,58 @@ private fun ProvenanceBadge(
             color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun AiFallbackNoticeBanner(
+    fallbackReason: AiFallbackReason,
+    modifier: Modifier = Modifier,
+) {
+    val reasonRes = when (fallbackReason) {
+        AiFallbackReason.OFFLINE -> R.string.ai_fallback_offline
+        AiFallbackReason.MISSING_API_KEY -> R.string.ai_fallback_missing_key
+        AiFallbackReason.RATE_LIMITED_429 -> R.string.ai_fallback_rate_limited
+        AiFallbackReason.SERVER_ERROR_5XX -> R.string.ai_fallback_server_error
+        AiFallbackReason.TIMEOUT_OR_NETWORK -> R.string.ai_fallback_timeout_network
+        AiFallbackReason.EXPLICIT_USER_AFTER_UNAUTHORIZED -> R.string.ai_fallback_explicit_nano
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_auto_awesome),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.ai_fallback_notice_title),
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                Text(
+                    text = stringResource(reasonRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+        }
     }
 }
 
@@ -908,6 +973,46 @@ private fun AiReviewConfirmPreviewLight() {
                         assumptions = "12 oz unsweetened oat milk + 1/2 scoop whey",
                         confidence = ConfidenceLevel.MEDIUM,
                         originEngine = AiSource.CLOUD_BYOK,
+                    ),
+                ),
+                isConfirming = false,
+                confirmError = null,
+                onSelectMealSlot = {},
+                onToggleIncluded = { _, _ -> },
+                onUpdateName = { _, _ -> },
+                onUpdateGrams = { _, _ -> },
+                onUpdateNutrition = { _, _, _, _, _ -> },
+                onUpdateAssumptions = { _, _ -> },
+                onUpdateConfidence = { _, _ -> },
+                onToggleSaveToMyFoods = { _, _ -> },
+                onConfirm = {},
+                onDismiss = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "AI Review Confirm Nano Dark", widthDp = 412, showBackground = true)
+@Composable
+private fun AiReviewConfirmNanoPreviewDark() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            AiReviewConfirmSheetContent(
+                targetDate = LocalDate.of(2026, 12, 28),
+                selectedMealSlot = MealSlot.DINNER,
+                fallbackReason = AiFallbackReason.OFFLINE,
+                items = listOf(
+                    ReviewMealItem(
+                        localId = "1",
+                        name = "Grilled chicken salad",
+                        estimatedGrams = 280.0,
+                        kcal = 340.0,
+                        proteinG = 36.0,
+                        carbsG = 14.0,
+                        fatG = 15.0,
+                        assumptions = "Light olive oil vinaigrette",
+                        confidence = ConfidenceLevel.MEDIUM,
+                        originEngine = AiSource.ON_DEVICE_NANO,
                     ),
                 ),
                 isConfirming = false,

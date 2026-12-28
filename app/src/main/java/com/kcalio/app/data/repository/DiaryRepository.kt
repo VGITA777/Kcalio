@@ -12,8 +12,10 @@ import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
+import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 
@@ -21,6 +23,8 @@ interface DiaryRepository {
     fun observeLogsForDate(dateIso: String): Flow<List<FoodLogEntry>>
 
     fun observeDailySummary(dateIso: String): Flow<DailyNutritionSummary>
+
+    fun observeLoggedDaySummaries(): Flow<Map<String, LoggedDaySummary>> = flowOf(emptyMap())
 
     suspend fun logQuickAdd(
         date: LocalDate,
@@ -77,6 +81,20 @@ class RoomDiaryRepository(
     override fun observeDailySummary(dateIso: String): Flow<DailyNutritionSummary> {
         val canonicalDate = ValidationGuards.requireCanonicalDateIso(dateIso)
         return foodLogDao.observeDailySummary(canonicalDate).map { it.toDomain() }
+    }
+
+    override fun observeLoggedDaySummaries(): Flow<Map<String, LoggedDaySummary>> {
+        return foodLogDao.observeLoggedDaySummaries().map { rows ->
+            val map = LinkedHashMap<String, LoggedDaySummary>(rows.size)
+            rows.forEach { row ->
+                map[row.dateIso] = LoggedDaySummary(
+                    dateIso = row.dateIso,
+                    totalKcal = row.totalKcal,
+                    entryCount = row.entryCount,
+                )
+            }
+            map
+        }
     }
 
     override suspend fun logQuickAdd(

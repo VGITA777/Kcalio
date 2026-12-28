@@ -58,6 +58,15 @@ data class DailySummaryRow(
     val entryCount: Int,
 )
 
+data class LoggedDaySummaryRow(
+    @ColumnInfo(name = "date_iso")
+    val dateIso: String,
+    @ColumnInfo(name = "total_kcal")
+    val totalKcal: Double,
+    @ColumnInfo(name = "entry_count")
+    val entryCount: Int,
+)
+
 data class RecentFoodTimestampRow(
     @ColumnInfo(name = "food_id")
     val foodId: Long,
@@ -128,6 +137,33 @@ interface FoodLogDao {
 
     @Query(
         """
+        SELECT
+            fl.id,
+            fl.date_iso,
+            fl.meal_slot,
+            fl.food_name,
+            fl.grams,
+            fl.kcal,
+            fl.protein_g,
+            fl.carbs_g,
+            fl.fat_g,
+            fl.ai_source,
+            fl.notes,
+            flcat.catalog_food_id,
+            flcust.custom_food_id,
+            fl.created_at,
+            fl.updated_at
+        FROM food_logs fl
+        LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
+        LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+        WHERE fl.deleted_at IS NULL
+        ORDER BY fl.date_iso ASC, fl.created_at ASC, fl.id ASC
+        """
+    )
+    suspend fun getAllActiveLogsWithSources(): List<FoodLogWithSourceRow>
+
+    @Query(
+        """
         SELECT s.catalog_food_id AS food_id, MAX(fl.created_at) AS last_logged_at, MAX(fl.id) AS last_log_id
         FROM food_log_catalog_sources s
         CROSS JOIN food_logs fl ON fl.id = s.food_log_id
@@ -168,6 +204,20 @@ interface FoodLogDao {
         """
     )
     fun observeDailySummary(dateIso: String): Flow<DailySummaryRow>
+
+    @Query(
+        """
+        SELECT
+            date_iso,
+            COALESCE(SUM(kcal), 0.0) AS total_kcal,
+            COUNT(*) AS entry_count
+        FROM food_logs
+        WHERE deleted_at IS NULL
+        GROUP BY date_iso
+        ORDER BY date_iso DESC
+        """
+    )
+    fun observeLoggedDaySummaries(): Flow<List<LoggedDaySummaryRow>>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLog(entity: FoodLogEntity): Long

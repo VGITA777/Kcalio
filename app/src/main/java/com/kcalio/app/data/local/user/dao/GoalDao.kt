@@ -82,6 +82,27 @@ interface GoalDao {
     )
     suspend fun getActiveGoal(dateIso: String): ActiveGoalRow?
 
+    @Query(
+        """
+        SELECT
+            g.effective_date_iso,
+            g.goal_mode,
+            g.goal_direction,
+            g.kcal_target,
+            g.protein_target_g,
+            g.carbs_target_g,
+            g.fat_target_g,
+            p.target_weight_change_kg,
+            p.timeframe_weeks,
+            g.updated_at
+        FROM daily_goals g
+        LEFT JOIN daily_goal_timeframe_plans p
+            ON p.effective_date_iso = g.effective_date_iso
+        ORDER BY g.effective_date_iso ASC
+        """
+    )
+    suspend fun getAllGoalsWithTimeframePlans(): List<ActiveGoalRow>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertGoal(entity: DailyGoalEntity)
 

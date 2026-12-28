@@ -1,0 +1,33 @@
+<resources>
+    <string name="ai_routing_mode_auto">Auto (BYOK -&gt; Nano)</string>
+    <string name="ai_routing_mode_byok_only">Cloud BYOK Only</string>
+    <string name="ai_routing_mode_nano_only">On-Device Nano Only</string>
+    <string name="ai_routing_mode_disabled">AI Disabled</string>
+
+    <string name="ai_network_online">Online</string>
+    <string name="ai_network_offline">Offline</string>
+
+    <string name="ai_nano_status_checking">Nano checking</string>
+    <string name="ai_nano_status_available">Nano ready</string>
+    <string name="ai_nano_status_downloadable">Nano downloadable</string>
+    <string name="ai_nano_status_downloading">Nano downloading</string>
+    <string name="ai_nano_status_unavailable">Nano unavailable</string>
+    <string name="ai_nano_status_download_failed">Nano download failed</string>
+
+    <string name="ai_estimator_grounded_badge">Grounded</string>
+    <string name="ai_estimator_disabled_title">AI estimation is disabled</string>
+    <string name="ai_estimator_disabled_body">AI routing is currently set to Disabled. Choose Auto, Cloud BYOK Only, or On-Device Nano Only in Settings to estimate meals.</string>
+    <string name="ai_estimator_use_nano_cta">Use On-Device Nano</string>
+    <string name="ai_estimator_enter_manually_cta">Enter manually</string>
+
+    <string name="ai_fallback_notice_title">On-device Gemini Nano fallback</string>
+    <string name="ai_fallback_offline">Device is offline — routed to On-Device Gemini Nano.</string>
+    <string name="ai_fallback_missing_key">No BYOK API key configured — routed to On-Device Gemini Nano.</string>
+    <string name="ai_fallback_rate_limited">Cloud BYOK rate limit (429) — fell back to On-Device Gemini Nano.</string>
+    <string name="ai_fallback_server_error">Cloud BYOK server error (5xx) — fell back to On-Device Gemini Nano.</string>
+    <string name="ai_fallback_timeout_network">Network timeout or error — fell back to On-Device Gemini Nano.</string>
+    <string name="ai_fallback_explicit_nano">Switched to On-Device Gemini Nano after API key authorization error.</string>
+
+    <string name="ai_review_badge_on_device_nano">On-Device Nano</string>
+    <string name="ai_review_badge_manual">Manual</string>
+</resources>

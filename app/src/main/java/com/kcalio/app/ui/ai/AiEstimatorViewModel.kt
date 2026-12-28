@@ -11,17 +11,24 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.kcalio.app.data.ai.GeminiClientError
+import com.kcalio.app.data.ai.GeminiNanoClient
+import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.data.local.security.ApiKeyStore
+import com.kcalio.app.domain.model.AiEstimateOutcome
+import com.kcalio.app.domain.model.AiFallbackReason
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.ReviewMealItem
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealByokOutcome
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
+import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
 import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,9 +36,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -43,6 +51,8 @@ import java.util.concurrent.atomic.AtomicLong
 sealed interface AiEstimatorError {
     val message: String
     val requiresSettingsAction: Boolean
+    val suggestManualEntry: Boolean
+        get() = false
 
     data class MissingApiKey(
         override val message: String,
@@ -52,15 +62,17 @@ sealed interface AiEstimatorError {
 
     data class Unauthorized(
         override val message: String,
+        val canFallbackToNano: Boolean = false,
     ) : AiEstimatorError {
         override val requiresSettingsAction: Boolean = true
+        override val suggestManualEntry: Boolean = true
     }
 
     data class General(
         override val message: String,
-    ) : AiEstimatorError {
-        override val requiresSettingsAction: Boolean = false
-    }
+        override val requiresSettingsAction: Boolean = false,
+        override val suggestManualEntry: Boolean = false,
+    ) : AiEstimatorError
 }
 
 data class AiEstimatorUiState(
@@ -79,12 +91,24 @@ data class AiEstimatorUiState(
     val isConfirming: Boolean = false,
     val confirmError: String? = null,
     val confirmedNavigationEventId: Long? = null,
+    val isOnline: Boolean = true,
+    val nanoAvailability: NanoAvailabilityState = NanoAvailabilityState.Checking,
+    val fallbackReason: AiFallbackReason? = null,
+    val lastEngineUsed: AiSource? = null,
 ) {
     val activeModelId: String
         get() = aiPreferences.activeModelId
 
+    val routingMode: AiRoutingMode
+        get() = aiPreferences.routingMode
+
+    val isAiDisabled: Boolean
+        get() = aiPreferences.routingMode == AiRoutingMode.DISABLED
+
     val canEstimate: Boolean
-        get() = !isEstimating && (promptText.isNotBlank() || !attachedImageUri.isNullOrBlank())
+        get() = !isEstimating &&
+            !isAiDisabled &&
+            (promptText.isNotBlank() || !attachedImageUri.isNullOrBlank())
 }
 
 class AiEstimatorViewModel(
@@ -98,6 +122,9 @@ class AiEstimatorViewModel(
     initialMealSlotName: String? = null,
     private val todayProvider: () -> LocalDate = LocalDate::now,
     private val tempImageCleaner: (String) -> Unit = {},
+    private val estimateMealWithRoutingUseCase: EstimateMealWithRoutingUseCase? = null,
+    private val geminiNanoClient: GeminiNanoClient? = null,
+    private val networkMonitor: NetworkMonitor? = null,
 ) : ViewModel() {
 
     val targetDate: LocalDate = targetDateIso?.let { raw ->
@@ -138,17 +165,14 @@ class AiEstimatorViewModel(
         key = KEY_REVIEW_SHEET_OPEN,
         initialValue = false,
     )
-
-    private val reviewItemsFlow = reviewItemsJsonFlow.map { rawJson ->
-        decodeReviewItems(rawJson)
-    }
-
-    private val isEstimatingFlow = MutableStateFlow(false)
-    private val estimationErrorFlow = MutableStateFlow<AiEstimatorError?>(null)
-    private val isConfirmingFlow = MutableStateFlow(false)
-    private val confirmErrorFlow = MutableStateFlow<String?>(null)
-    private val confirmedNavigationEventIdFlow = MutableStateFlow<Long?>(null)
-    private val navigationEventGenerator = AtomicLong(0L)
+    private val fallbackReasonNameFlow: StateFlow<String?> = savedStateHandle.getStateFlow(
+        key = KEY_FALLBACK_REASON,
+        initialValue = null,
+    )
+    private val lastEngineUsedNameFlow: StateFlow<String?> = savedStateHandle.getStateFlow(
+        key = KEY_LAST_ENGINE_USED,
+        initialValue = null,
+    )
 
     private data class DraftSnapshot(
         val promptText: String,
@@ -157,30 +181,37 @@ class AiEstimatorViewModel(
         val pendingCaptureUri: String?,
         val reviewItems: List<ReviewMealItem>,
         val isReviewSheetOpen: Boolean,
+        val fallbackReason: AiFallbackReason?,
+        val lastEngineUsed: AiSource?,
     )
 
-    private val draftFlow = combine(
+    private val draftFlow = combine<Any?, DraftSnapshot>(
         promptTextFlow,
         mealSlotNameFlow,
         attachedImageUriFlow,
         pendingCaptureUriFlow,
-        reviewItemsFlow,
+        reviewItemsJsonFlow,
         isReviewSheetOpenFlow,
+        fallbackReasonNameFlow,
+        lastEngineUsedNameFlow,
     ) { values ->
         val prompt = values[0] as String
         val slotName = values[1] as String
         val attachedUri = values[2] as String?
         val pendingUri = values[3] as String?
-        @Suppress("UNCHECKED_CAST")
-        val items = values[4] as List<ReviewMealItem>
+        val rawReviewJson = values[4] as String?
         val sheetOpen = values[5] as Boolean
+        val rawFallbackReason = values[6] as String?
+        val rawLastEngine = values[7] as String?
         DraftSnapshot(
             promptText = prompt,
             mealSlot = runCatching { MealSlot.valueOf(slotName) }.getOrDefault(initialMealSlot),
             attachedImageUri = attachedUri,
             pendingCaptureUri = pendingUri,
-            reviewItems = items,
+            reviewItems = decodeReviewItems(rawReviewJson),
             isReviewSheetOpen = sheetOpen,
+            fallbackReason = decodeFallbackReason(rawFallbackReason),
+            lastEngineUsed = decodeAiSource(rawLastEngine),
         )
     }
 
@@ -191,6 +222,13 @@ class AiEstimatorViewModel(
         val confirmError: String?,
         val confirmedNavigationEventId: Long?,
     )
+
+    private val isEstimatingFlow = MutableStateFlow(false)
+    private val estimationErrorFlow = MutableStateFlow<AiEstimatorError?>(null)
+    private val isConfirmingFlow = MutableStateFlow(false)
+    private val confirmErrorFlow = MutableStateFlow<String?>(null)
+    private val confirmedNavigationEventIdFlow = MutableStateFlow<Long?>(null)
+    private val navigationEventGenerator = AtomicLong(0L)
 
     private val statusFlow = combine(
         isEstimatingFlow,
@@ -208,12 +246,20 @@ class AiEstimatorViewModel(
         )
     }
 
+    private val environmentFlow = combine(
+        networkMonitor?.isOnline ?: flowOf(true),
+        geminiNanoClient?.availabilityState ?: flowOf(NanoAvailabilityState.Unavailable()),
+    ) { online, nanoAvailability ->
+        online to nanoAvailability
+    }
+
     val uiState: StateFlow<AiEstimatorUiState> = combine(
         draftFlow,
         apiKeyStore.status,
         userPreferencesStore.aiPreferences,
         statusFlow,
-    ) { draft, keyStatus, aiPrefs, status ->
+        environmentFlow,
+    ) { draft, keyStatus, aiPrefs, status, (online, nanoAvailability) ->
         AiEstimatorUiState(
             targetDate = targetDate,
             targetDateIso = targetDate.toString(),
@@ -230,6 +276,10 @@ class AiEstimatorViewModel(
             isConfirming = status.isConfirming,
             confirmError = status.confirmError,
             confirmedNavigationEventId = status.confirmedNavigationEventId,
+            isOnline = online,
+            nanoAvailability = nanoAvailability,
+            fallbackReason = draft.fallbackReason,
+            lastEngineUsed = draft.lastEngineUsed,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -245,8 +295,34 @@ class AiEstimatorViewModel(
             pendingCaptureUri = pendingCaptureUriFlow.value,
             reviewItems = decodeReviewItems(reviewItemsJsonFlow.value),
             isReviewSheetOpen = isReviewSheetOpenFlow.value,
+            isOnline = networkMonitor?.isOnline?.value ?: true,
+            nanoAvailability = geminiNanoClient?.availabilityState?.value
+                ?: NanoAvailabilityState.Unavailable(),
+            fallbackReason = decodeFallbackReason(fallbackReasonNameFlow.value),
+            lastEngineUsed = decodeAiSource(lastEngineUsedNameFlow.value),
         ),
     )
+
+    fun onEstimatorOpened() {
+        val client = geminiNanoClient ?: return
+        viewModelScope.launch {
+            val mode = try {
+                userPreferencesStore.getAiPreferences().routingMode
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                AiRoutingMode.AUTO
+            }
+            if (mode == AiRoutingMode.AUTO || mode == AiRoutingMode.NANO_ONLY) {
+                client.warmupIfAvailable()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        geminiNanoClient?.close()
+    }
 
     fun updatePromptText(text: String) {
         if (savedStateHandle.get<String>(KEY_PROMPT_TEXT) != text) {
@@ -318,49 +394,159 @@ class AiEstimatorViewModel(
         val currentImageUri = attachedImageUriFlow.value
         isEstimatingFlow.value = true
         estimationErrorFlow.value = null
+        savedStateHandle[KEY_FALLBACK_REASON] = null
+        savedStateHandle[KEY_LAST_ENGINE_USED] = null
 
         viewModelScope.launch {
             try {
-                when (val outcome = estimateMealWithByokUseCase(
-                    prompt = currentPrompt,
-                    imageUri = currentImageUri,
-                )) {
-                    is EstimateMealByokOutcome.Success -> {
-                        val reconciled = reconcileAiItemsWithCatalogUseCase(
-                            result = outcome.result,
-                            originEngine = AiSource.CLOUD_BYOK,
+                val routingUseCase = estimateMealWithRoutingUseCase
+                if (routingUseCase != null) {
+                    val outcome = routingUseCase(
+                        prompt = currentPrompt,
+                        imageUri = currentImageUri,
+                    )
+                    handleRoutingOutcome(outcome)
+                } else {
+                    val mode = userPreferencesStore.getAiPreferences().routingMode
+                    if (mode == AiRoutingMode.DISABLED) {
+                        estimationErrorFlow.value = AiEstimatorError.General(
+                            message = "AI estimation is disabled in Settings.",
+                            requiresSettingsAction = true,
+                            suggestManualEntry = true,
                         )
-                        saveReviewItems(reconciled)
-                        confirmErrorFlow.value = null
-                        savedStateHandle[KEY_REVIEW_SHEET_OPEN] = true
-                    }
-
-                    is EstimateMealByokOutcome.Failure.MissingApiKey -> {
-                        estimationErrorFlow.value = AiEstimatorError.MissingApiKey(outcome.message)
-                    }
-
-                    is EstimateMealByokOutcome.Failure.ClientFailure -> {
-                        estimationErrorFlow.value = when (outcome.error) {
-                            is GeminiClientError.Unauthorized ->
-                                AiEstimatorError.Unauthorized(outcome.error.message)
-
-                            else -> AiEstimatorError.General(outcome.error.message)
-                        }
-                    }
-
-                    is EstimateMealByokOutcome.Failure.ValidationError,
-                    is EstimateMealByokOutcome.Failure.ImagePreparationFailed -> {
-                        estimationErrorFlow.value = AiEstimatorError.General(outcome.message)
+                    } else {
+                        handleLegacyByokOutcome(
+                            estimateMealWithByokUseCase(
+                                prompt = currentPrompt,
+                                imageUri = currentImageUri,
+                            ),
+                        )
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 estimationErrorFlow.value = AiEstimatorError.General(
-                    e.message?.takeIf { it.isNotBlank() } ?: "Could not estimate meal.",
+                    message = e.message?.takeIf { it.isNotBlank() } ?: "Could not estimate meal.",
+                    suggestManualEntry = true,
                 )
             } finally {
                 isEstimatingFlow.value = false
+            }
+        }
+    }
+
+    fun useNanoFallbackAfterUnauthorized() {
+        if (isEstimatingFlow.value) return
+        val routingUseCase = estimateMealWithRoutingUseCase ?: return
+        val currentPrompt = promptTextFlow.value
+        val currentImageUri = attachedImageUriFlow.value
+        isEstimatingFlow.value = true
+        estimationErrorFlow.value = null
+        savedStateHandle[KEY_FALLBACK_REASON] = null
+        savedStateHandle[KEY_LAST_ENGINE_USED] = null
+
+        viewModelScope.launch {
+            try {
+                val outcome = routingUseCase.useExplicitNanoFallback(
+                    prompt = currentPrompt,
+                    imageUri = currentImageUri,
+                )
+                handleRoutingOutcome(outcome)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                estimationErrorFlow.value = AiEstimatorError.General(
+                    message = e.message?.takeIf { it.isNotBlank() } ?: "Could not estimate meal.",
+                    suggestManualEntry = true,
+                )
+            } finally {
+                isEstimatingFlow.value = false
+            }
+        }
+    }
+
+    private suspend fun handleRoutingOutcome(outcome: AiEstimateOutcome) {
+        when (outcome) {
+            is AiEstimateOutcome.Success -> {
+                val reconciled = reconcileAiItemsWithCatalogUseCase(
+                    result = outcome.result,
+                    originEngine = outcome.engineUsed,
+                )
+                saveReviewItems(reconciled)
+                savedStateHandle[KEY_FALLBACK_REASON] = outcome.fallbackReason?.name
+                savedStateHandle[KEY_LAST_ENGINE_USED] = outcome.engineUsed.name
+                confirmErrorFlow.value = null
+                savedStateHandle[KEY_REVIEW_SHEET_OPEN] = true
+            }
+
+            is AiEstimateOutcome.UnauthorizedKeyError -> {
+                savedStateHandle[KEY_FALLBACK_REASON] = null
+                savedStateHandle[KEY_LAST_ENGINE_USED] = null
+                estimationErrorFlow.value = AiEstimatorError.Unauthorized(
+                    message = outcome.message,
+                    canFallbackToNano = outcome.canFallbackToNano,
+                )
+            }
+
+            is AiEstimateOutcome.Disabled -> {
+                savedStateHandle[KEY_FALLBACK_REASON] = null
+                savedStateHandle[KEY_LAST_ENGINE_USED] = null
+                estimationErrorFlow.value = AiEstimatorError.General(
+                    message = outcome.message,
+                    requiresSettingsAction = true,
+                    suggestManualEntry = true,
+                )
+            }
+
+            is AiEstimateOutcome.Failure -> {
+                savedStateHandle[KEY_FALLBACK_REASON] = outcome.fallbackReason?.name
+                savedStateHandle[KEY_LAST_ENGINE_USED] = null
+                estimationErrorFlow.value = AiEstimatorError.General(
+                    message = outcome.message,
+                    requiresSettingsAction = outcome.requiresSettingsAction,
+                    suggestManualEntry = outcome.suggestManualEntry,
+                )
+            }
+        }
+    }
+
+    private suspend fun handleLegacyByokOutcome(outcome: EstimateMealByokOutcome) {
+        when (outcome) {
+            is EstimateMealByokOutcome.Success -> {
+                val reconciled = reconcileAiItemsWithCatalogUseCase(
+                    result = outcome.result,
+                    originEngine = AiSource.CLOUD_BYOK,
+                )
+                saveReviewItems(reconciled)
+                savedStateHandle[KEY_FALLBACK_REASON] = null
+                savedStateHandle[KEY_LAST_ENGINE_USED] = AiSource.CLOUD_BYOK.name
+                confirmErrorFlow.value = null
+                savedStateHandle[KEY_REVIEW_SHEET_OPEN] = true
+            }
+
+            is EstimateMealByokOutcome.Failure.MissingApiKey -> {
+                estimationErrorFlow.value = AiEstimatorError.MissingApiKey(outcome.message)
+            }
+
+            is EstimateMealByokOutcome.Failure.ClientFailure -> {
+                estimationErrorFlow.value = when (outcome.error) {
+                    is GeminiClientError.Unauthorized ->
+                        AiEstimatorError.Unauthorized(outcome.error.message)
+
+                    else -> AiEstimatorError.General(
+                        message = outcome.error.message,
+                        suggestManualEntry = true,
+                    )
+                }
+            }
+
+            is EstimateMealByokOutcome.Failure.ValidationError,
+            is EstimateMealByokOutcome.Failure.ImagePreparationFailed -> {
+                estimationErrorFlow.value = AiEstimatorError.General(
+                    message = outcome.message,
+                    suggestManualEntry = true,
+                )
             }
         }
     }
@@ -438,9 +624,12 @@ class AiEstimatorViewModel(
                 savedStateHandle[KEY_REVIEW_SHEET_OPEN] = false
                 savedStateHandle[KEY_REVIEW_ITEMS_JSON] = null
                 savedStateHandle[KEY_ATTACHED_IMAGE_URI] = null
+                savedStateHandle[KEY_FALLBACK_REASON] = null
+                savedStateHandle[KEY_LAST_ENGINE_USED] = null
                 if (!attached.isNullOrBlank()) {
                     tempImageCleaner(attached)
                 }
+                yield()
                 confirmedNavigationEventIdFlow.value = navigationEventGenerator.incrementAndGet()
             } catch (ce: CancellationException) {
                 throw ce
@@ -501,6 +690,16 @@ class AiEstimatorViewModel(
         }
     }
 
+    private fun decodeFallbackReason(rawName: String?): AiFallbackReason? {
+        if (rawName.isNullOrBlank()) return null
+        return runCatching { AiFallbackReason.valueOf(rawName) }.getOrNull()
+    }
+
+    private fun decodeAiSource(rawName: String?): AiSource? {
+        if (rawName.isNullOrBlank()) return null
+        return runCatching { AiSource.valueOf(rawName) }.getOrNull()
+    }
+
     companion object {
         const val KEY_PROMPT_TEXT = "ai_prompt_text"
         const val KEY_MEAL_SLOT = "ai_meal_slot"
@@ -508,6 +707,8 @@ class AiEstimatorViewModel(
         const val KEY_PENDING_CAPTURE_URI = "ai_pending_capture_uri"
         const val KEY_REVIEW_ITEMS_JSON = "ai_review_items_json"
         const val KEY_REVIEW_SHEET_OPEN = "ai_review_sheet_open"
+        const val KEY_FALLBACK_REASON = "ai_fallback_reason"
+        const val KEY_LAST_ENGINE_USED = "ai_last_engine_used"
 
         private val reviewJson = Json {
             ignoreUnknownKeys = true
@@ -557,11 +758,13 @@ class AiEstimatorViewModel(
 
             val target = File(aiImagesDir, fileName)
             Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
-                runCatching {
+                try {
                     val canonicalDir = aiImagesDir.canonicalPath
                     if (target.canonicalPath.startsWith(canonicalDir + File.separator) && target.exists()) {
                         target.delete()
                     }
+                } catch (_: Exception) {
+                    // Best-effort cache cleanup.
                 }
             }
         }
@@ -576,6 +779,9 @@ class AiEstimatorViewModel(
             initialMealSlotName: String? = null,
             todayProvider: () -> LocalDate = LocalDate::now,
             appContext: Context? = null,
+            estimateMealWithRoutingUseCase: EstimateMealWithRoutingUseCase? = null,
+            geminiNanoClient: GeminiNanoClient? = null,
+            networkMonitor: NetworkMonitor? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -603,6 +809,9 @@ class AiEstimatorViewModel(
                     initialMealSlotName = initialMealSlotName,
                     todayProvider = todayProvider,
                     tempImageCleaner = cleaner,
+                    estimateMealWithRoutingUseCase = estimateMealWithRoutingUseCase,
+                    geminiNanoClient = geminiNanoClient,
+                    networkMonitor = networkMonitor,
                 ) as T
             }
         }

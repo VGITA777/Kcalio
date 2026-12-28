@@ -13,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import com.kcalio.app.domain.model.ActivityLevel
 import com.kcalio.app.domain.model.AiModelValidation
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.Sex
 import com.kcalio.app.domain.model.UserProfilePreferences
@@ -73,12 +74,16 @@ class UserPreferencesStore(
         val rawCustomId = prefs[KEY_AI_CUSTOM_MODEL_ID]?.trim().orEmpty()
         val validCustomId = rawCustomId.takeIf { AiModelValidation.isValidModelId(it) }.orEmpty()
         val useCustom = (prefs[KEY_AI_USE_CUSTOM_MODEL] ?: false) && validCustomId.isNotEmpty()
+        val routingMode = prefs[KEY_AI_ROUTING_MODE]?.let { raw ->
+            runCatching { AiRoutingMode.valueOf(raw) }.getOrNull()
+        } ?: AiRoutingMode.AUTO
 
         AiPreferences(
             selectedPreset = preset,
             useCustomModel = useCustom,
             customModelId = validCustomId,
             googleSearchGroundingEnabled = prefs[KEY_AI_GROUNDING_ENABLED] ?: false,
+            routingMode = routingMode,
         )
     }
 
@@ -105,6 +110,12 @@ class UserPreferencesStore(
         }
     }
 
+    suspend fun setAiRoutingMode(mode: AiRoutingMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_ROUTING_MODE] = mode.name
+        }
+    }
+
     companion object {
         const val PREFERENCES_FILE_NAME = "kcalio_preferences"
 
@@ -117,6 +128,7 @@ class UserPreferencesStore(
         private val KEY_AI_USE_CUSTOM_MODEL = booleanPreferencesKey("ai_use_custom_model")
         private val KEY_AI_CUSTOM_MODEL_ID = stringPreferencesKey("ai_custom_model_id")
         private val KEY_AI_GROUNDING_ENABLED = booleanPreferencesKey("ai_google_search_grounding")
+        private val KEY_AI_ROUTING_MODE = stringPreferencesKey("ai_routing_mode")
 
         @Volatile
         private var instance: UserPreferencesStore? = null

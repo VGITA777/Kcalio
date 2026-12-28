@@ -1,5 +1,12 @@
 package com.kcalio.app.domain.model
 
+enum class AiRoutingMode {
+    AUTO,
+    BYOK_ONLY,
+    NANO_ONLY,
+    DISABLED,
+}
+
 enum class GeminiModelPreset(
     val modelId: String,
     val displayName: String,
@@ -29,6 +36,7 @@ data class AiPreferences(
     val useCustomModel: Boolean = false,
     val customModelId: String = "",
     val googleSearchGroundingEnabled: Boolean = false,
+    val routingMode: AiRoutingMode = AiRoutingMode.AUTO,
 ) {
     val activeModelId: String
         get() = if (useCustomModel && customModelId.isNotBlank() && AiModelValidation.isValidModelId(customModelId)) {

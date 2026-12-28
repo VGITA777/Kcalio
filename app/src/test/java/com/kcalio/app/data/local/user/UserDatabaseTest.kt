@@ -684,6 +684,79 @@ class UserDatabaseTest {
         }
     }
 
+    @Test
+    fun milestone4SchemaAndIntegrityCheckRank1_verifiesFullInventoryPragmasAndInvariants() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val customFoodRepo = RoomCustomFoodRepository(db, nowEpochMs = { ++clockMs })
+        val diaryRepo = RoomDiaryRepository(db, nowEpochMs = { ++clockMs })
+        val goalRepo = RoomGoalRepository(db, nowEpochMs = { ++clockMs })
+        try {
+            db.assertConnectionPragmas(expectedJournalMode = null)
+
+            // Verify 9 base tables + custom_foods_fts + 4 triggers + 4 FKs + 6 secondary indexes
+            val baseTables = setOf(
+                "custom_foods",
+                "catalog_favorites",
+                "food_logs",
+                "food_log_catalog_sources",
+                "food_log_custom_sources",
+                "daily_goals",
+                "daily_goal_timeframe_plans",
+                "weight_logs",
+                "ai_usage_logs",
+            )
+            val allTables = db.queryTextSet(
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+            )
+            assertTrue(allTables.containsAll(baseTables + "custom_foods_fts"))
+            assertEquals(
+                4,
+                db.queryTextSet("SELECT name FROM sqlite_master WHERE type = 'trigger'").size,
+            )
+            assertEquals(
+                6,
+                db.queryTextSet(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%'",
+                ).size,
+            )
+
+            // Populate custom food, catalog/custom/AI food logs, and timeframe goal
+            val customId = customFoodRepo.createCustomFood(
+                name = "Quinoa Bowl",
+                brand = "Homemade",
+                kcalPer100g = 120.0,
+                proteinPer100g = 4.4,
+                carbsPer100g = 21.3,
+                fatPer100g = 1.9,
+            )
+            diaryRepo.logCustomFood(LocalDate.of(2026, 12, 28), MealSlot.LUNCH, customId, 200.0)
+            diaryRepo.logQuickAdd(LocalDate.of(2026, 12, 28), MealSlot.SNACKS, "Espresso", 5.0, 0.2, 0.8, 0.0)
+            goalRepo.saveGoalPlan(
+                GoalPlan(
+                    effectiveDateIso = "2026-12-28",
+                    goalMode = GoalMode.TIMEFRAME_PLAN,
+                    goalDirection = GoalDirection.LOSE,
+                    kcalTarget = 1900,
+                    proteinTargetG = 145,
+                    carbsTargetG = 190,
+                    fatTargetG = 60,
+                    targetWeightChangeKg = 4.0,
+                    timeframeWeeks = 8,
+                ),
+            )
+
+            assertEquals(0L, db.countFoodLogProvenanceViolations())
+            assertEquals(0L, db.countGoalSubtypeViolations())
+            assertEquals(0L, db.countForeignKeyViolations())
+
+            // Verify FTS5 'integrity-check' with rank = 1 passes on writable connection
+            db.assertFtsIntegrityValid()
+        } finally {
+            db.close()
+        }
+    }
+
     private suspend fun UserDatabase.assertConnectionPragmas(expectedJournalMode: String?) {
         useReaderConnection { conn ->
             val busyTimeout = conn.singleLong("PRAGMA busy_timeout;")
@@ -704,7 +777,7 @@ class UserDatabaseTest {
 
     private suspend fun UserDatabase.assertFtsIntegrityValid() {
         useWriterConnection { conn ->
-            conn.usePrepared("INSERT INTO custom_foods_fts(custom_foods_fts) VALUES('integrity-check')") { stmt ->
+            conn.usePrepared("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1)") { stmt ->
                 stmt.step()
             }
         }

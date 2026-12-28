@@ -31,6 +31,15 @@ interface CustomFoodDao {
     @Query(
         """
         SELECT * FROM custom_foods
+        WHERE deleted_at IS NULL
+        ORDER BY id ASC
+        """
+    )
+    suspend fun getAllActiveOrderedById(): List<CustomFoodEntity>
+
+    @Query(
+        """
+        SELECT * FROM custom_foods
         WHERE id = :id AND deleted_at IS NULL
         LIMIT 1
         """

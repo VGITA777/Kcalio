@@ -24,4 +24,7 @@ interface CatalogFavoriteDao {
 
     @Query("SELECT catalog_food_id FROM catalog_favorites ORDER BY created_at DESC")
     suspend fun getFavoriteIds(): List<Long>
+
+    @Query("SELECT * FROM catalog_favorites ORDER BY catalog_food_id ASC")
+    suspend fun getAllFavorites(): List<CatalogFavoriteEntity>
 }
