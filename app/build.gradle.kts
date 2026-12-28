@@ -71,6 +71,8 @@ configurations.matching {
             .using(module("androidx.sqlite:sqlite-jvm:2.7.1"))
         substitute(module("androidx.sqlite:sqlite-async-android"))
             .using(module("androidx.sqlite:sqlite-async-jvm:2.7.1"))
+        substitute(module("androidx.datastore:datastore-core-android"))
+            .using(module("androidx.datastore:datastore-core-jvm:1.3.0"))
     }
 }
 

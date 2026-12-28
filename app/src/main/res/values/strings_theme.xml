@@ -1,0 +1,22 @@
+<resources>
+    <string name="settings_theme_heading">Theme</string>
+    <string name="settings_theme_mode_label">Mode</string>
+    <string name="settings_theme_mode_system">System</string>
+    <string name="settings_theme_mode_light">Light</string>
+    <string name="settings_theme_mode_dark">Dark</string>
+    <string name="settings_theme_mode_system_summary">Matches your device appearance</string>
+    <string name="settings_theme_mode_light_summary">Always uses light surfaces</string>
+    <string name="settings_theme_mode_dark_summary">Always uses dark surfaces</string>
+
+    <string name="settings_theme_palette_label">Color palette</string>
+    <string name="settings_theme_palette_dynamic_short">Dynamic</string>
+    <string name="settings_theme_palette_dynamic_full">Wallpaper dynamic</string>
+    <string name="settings_theme_palette_sage_short">Sage</string>
+    <string name="settings_theme_palette_sage_full">Botanical Sage</string>
+    <string name="settings_theme_palette_terracotta_short">Clay</string>
+    <string name="settings_theme_palette_terracotta_full">Terracotta Harvest</string>
+    <string name="settings_theme_palette_slate_short">Slate</string>
+    <string name="settings_theme_palette_slate_full">Coastal Slate</string>
+    <string name="settings_theme_palette_plum_short">Plum</string>
+    <string name="settings_theme_palette_plum_full">Plum Orchard</string>
+</resources>

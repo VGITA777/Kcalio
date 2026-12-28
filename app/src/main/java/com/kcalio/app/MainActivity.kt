@@ -1,13 +1,16 @@
 package com.kcalio.app
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +42,25 @@ class MainActivity : ComponentActivity() {
         val appContainer = (application as KcalioApplication).appContainer
 
         setContent {
-            KcalioTheme {
+            val themePreferences by appContainer.themePreferences.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = themePreferences.resolveDarkTheme(systemDark)
+
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        lightScrim = Color.TRANSPARENT,
+                        darkScrim = Color.TRANSPARENT,
+                    ) { darkTheme },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        lightScrim = DEFAULT_LIGHT_SCRIM,
+                        darkScrim = DEFAULT_DARK_SCRIM,
+                    ) { darkTheme },
+                )
+                onDispose {}
+            }
+
+            KcalioTheme(themePreferences = themePreferences) {
                 val containerState by appContainer.state.collectAsStateWithLifecycle()
                 val motionScheme = MaterialTheme.motionScheme
 
@@ -133,5 +155,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         (application as KcalioApplication).appContainer.setAppInForeground(false)
         super.onStop()
+    }
+
+    private companion object {
+        val DEFAULT_LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+        val DEFAULT_DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
     }
 }

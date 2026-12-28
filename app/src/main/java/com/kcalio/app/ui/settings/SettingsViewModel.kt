@@ -27,11 +27,14 @@ import com.kcalio.app.domain.model.AiPreferences
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
+import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
 import com.kcalio.app.domain.model.GoalValidationError
 import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.domain.model.ThemeMode
+import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
@@ -64,6 +67,7 @@ data class VaultStatusMessage(
 )
 
 data class SettingsUiState(
+    val themePreferences: ThemePreferences = ThemePreferences(),
     val apiKeyStatus: ApiKeyStatus = ApiKeyStatus(),
     val aiPreferences: AiPreferences = AiPreferences(),
     val customModelDraft: String = "",
@@ -160,6 +164,7 @@ class SettingsViewModel(
         val profilePreferences: UserProfilePreferences,
         val latestWeightKg: Double?,
         val goalFeedback: Pair<String, Boolean>?,
+        val themePreferences: ThemePreferences,
     )
 
     private val goalStateFlow = combine(
@@ -214,7 +219,8 @@ class SettingsViewModel(
         vaultStatusFlow,
         nanoAvailabilityFlow,
         goalStateFlow,
-    ) { isVaultBusy, vaultStatus, nanoAvailability, goalSnapshot ->
+        userPreferencesStore.themePreferences,
+    ) { isVaultBusy, vaultStatus, nanoAvailability, goalSnapshot, themePrefs ->
         VaultAndNanoState(
             isVaultBusy = isVaultBusy,
             vaultStatusMessage = vaultStatus,
@@ -223,6 +229,7 @@ class SettingsViewModel(
             profilePreferences = goalSnapshot.profilePreferences,
             latestWeightKg = goalSnapshot.latestWeightKg,
             goalFeedback = goalSnapshot.goalFeedback,
+            themePreferences = themePrefs,
         )
     }
 
@@ -234,6 +241,7 @@ class SettingsViewModel(
         vaultAndNanoFlow,
     ) { keyStatus, aiPrefs, usagePair, draft, vaultAndNano ->
         SettingsUiState(
+            themePreferences = vaultAndNano.themePreferences,
             apiKeyStatus = keyStatus,
             aiPreferences = aiPrefs,
             customModelDraft = draft.customModelDraftOverride ?: aiPrefs.customModelId,
@@ -318,6 +326,30 @@ class SettingsViewModel(
 
     fun dismissGoalFeedback() {
         goalFeedbackFlow.value = null
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            try {
+                userPreferencesStore.setThemeMode(mode)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep UI resilient if DataStore write fails transiently.
+            }
+        }
+    }
+
+    fun setColorPalette(palette: AppColorPalette) {
+        viewModelScope.launch {
+            try {
+                userPreferencesStore.setColorPalette(palette)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep UI resilient if DataStore write fails transiently.
+            }
+        }
     }
 
     fun setAiRoutingMode(mode: AiRoutingMode) {

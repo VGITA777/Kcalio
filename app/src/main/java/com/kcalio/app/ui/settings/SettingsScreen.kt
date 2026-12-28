@@ -97,11 +97,14 @@ import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.AiPreferences
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiUsageSummary
+import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.domain.model.ThemeMode
+import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
@@ -136,6 +139,8 @@ fun SettingsScreen(
     onDismissVaultMessage: () -> Unit = {},
     onSaveGoalPlan: (GoalCalculationInput) -> Unit = {},
     onDismissGoalFeedback: () -> Unit = {},
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
+    onSelectColorPalette: (AppColorPalette) -> Unit = {},
 ) {
     val apiKeyFieldState = rememberTextFieldState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -296,6 +301,12 @@ fun SettingsScreen(
                                 .verticalScroll(rightPaneScrollState),
                             verticalArrangement = Arrangement.spacedBy(24.dp),
                         ) {
+                            ThemeSettingsSection(
+                                themePreferences = uiState.themePreferences,
+                                onSelectThemeMode = onSelectThemeMode,
+                                onSelectColorPalette = onSelectColorPalette,
+                                modifier = Modifier.widthIn(max = 480.dp),
+                            )
                             NanoDownloadCard(
                                 availabilityState = uiState.nanoAvailabilityState,
                                 emphasizePrimaryAction = emphasizeNanoPrimary,
@@ -343,6 +354,12 @@ fun SettingsScreen(
                                 emphasizePrimaryCta = emphasizeGoalPrimary,
                                 onOpenGoalCalculator = { showGoalCalculatorSheet = true },
                                 onDismissFeedback = onDismissGoalFeedback,
+                            )
+
+                            ThemeSettingsSection(
+                                themePreferences = uiState.themePreferences,
+                                onSelectThemeMode = onSelectThemeMode,
+                                onSelectColorPalette = onSelectColorPalette,
                             )
 
                             AiRoutingModeSection(
@@ -1284,6 +1301,10 @@ private fun SettingsScreenLightPreview() {
     KcalioTheme(darkTheme = false, dynamicColor = false) {
         SettingsScreen(
             uiState = SettingsUiState(
+                themePreferences = ThemePreferences(
+                    mode = ThemeMode.SYSTEM,
+                    palette = AppColorPalette.BOTANICAL_SAGE,
+                ),
                 activeGoal = ActiveGoal(
                     effectiveDateIso = "2026-12-28",
                     goalMode = GoalMode.TIMEFRAME_PLAN,
@@ -1402,6 +1423,10 @@ private fun SettingsScreenDarkExpandedPreview() {
     KcalioTheme(darkTheme = true, dynamicColor = false) {
         SettingsScreen(
             uiState = SettingsUiState(
+                themePreferences = ThemePreferences(
+                    mode = ThemeMode.DARK,
+                    palette = AppColorPalette.BOTANICAL_SAGE,
+                ),
                 apiKeyStatus = ApiKeyStatus(isConfigured = false),
                 aiPreferences = AiPreferences(
                     routingMode = AiRoutingMode.NANO_ONLY,

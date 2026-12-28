@@ -32,6 +32,7 @@ import com.kcalio.app.data.repository.RoomFoodCatalogRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.data.repository.WeightRepository
+import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
@@ -48,8 +49,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class AppDependencies(
@@ -109,6 +112,14 @@ class AppContainer(
 
     val userPreferencesStore: UserPreferencesStore by lazy {
         UserPreferencesStore.create(appContext)
+    }
+
+    val themePreferences: StateFlow<ThemePreferences> by lazy {
+        userPreferencesStore.themePreferences.stateIn(
+            scope = scope,
+            started = SharingStarted.Eagerly,
+            initialValue = ThemePreferences(),
+        )
     }
 
     val calculateGoalPlanUseCase: CalculateGoalPlanUseCase by lazy {
@@ -182,6 +193,8 @@ class AppContainer(
 
                 // Touch long-lived singletons on IO before Ready is emitted.
                 userPreferencesStore
+                themePreferences
+                userPreferencesStore.getThemePreferences()
                 calculateGoalPlanUseCase
                 imagePreprocessor
                 nanoImagePreprocessor
@@ -232,6 +245,15 @@ class AppContainer(
                         throw ce
                     } catch (_: Throwable) {
                         // Best-effort Nano status warm-up.
+                    }
+                }
+                scope.launch {
+                    try {
+                        deps.foodCatalogRepository.warmUpDefaultBrowse()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Best-effort catalog warm-up so opening Food Catalog renders immediately.
                     }
                 }
             } catch (t: Throwable) {

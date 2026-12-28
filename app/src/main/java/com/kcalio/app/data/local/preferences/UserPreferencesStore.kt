@@ -14,8 +14,11 @@ import com.kcalio.app.domain.model.ActivityLevel
 import com.kcalio.app.domain.model.AiModelValidation
 import com.kcalio.app.domain.model.AiPreferences
 import com.kcalio.app.domain.model.AiRoutingMode
+import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.Sex
+import com.kcalio.app.domain.model.ThemeMode
+import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.model.UserProfilePreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -116,6 +119,35 @@ class UserPreferencesStore(
         }
     }
 
+    val themePreferences: Flow<ThemePreferences> = dataStore.data.map { prefs ->
+        val mode = prefs[KEY_THEME_MODE]?.let { raw ->
+            runCatching { ThemeMode.valueOf(raw) }.getOrNull()
+        } ?: ThemeMode.SYSTEM
+
+        val palette = prefs[KEY_THEME_PALETTE]?.let { raw ->
+            runCatching { AppColorPalette.valueOf(raw) }.getOrNull()
+        } ?: AppColorPalette.DYNAMIC
+
+        ThemePreferences(
+            mode = mode,
+            palette = palette,
+        )
+    }
+
+    suspend fun getThemePreferences(): ThemePreferences = themePreferences.first()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setColorPalette(palette: AppColorPalette) {
+        dataStore.edit { prefs ->
+            prefs[KEY_THEME_PALETTE] = palette.name
+        }
+    }
+
     companion object {
         const val PREFERENCES_FILE_NAME = "kcalio_preferences"
 
@@ -129,6 +161,9 @@ class UserPreferencesStore(
         private val KEY_AI_CUSTOM_MODEL_ID = stringPreferencesKey("ai_custom_model_id")
         private val KEY_AI_GROUNDING_ENABLED = booleanPreferencesKey("ai_google_search_grounding")
         private val KEY_AI_ROUTING_MODE = stringPreferencesKey("ai_routing_mode")
+
+        private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_THEME_PALETTE = stringPreferencesKey("theme_palette")
 
         @Volatile
         private var instance: UserPreferencesStore? = null
