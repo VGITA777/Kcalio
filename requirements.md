@@ -86,45 +86,48 @@ com.kcalio.app/
 
 Use **two separate `RoomDatabase` instances**, both initialized with `.setDriver(BundledSQLiteDriver())`:
 
-### 4.1 `CatalogDatabase` (`catalog.db` — Read-Only, `exportSchema = true`)
-Pre-packaged in `assets/databases/catalog.db` (trimmed USDA FoodData Central *Foundation Foods* + *SR Legacy*).
-* `catalog_foods`: `id` (PK, stable USDA `fdc_id`), `name`, `brand` (`""`), `kcalPer100g`, `proteinPer100g`, `carbsPer100g`, `fatPer100g`, `defaultServingLabel` (`"100g"`), `defaultServingGrams` (`100.0`)
-* `catalog_foods_fts` (`CatalogFoodFts`, `@Fts5(contentEntity = CatalogFoodEntity::class, contentRowId = "id", tokenizer = FtsOptions.TOKENIZER_UNICODE61, tokenizerArgs = ["remove_diacritics", "2"])`): indexes `name`, `brand` (SQLite FTS5 `tokenize='unicode61 remove_diacritics 2'`).
+### 4.1 `CatalogDatabase` (`catalog.db` — Read-Only, Version 2, `exportSchema = true`)
+Pre-packaged USDA FoodData Central (*Foundation Foods* + *SR Legacy*) and curated Philippine foods in `assets/databases/catalog.db`.
+* `catalog_foods`: `id` (PK, stable USDA `fdc_id` or curated ID `>= 90000000`), `name` (`COLLATE NOCASE`), `brand` (`""`), `kcalPer100g`, `proteinPer100g`, `carbsPer100g`, `fatPer100g`
+* `catalog_food_portions`: `id` (PK), `catalogFoodId` (FK -> `catalog_foods.id` `ON DELETE CASCADE`), `unitLabel` (singular, non-`'g'`), `gramsPerUnit`, `defaultQuantity` (`1.0`), `sortOrder` (`0`, `UNIQUE(catalog_food_id, sort_order)`)
+* `catalog_foods_fts` (`CatalogFoodFts`, `@Fts5(contentEntity = CatalogFoodEntity::class, contentRowId = "id", tokenizer = FtsOptions.TOKENIZER_UNICODE61, tokenizerArgs = ["remove_diacritics", "2"])`): indexes `name`, `brand` (SQLite FTS5 ``tokenize=`unicode61 remove_diacritics 2` ``).
 
-### 4.2 `UserDatabase` (`user.db` — Read-Write, `exportSchema = true`)
+### 4.2 `UserDatabase` (`user.db` — Read-Write, Version 2, `exportSchema = true`)
 1. **`custom_foods`** (+ `@Fts5` virtual table `custom_foods_fts` / `CustomFoodFts` with `contentRowId = "id"`, `unicode61 remove_diacritics 2`):
    * `id: Long` (PK, autoGenerate)
-   * `name: String`, `brand: String = ""`
+   * `name: String` (`COLLATE NOCASE`), `brand: String = ""`
    * `kcalPer100g: Double`, `proteinPer100g: Double`, `carbsPer100g: Double`, `fatPer100g: Double`
-   * `defaultServingLabel: String = "100g"`, `defaultServingGrams: Double = 100.0`
    * `isFavorite: Boolean = false`
    * `createdAt: Long`, `updatedAt: Long`, `deletedAt: Long? = null`
-2. **`catalog_favorites`** (stores favorited USDA `fdc_id` keys since `catalog.db` is strictly read-only):
+2. **`custom_food_portions`** (normalized 1:0..N portions; `sort_order = 0` is default serving):
+   * `id: Long` (PK, autoGenerate), `customFoodId: Long` (FK -> `custom_foods.id` `ON DELETE CASCADE`)
+   * `unitLabel: String` (singular, non-`'g'`), `gramsPerUnit: Double`, `defaultQuantity: Double = 1.0`, `sortOrder: Int = 0` (`UNIQUE(custom_food_id, sort_order)`)
+3. **`catalog_favorites`** (stores favorited USDA `fdc_id` keys since `catalog.db` is strictly read-only):
    * `catalogFoodId: Long` (PK, logical reference to `catalog_foods.id`)
    * `createdAt: Long`
-3. **`food_logs`** (Snapshotted nutrition — immune to future food edits; no SQLite FKs):
+4. **`food_logs`** (Snapshotted nutrition — immune to future food edits; optional provenance/portion normalized into 1:0..1 subtype tables below):
    * `id: Long` (PK, autoGenerate)
    * `dateIso: String` (Indexed, `YYYY-MM-DD`)
    * `mealSlot: String` (`BREAKFAST`, `LUNCH`, `DINNER`, `SNACKS`)
-   * `sourceFoodType: String?` (`CATALOG`, `CUSTOM`, or `null`; non-null iff `sourceFoodId != null`, preventing cross-DB ID collisions)
-   * `sourceFoodId: Long?` (nullable for Quick-Add / uncached AI)
    * `foodName: String`, `grams: Double`
    * `kcal: Double`, `proteinG: Double`, `carbsG: Double`, `fatG: Double`
    * `aiSource: String` (`MANUAL`, `CATALOG`, `CLOUD_BYOK`, `ON_DEVICE_NANO`)
    * `notes: String = ""`
    * `createdAt: Long`, `updatedAt: Long`, `deletedAt: Long? = null`
-4. **`daily_goals`** (Effective-dated):
+5. **`food_log_catalog_sources`** (1:0..1 subtype, `foodLogId` PK/FK -> `food_logs.id` `ON DELETE CASCADE`, `catalogFoodId: Long`)
+6. **`food_log_custom_sources`** (1:0..1 subtype, `foodLogId` PK/FK -> `food_logs.id` `ON DELETE CASCADE`, `customFoodId: Long` FK -> `custom_foods.id` `ON DELETE CASCADE`)
+7. **`food_log_portions`** (1:0..1 subtype for non-gram logged display units, `foodLogId` PK/FK -> `food_logs.id` `ON DELETE CASCADE`, `quantity: Double > 0.0`, `unitLabel: String` singular non-`'g'`)
+8. **`daily_goals`** (Effective-dated):
    * `effectiveDateIso: String` (PK, `YYYY-MM-DD`)
    * `goalMode: String` (`TIMEFRAME_PLAN`, `MANUAL`)
    * `goalDirection: String` (`LOSE`, `MAINTAIN`, `GAIN`; defaults to `MAINTAIN` in `MANUAL` mode while permitting any direction)
-   * `targetWeightChangeKg: Double?` (strictly positive e.g., `5.0` kg for `TIMEFRAME_PLAN` `LOSE`/`GAIN`; `null` in `MANUAL` or `MAINTAIN`)
-   * `timeframeWeeks: Int?` (whole weeks `>= 1`, e.g., `10` for `TIMEFRAME_PLAN` `LOSE`/`GAIN`; `null` in `MANUAL` or `MAINTAIN`)
    * `kcalTarget: Int`, `proteinTargetG: Int`, `carbsTargetG: Int`, `fatTargetG: Int`
    * `updatedAt: Long`
-5. **`weight_logs`**:
+9. **`daily_goal_timeframe_plans`** (1:0..1 subtype for `TIMEFRAME_PLAN` `LOSE`/`GAIN`, `effectiveDateIso` PK/FK -> `daily_goals.effectiveDateIso` `ON DELETE CASCADE`, `targetWeightChangeKg: Double > 0.0`, `timeframeWeeks: Int >= 1`)
+10. **`weight_logs`**:
    * `dateIso: String` (PK, `YYYY-MM-DD`)
    * `weightKg: Double`, `updatedAt: Long`, `deletedAt: Long? = null`
-6. **`ai_usage_logs`**:
+11. **`ai_usage_logs`**:
    * `id: Long` (PK, autoGenerate)
    * `timestampEpochMs: Long`, `engine: String` (`CLOUD_BYOK` | `ON_DEVICE_NANO`), `success: Boolean`
 
@@ -224,7 +227,7 @@ enum class AiRoutingMode { AUTO, BYOK_ONLY, NANO_ONLY, DISABLED }
 2. Present the **Review & Confirm** bottom sheet showing:
    * Provenance badge (`Cloud BYOK`, `On-Device Nano`, or `Catalog Match`) + fallback notice if triggered.
    * Editable fields per item: `name`, `estimatedGrams`, `kcal`, `proteinG`, `carbsG`, `fatG`, `assumptions`, `confidence`.
-   * Checkbox to include/exclude each item and a **"Save to My Foods"** toggle to cache confirmed AI items into `custom_foods` for future 100% offline logging. Hide/disable **"Save to My Foods"** for unmodified `Catalog Match` items (already stored offline in `catalog.db`) and when `estimatedGrams < 0.1` (preventing per-100g scaling overflow). If the user edits macros on a Catalog-reconciled item, log it under the originating AI engine (`CLOUD_BYOK` / `ON_DEVICE_NANO`) with `sourceFoodType = CUSTOM` (when saved to My Foods) or `null` (when not saved).
+   * Checkbox to include/exclude each item and a **"Save to My Foods"** toggle to cache confirmed AI items into `custom_foods` (plus `custom_food_portions`) for future 100% offline logging. Hide/disable **"Save to My Foods"** for unmodified `Catalog Match` items (already stored offline in `catalog.db`) and when `estimatedGrams < 0.1` (preventing per-100g scaling overflow). If the user edits macros on a Catalog-reconciled item, log it under the originating AI engine (`CLOUD_BYOK` / `ON_DEVICE_NANO`), inserting a `food_log_custom_sources` link row when saved to My Foods (or omitting it when not saved) and an optional `food_log_portions` row for non-gram units.
 
 ---
 
@@ -235,7 +238,7 @@ enum class AiRoutingMode { AUTO, BYOK_ONLY, NANO_ONLY, DISABLED }
 2. **WAL-Safe `.sqlite` Backup (`CreateDocument`):**
    * Execute `VACUUM INTO ?` targeting a temporary cache file on `UserDatabase` (outside any transaction) to produce a single consistent `.sqlite` file free of `-wal`/`-shm` sidecars, stream it to the user's SAF `Uri` using `"wt"` truncate mode, and delete the temp file (plus sweep orphans on startup).
 3. **WAL-Safe `.sqlite` Restore (`OpenDocument`):**
-   * Copy the selected SAF `Uri` to a same-filesystem staging file (`user.db.staging`), validate the 16-byte SQLite header (rejecting uncheckpointed raw WAL files where header byte `18 == 2 || byte 19 == 2`), `PRAGMA integrity_check == "ok"`, `1 <= user_version <= SCHEMA_VERSION`, and all required Kcalio tables (`food_logs`, `custom_foods`, `custom_foods_fts`, `catalog_favorites`, `daily_goals`, `weight_logs`, `ai_usage_logs`, `room_master_table`).
+   * Copy the selected SAF `Uri` to a same-filesystem staging file (`user.db.staging`), validate the 16-byte SQLite header (rejecting uncheckpointed raw WAL files where header byte `18 == 2 || byte 19 == 2`), `PRAGMA integrity_check == "ok"`, `user_version == SCHEMA_VERSION` (`2`), and all 11 required base tables + FTS5/metadata tables (`food_logs`, `food_log_catalog_sources`, `food_log_custom_sources`, `food_log_portions`, `custom_foods`, `custom_food_portions`, `custom_foods_fts`, `catalog_favorites`, `daily_goals`, `daily_goal_timeframe_plans`, `weight_logs`, `ai_usage_logs`, `room_master_table`, plus FTS5 shadow tables and `sqlite_sequence`) per `database-schema.md` §7.3 Check #1–#5.
    * Create a WAL-complete rollback snapshot (`VACUUM INTO user.db.rollback`) and write a `user.db.restore_in_progress` marker, close `UserDatabase`, delete `-wal`/`-shm`/`-journal`, atomically replace `user.db` via `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)` (never deleting `user.db` before moving), reopen Room, verify Room identity/migrations + FTS5 `'rebuild'` & `'integrity-check'`, and delete the marker and rollback file only after verification succeeds (rolling back automatically on any error or mid-restore crash restart).
 4. **JSON & CSV Exports:**
    * Export full re-importable JSON (`kotlinx.serialization`, Replace-All re-import semantics) covering all active `UserDatabase` tables plus non-secret `UserPreferencesStore` settings/profile, and spreadsheet-ready RFC 4180 CSV diary/weight logs via SAF (`"wt"` mode). Never include the BYOK API key or Tink keysets.
