@@ -17,7 +17,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -66,8 +65,10 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +94,7 @@ import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.ui.components.rememberWindowBreakpoints
 import com.kcalio.app.ui.diary.MealSlotSelector
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.Dispatchers
@@ -143,27 +145,30 @@ fun AiEstimatorScreen(
 ) {
     val context = LocalContext.current
     val promptFieldState = rememberTextFieldState(initialText = uiState.promptText)
+    val currentOnPromptTextChange by rememberUpdatedState(onPromptTextChange)
 
-    LaunchedEffect(Unit) {
+    SideEffect(Unit) {
         onEstimatorOpened()
     }
 
     LaunchedEffect(promptFieldState) {
         snapshotFlow { promptFieldState.text.toString() }.collect { text ->
-            onPromptTextChange(text)
+            currentOnPromptTextChange(text)
         }
     }
 
-    LaunchedEffect(uiState.promptText) {
+    SideEffect(uiState.promptText) {
         if (promptFieldState.text.toString() != uiState.promptText) {
             promptFieldState.setTextAndPlaceCursorAtEnd(uiState.promptText)
         }
     }
 
-    LaunchedEffect(uiState.confirmedNavigationEventId) {
-        val eventId = uiState.confirmedNavigationEventId ?: return@LaunchedEffect
-        onConsumeConfirmedNavigationEvent(eventId)
-        onConfirmedLogged()
+    val confirmedEventId = uiState.confirmedNavigationEventId
+    if (confirmedEventId != null) {
+        SideEffect(confirmedEventId) {
+            onConsumeConfirmedNavigationEvent(confirmedEventId)
+            onConfirmedLogged()
+        }
     }
 
     val pickVisualMediaLauncher = rememberLauncherForActivityResult(
@@ -192,13 +197,13 @@ fun AiEstimatorScreen(
         takePictureLauncher.launch(captureUri)
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isExpandedTwoPane = maxWidth >= 840.dp && maxHeight >= 480.dp
-        val isWideSinglePane = maxWidth >= 600.dp
-        val horizontalMargin = if (isWideSinglePane) 24.dp else 16.dp
+    val breakpoints = rememberWindowBreakpoints()
+    val isExpandedTwoPane = breakpoints.isExpandedTwoPane
+    val horizontalMargin = breakpoints.horizontalMargin
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.surface,
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.surface,
             topBar = {
                 TopAppBar(
                     title = {
@@ -436,7 +441,6 @@ fun AiEstimatorScreen(
                 }
             }
         }
-    }
 
     if (uiState.isReviewSheetOpen && uiState.reviewItems.isNotEmpty()) {
         AiReviewConfirmSheet(

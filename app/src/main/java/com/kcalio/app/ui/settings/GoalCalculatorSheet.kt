@@ -67,6 +67,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,7 +75,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -104,13 +104,14 @@ import com.kcalio.app.domain.model.MacroSplit
 import com.kcalio.app.domain.model.Sex
 import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
+import com.kcalio.app.ui.components.SharedInputTransformations
+import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
 import com.kcalio.app.ui.theme.HeroKcalNumeralStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import com.kcalio.app.ui.theme.MacroColorRole
-import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -234,26 +235,49 @@ internal fun GoalCalculatorContent(
         initialText = activeGoal?.fatTargetG?.toString().orEmpty(),
     )
 
-    val liveEvaluation = evaluateGoalDraft(
-        calculator = calculator,
-        mode = selectedMode,
-        timeframeDirection = timeframeDirection,
-        manualDirection = manualDirection,
-        sex = selectedSex,
-        activityLevel = selectedActivity,
-        ageRaw = ageField.text.toString(),
-        weightRaw = weightField.text.toString(),
-        heightRaw = heightField.text.toString(),
-        weightChangeRaw = weightChangeField.text.toString(),
-        weeksRaw = weeksField.text.toString(),
-        manualKcalRaw = manualKcalField.text.toString(),
-        timeframeCustomMacros = timeframeCustomMacros,
-        manualMacroMode = manualMacroMode,
-        proteinRaw = proteinField.text.toString(),
-        carbsRaw = carbsField.text.toString(),
-        fatRaw = fatField.text.toString(),
-        effectiveDate = todayDate,
-    )
+    val liveEvaluation by remember(
+        calculator,
+        selectedMode,
+        timeframeDirection,
+        manualDirection,
+        selectedSex,
+        selectedActivity,
+        timeframeCustomMacros,
+        manualMacroMode,
+        todayDate,
+        ageField,
+        weightField,
+        heightField,
+        weightChangeField,
+        weeksField,
+        manualKcalField,
+        proteinField,
+        carbsField,
+        fatField,
+    ) {
+        derivedStateOf {
+            evaluateGoalDraft(
+                calculator = calculator,
+                mode = selectedMode,
+                timeframeDirection = timeframeDirection,
+                manualDirection = manualDirection,
+                sex = selectedSex,
+                activityLevel = selectedActivity,
+                ageRaw = ageField.text.toString(),
+                weightRaw = weightField.text.toString(),
+                heightRaw = heightField.text.toString(),
+                weightChangeRaw = weightChangeField.text.toString(),
+                weeksRaw = weeksField.text.toString(),
+                manualKcalRaw = manualKcalField.text.toString(),
+                timeframeCustomMacros = timeframeCustomMacros,
+                manualMacroMode = manualMacroMode,
+                proteinRaw = proteinField.text.toString(),
+                carbsRaw = carbsField.text.toString(),
+                fatRaw = fatField.text.toString(),
+                effectiveDate = todayDate,
+            )
+        }
+    }
 
     val activePlan = (liveEvaluation as? GoalDraftEvaluation.Calculated)?.plan
     val activeInput = (liveEvaluation as? GoalDraftEvaluation.Calculated)?.input
@@ -453,11 +477,6 @@ private fun LiveGoalPreviewCard(
     when (evaluation) {
         is GoalDraftEvaluation.Calculated -> {
             val plan = evaluation.plan
-            val animatedKcal by animateIntAsState(
-                targetValue = plan.kcalTarget.coerceAtLeast(0),
-                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                label = "goal_preview_kcal",
-            )
             Surface(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -481,13 +500,8 @@ private fun LiveGoalPreviewCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = formatWholeKcal(animatedKcal.coerceAtLeast(0)),
-                                    style = HeroKcalNumeralStyle.copy(
-                                        fontSize = 40.sp,
-                                        lineHeight = 46.sp,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                AnimatedGoalKcalText(
+                                    targetKcal = plan.kcalTarget.coerceAtLeast(0),
                                     modifier = Modifier.alignByBaseline(),
                                 )
                                 Text(
@@ -652,6 +666,30 @@ private fun LiveGoalPreviewCard(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AnimatedGoalKcalText(
+    targetKcal: Int,
+    modifier: Modifier = Modifier,
+) {
+    val animatedKcal by animateIntAsState(
+        targetValue = targetKcal,
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "goal_preview_kcal",
+    )
+    Text(
+        text = formatWholeKcal(animatedKcal.coerceAtLeast(0)),
+        style = GoalHeroNumeralStyle,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = modifier,
+    )
+}
+
+private val GoalHeroNumeralStyle = HeroKcalNumeralStyle.copy(
+    fontSize = 40.sp,
+    lineHeight = 46.sp,
+)
 
 @Composable
 private fun GoalDeltaBadge(
@@ -838,7 +876,7 @@ private fun TimeframeInputsSection(
                         },
                         textStyle = DataNumeralTitleStyle,
                         isError = weightChangeError,
-                        inputTransformation = DecimalInputTransformation(maxLength = 5),
+                        inputTransformation = SharedInputTransformations.Decimal5,
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = ConnectedTopFieldShape,
                         colors = fieldColors,
@@ -875,7 +913,7 @@ private fun TimeframeInputsSection(
                         },
                         textStyle = DataNumeralTitleStyle,
                         isError = weeksError,
-                        inputTransformation = DigitsOnlyInputTransformation(maxLength = 3),
+                        inputTransformation = SharedInputTransformations.Digits3,
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = ConnectedBottomFieldShape,
                         colors = fieldColors,
@@ -1018,7 +1056,7 @@ private fun TimeframeInputsSection(
                     },
                     textStyle = DataNumeralTitleStyle,
                     isError = weightError,
-                    inputTransformation = DecimalInputTransformation(maxLength = 6),
+                    inputTransformation = SharedInputTransformations.Decimal6,
                     lineLimits = TextFieldLineLimits.SingleLine,
                     shape = ConnectedMiddleFieldShape,
                     colors = fieldColors,
@@ -1055,7 +1093,7 @@ private fun TimeframeInputsSection(
                     },
                     textStyle = DataNumeralTitleStyle,
                     isError = heightError,
-                    inputTransformation = DecimalInputTransformation(maxLength = 6),
+                    inputTransformation = SharedInputTransformations.Decimal6,
                     lineLimits = TextFieldLineLimits.SingleLine,
                     shape = ConnectedBottomFieldShape,
                     colors = fieldColors,
@@ -1112,6 +1150,13 @@ private fun TimeframeInputsSection(
                     stringResource(R.string.goal_activity_active_summary),
                 ),
             )
+            val activitySegmentedColors = ListItemDefaults.segmentedColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 activities.forEachIndexed { index, (level, title, summary) ->
                     val isSelected = activityLevel == level
@@ -1119,13 +1164,7 @@ private fun TimeframeInputsSection(
                         selected = isSelected,
                         onClick = { onActivityChange(level) },
                         shapes = ListItemDefaults.segmentedShapes(index = index, count = activities.size),
-                        colors = ListItemDefaults.segmentedColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
+                        colors = activitySegmentedColors,
                         leadingContent = {
                             RadioButton(selected = isSelected, onClick = null)
                         },
@@ -1212,7 +1251,7 @@ private fun ManualInputsSection(
                 placeholder = { Text(stringResource(R.string.goal_manual_kcal_placeholder)) },
                 trailingIcon = { FieldUnitBadge(unit = "kcal/day", isError = false) },
                 textStyle = DataNumeralTitleStyle,
-                inputTransformation = DigitsOnlyInputTransformation(maxLength = 5),
+                inputTransformation = SharedInputTransformations.Digits5,
                 lineLimits = TextFieldLineLimits.SingleLine,
                 shape = TextFieldDefaults.roundedShape,
                 colors = connectedMetricFieldColors(),
@@ -1522,14 +1561,13 @@ private fun CustomMacrosInputRow(
                 Box(
                     modifier = Modifier
                         .size(10.dp)
-                        .clip(CircleShape)
-                        .background(macroColors.protein.color)
+                        .background(macroColors.protein.color, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
             },
             trailingIcon = { FieldUnitBadge(unit = gramsUnit, isError = false) },
             textStyle = DataNumeralTitleStyle,
-            inputTransformation = DigitsOnlyInputTransformation(maxLength = 4),
+            inputTransformation = SharedInputTransformations.Digits4,
             lineLimits = TextFieldLineLimits.SingleLine,
             shape = ConnectedTopFieldShape,
             colors = fieldColors,
@@ -1546,14 +1584,13 @@ private fun CustomMacrosInputRow(
                 Box(
                     modifier = Modifier
                         .size(10.dp)
-                        .clip(CircleShape)
-                        .background(macroColors.carbs.color)
+                        .background(macroColors.carbs.color, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
             },
             trailingIcon = { FieldUnitBadge(unit = gramsUnit, isError = false) },
             textStyle = DataNumeralTitleStyle,
-            inputTransformation = DigitsOnlyInputTransformation(maxLength = 4),
+            inputTransformation = SharedInputTransformations.Digits4,
             lineLimits = TextFieldLineLimits.SingleLine,
             shape = ConnectedMiddleFieldShape,
             colors = fieldColors,
@@ -1570,14 +1607,13 @@ private fun CustomMacrosInputRow(
                 Box(
                     modifier = Modifier
                         .size(10.dp)
-                        .clip(CircleShape)
-                        .background(macroColors.fat.color)
+                        .background(macroColors.fat.color, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
             },
             trailingIcon = { FieldUnitBadge(unit = gramsUnit, isError = false) },
             textStyle = DataNumeralTitleStyle,
-            inputTransformation = DigitsOnlyInputTransformation(maxLength = 4),
+            inputTransformation = SharedInputTransformations.Digits4,
             lineLimits = TextFieldLineLimits.SingleLine,
             shape = ConnectedBottomFieldShape,
             colors = fieldColors,
@@ -1613,8 +1649,7 @@ internal fun MacroTargetChip(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
-                        .clip(CircleShape)
-                        .background(role.color)
+                        .background(role.color, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
                 Text(
@@ -1771,10 +1806,7 @@ fun DailyGoalSection(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = formatWholeKcal(activeGoal.kcalTarget),
-                                style = HeroKcalNumeralStyle.copy(
-                                    fontSize = 40.sp,
-                                    lineHeight = 46.sp,
-                                ),
+                                style = GoalHeroNumeralStyle,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.alignByBaseline(),
                             )
@@ -2079,7 +2111,7 @@ private fun formatRate(rate: Double): String {
 }
 
 private fun formatWholeKcal(value: Int): String {
-    return NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)
+    return formatLocalizedInteger(value)
 }
 
 private fun formatFinishDate(isoDate: String): String {

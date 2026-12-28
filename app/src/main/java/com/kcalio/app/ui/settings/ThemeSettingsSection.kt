@@ -7,22 +7,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -43,9 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -56,7 +54,9 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import kotlin.math.max
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.ThemeMode
@@ -286,68 +286,98 @@ private fun ColorPaletteSwatchRow(
 ) {
     val context = LocalContext.current
     val tileSpacing = 6.dp
+    val scrollSpacing = 8.dp
     val minFitTileWidth = 60.dp
     val scrollTileWidth = 66.dp
+    val scrollState = rememberScrollState()
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val minRequiredWidth = minFitTileWidth * palettes.size +
-            tileSpacing * (palettes.size - 1).coerceAtLeast(0)
-        val fitsWithoutScroll = maxWidth >= minRequiredWidth
-
-        if (fitsWithoutScroll) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(tileSpacing),
-            ) {
-                palettes.forEach { palette ->
-                    val isSelected = palette == selectedPalette
-                    val previewScheme = remember(palette, isDarkPreview, context) {
-                        resolveKcalioColorScheme(
-                            palette = palette,
-                            darkTheme = isDarkPreview,
-                            context = context,
-                        )
-                    }
-                    PaletteSwatchOption(
-                        shortLabel = paletteShortLabel(palette),
-                        fullLabel = paletteFullLabel(palette),
-                        previewScheme = previewScheme,
-                        isSelected = isSelected,
-                        onSelect = { onSelectPalette(palette) },
-                        modifier = Modifier.weight(1f),
+    // Single-pass custom Layout eliminates BoxWithConstraints SubcomposeLayout overhead:
+    // tiles expand evenly when all fit in the viewport, or fall back to fixed scrollTileWidth
+    // inside the horizontally scrollable container (horizontalFadingEdge skips FBO when maxValue == 0).
+    Layout(
+        modifier = modifier
+            .fillMaxWidth()
+            .selectableGroup()
+            .horizontalFadingEdge(scrollState = scrollState, edgeWidth = 28.dp)
+            .horizontalScroll(scrollState),
+        content = {
+            palettes.forEach { palette ->
+                val isSelected = palette == selectedPalette
+                val previewScheme = remember(palette, isDarkPreview, context) {
+                    resolveKcalioColorScheme(
+                        palette = palette,
+                        darkTheme = isDarkPreview,
+                        context = context,
                     )
                 }
+                PaletteSwatchOption(
+                    shortLabel = paletteShortLabel(palette),
+                    fullLabel = paletteFullLabel(palette),
+                    previewScheme = previewScheme,
+                    isSelected = isSelected,
+                    onSelect = { onSelectPalette(palette) },
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val count = measurables.size
+        if (count == 0) {
+            return@Layout layout(constraints.minWidth, constraints.minHeight) {}
+        }
+        val availableWidth = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            constraints.minWidth
+        }
+        val fitSpacingPx = tileSpacing.roundToPx()
+        val scrollSpacingPx = scrollSpacing.roundToPx()
+        val minFitWidthPx = minFitTileWidth.roundToPx()
+        val scrollWidthPx = scrollTileWidth.roundToPx()
+        val totalFitSpacing = fitSpacingPx * (count - 1).coerceAtLeast(0)
+        val fitsWithoutScroll = availableWidth >= (minFitWidthPx * count + totalFitSpacing)
+
+        val spacingPx: Int
+        val placeables = if (fitsWithoutScroll && availableWidth > 0) {
+            spacingPx = fitSpacingPx
+            val usableWidth = (availableWidth - totalFitSpacing).coerceAtLeast(0)
+            val baseTileWidth = usableWidth / count
+            val remainder = usableWidth % count
+            measurables.mapIndexed { index, measurable ->
+                val tileWidth = baseTileWidth + if (index < remainder) 1 else 0
+                measurable.measure(
+                    Constraints(
+                        minWidth = tileWidth,
+                        maxWidth = tileWidth,
+                        minHeight = constraints.minHeight,
+                        maxHeight = constraints.maxHeight,
+                    ),
+                )
             }
         } else {
-            val scrollState = rememberScrollState()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup()
-                    .horizontalFadingEdge(scrollState = scrollState, edgeWidth = 28.dp)
-                    .horizontalScroll(scrollState),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                palettes.forEach { palette ->
-                    val isSelected = palette == selectedPalette
-                    val previewScheme = remember(palette, isDarkPreview, context) {
-                        resolveKcalioColorScheme(
-                            palette = palette,
-                            darkTheme = isDarkPreview,
-                            context = context,
-                        )
-                    }
-                    PaletteSwatchOption(
-                        shortLabel = paletteShortLabel(palette),
-                        fullLabel = paletteFullLabel(palette),
-                        previewScheme = previewScheme,
-                        isSelected = isSelected,
-                        onSelect = { onSelectPalette(palette) },
-                        modifier = Modifier.widthIn(min = scrollTileWidth),
-                    )
-                }
+            spacingPx = scrollSpacingPx
+            measurables.map { measurable ->
+                measurable.measure(
+                    Constraints(
+                        minWidth = scrollWidthPx,
+                        maxWidth = Constraints.Infinity,
+                        minHeight = constraints.minHeight,
+                        maxHeight = constraints.maxHeight,
+                    ),
+                )
+            }
+        }
+
+        val totalWidth = placeables.sumOf { it.width } + spacingPx * (count - 1).coerceAtLeast(0)
+        var maxHeight = constraints.minHeight
+        for (i in placeables.indices) {
+            maxHeight = max(maxHeight, placeables[i].height)
+        }
+        layout(totalWidth, maxHeight) {
+            var x = 0
+            for (i in placeables.indices) {
+                val placeable = placeables[i]
+                placeable.placeRelative(x, 0)
+                x += placeable.width + spacingPx
             }
         }
     }
@@ -429,51 +459,55 @@ private fun PaletteSwatchCircle(
     isSelected: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val primaryContainerColor = previewScheme.primaryContainer
+    val primaryColor = previewScheme.primary
+    val tertiaryColor = previewScheme.tertiary
+    val outlineVariantColor = previewScheme.outlineVariant
+
     Box(
-        modifier = modifier.size(40.dp),
+        modifier = modifier
+            .size(40.dp)
+            .drawWithCache {
+                val strokePx = 1.dp.toPx()
+                val inset = strokePx / 2f
+                val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                val topLeft = Offset(inset, inset)
+                val outlineRadius = (size.minDimension - strokePx) / 2f
+                val outlineStroke = Stroke(width = strokePx)
+                onDrawBehind {
+                    drawArc(
+                        color = primaryContainerColor,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = true,
+                        topLeft = topLeft,
+                        size = arcSize,
+                    )
+                    drawArc(
+                        color = primaryColor,
+                        startAngle = 90f,
+                        sweepAngle = 90f,
+                        useCenter = true,
+                        topLeft = topLeft,
+                        size = arcSize,
+                    )
+                    drawArc(
+                        color = tertiaryColor,
+                        startAngle = 0f,
+                        sweepAngle = 90f,
+                        useCenter = true,
+                        topLeft = topLeft,
+                        size = arcSize,
+                    )
+                    drawCircle(
+                        color = outlineVariantColor,
+                        radius = outlineRadius,
+                        style = outlineStroke,
+                    )
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .semantics { hideFromAccessibility() },
-        ) {
-            val strokePx = 1.dp.toPx()
-            val inset = strokePx / 2f
-            val arcSize = Size(size.width - strokePx, size.height - strokePx)
-            val topLeft = Offset(inset, inset)
-
-            drawArc(
-                color = previewScheme.primaryContainer,
-                startAngle = 180f,
-                sweepAngle = 180f,
-                useCenter = true,
-                topLeft = topLeft,
-                size = arcSize,
-            )
-            drawArc(
-                color = previewScheme.primary,
-                startAngle = 90f,
-                sweepAngle = 90f,
-                useCenter = true,
-                topLeft = topLeft,
-                size = arcSize,
-            )
-            drawArc(
-                color = previewScheme.tertiary,
-                startAngle = 0f,
-                sweepAngle = 90f,
-                useCenter = true,
-                topLeft = topLeft,
-                size = arcSize,
-            )
-            drawCircle(
-                color = previewScheme.outlineVariant,
-                radius = (size.minDimension - strokePx) / 2f,
-                style = Stroke(width = strokePx),
-            )
-        }
-
         AnimatedVisibility(
             visible = isSelected,
             enter = scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()) +

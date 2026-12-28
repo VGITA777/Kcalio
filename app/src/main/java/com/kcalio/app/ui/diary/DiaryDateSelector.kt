@@ -53,7 +53,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -69,11 +68,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.LoggedDaySummary
+import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
 import com.kcalio.app.ui.theme.KcalioTheme
-import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
@@ -325,11 +324,13 @@ private fun WeekDayCell(
     val weekdayInitial = remember(date.dayOfWeek, locale) {
         date.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
     }
-    val accessibleLabel = buildString {
-        append(date.format(AccessibleDateFormatter))
-        if (isToday) append(", Today")
-        if (logSummary != null && logSummary.entryCount > 0) {
-            append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+    val accessibleLabel = remember(date, isToday, logSummary?.totalKcal, logSummary?.entryCount) {
+        buildString {
+            append(date.format(AccessibleDateFormatter))
+            if (isToday) append(", Today")
+            if (logSummary != null && logSummary.entryCount > 0) {
+                append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+            }
         }
     }
 
@@ -373,8 +374,7 @@ private fun WeekDayCell(
                 Box(
                     modifier = Modifier
                         .size(5.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
+                        .background(dotColor, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
             } else {
@@ -648,8 +648,7 @@ internal fun DiaryDateHistoryContent(
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
                                     .semantics { hideFromAccessibility() },
                             )
                             Text(
@@ -692,6 +691,13 @@ internal fun DiaryDateHistoryContent(
                         )
                     }
                 } else {
+                    val historyItemColors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedTrailingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                         recentLoggedDays.forEachIndexed { index, summary ->
                             val day = LocalDate.parse(summary.dateIso)
@@ -708,13 +714,7 @@ internal fun DiaryDateHistoryContent(
                                     index = index,
                                     count = recentLoggedDays.size,
                                 ),
-                                colors = ListItemDefaults.segmentedColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    selectedTrailingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                ),
+                                colors = historyItemColors,
                                 supportingContent = {
                                     Text(
                                         text = itemCountText,
@@ -783,11 +783,13 @@ private fun CalendarMonthDayCell(
     } else {
         null
     }
-    val accessibleLabel = buildString {
-        append(date.format(AccessibleDateFormatter))
-        if (isToday) append(", Today")
-        if (logSummary != null && logSummary.entryCount > 0) {
-            append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+    val accessibleLabel = remember(date, isToday, logSummary?.totalKcal, logSummary?.entryCount) {
+        buildString {
+            append(date.format(AccessibleDateFormatter))
+            if (isToday) append(", Today")
+            if (logSummary != null && logSummary.entryCount > 0) {
+                append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+            }
         }
     }
 
@@ -825,8 +827,7 @@ private fun CalendarMonthDayCell(
                 Box(
                     modifier = Modifier
                         .size(5.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
+                        .background(dotColor, CircleShape)
                         .semantics { hideFromAccessibility() },
                 )
             } else {
@@ -908,7 +909,7 @@ internal fun formatRelativeHistoryDate(
 }
 
 private fun formatInteger(value: Int): String {
-    return NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)
+    return formatLocalizedInteger(value)
 }
 
 @Preview(name = "Diary History Sheet Light", widthDp = 412, heightDp = 960, showBackground = true)

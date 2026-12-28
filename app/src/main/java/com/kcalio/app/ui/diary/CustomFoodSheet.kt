@@ -79,6 +79,7 @@ import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.StandardPortionUnit
 import com.kcalio.app.ui.components.FormFactorPreviews
 import com.kcalio.app.ui.components.PresetUnitSelectorTray
+import com.kcalio.app.ui.components.SharedInputTransformations
 import com.kcalio.app.ui.components.UnitFieldTrigger
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
@@ -504,7 +505,7 @@ internal fun CustomFoodSheetContent(
                     TextField(
                         state = kcalState,
                         label = { Text("Calories $macroSuffix (kcal)") },
-                        inputTransformation = CustomFoodDecimalTransformation(),
+                        inputTransformation = SharedInputTransformations.Decimal9,
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = TextFieldDefaults.roundedShape,
                         colors = fieldColors,
@@ -527,7 +528,7 @@ internal fun CustomFoodSheetContent(
                                     maxLines = 1,
                                 )
                             },
-                            inputTransformation = CustomFoodDecimalTransformation(),
+                            inputTransformation = SharedInputTransformations.Decimal9,
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
                             colors = fieldColors,
@@ -545,7 +546,7 @@ internal fun CustomFoodSheetContent(
                                     maxLines = 1,
                                 )
                             },
-                            inputTransformation = CustomFoodDecimalTransformation(),
+                            inputTransformation = SharedInputTransformations.Decimal9,
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
                             colors = fieldColors,
@@ -563,7 +564,7 @@ internal fun CustomFoodSheetContent(
                                     maxLines = 1,
                                 )
                             },
-                            inputTransformation = CustomFoodDecimalTransformation(),
+                            inputTransformation = SharedInputTransformations.Decimal9,
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
                             colors = fieldColors,
@@ -642,7 +643,7 @@ internal fun CustomFoodSheetContent(
                             TextField(
                                 state = defaultQtyState,
                                 label = { Text("Default qty") },
-                                inputTransformation = CustomFoodDecimalTransformation(),
+                                inputTransformation = SharedInputTransformations.Decimal9,
                                 lineLimits = TextFieldLineLimits.SingleLine,
                                 shape = TextFieldDefaults.roundedShape,
                                 colors = fieldColors,
@@ -733,7 +734,7 @@ internal fun CustomFoodSheetContent(
                             TextField(
                                 state = gramsPerUnitState,
                                 label = { Text("Grams per $displayUnit", maxLines = 1) },
-                                inputTransformation = CustomFoodDecimalTransformation(),
+                                inputTransformation = SharedInputTransformations.Decimal9,
                                 lineLimits = TextFieldLineLimits.SingleLine,
                                 shape = TextFieldDefaults.roundedShape,
                                 colors = fieldColors,
@@ -882,7 +883,7 @@ internal fun CustomFoodSheetContent(
                                         TextField(
                                             state = extraQtyState,
                                             label = { Text("Default qty") },
-                                            inputTransformation = CustomFoodDecimalTransformation(),
+                                            inputTransformation = SharedInputTransformations.Decimal9,
                                             lineLimits = TextFieldLineLimits.SingleLine,
                                             shape = TextFieldDefaults.roundedShape,
                                             colors = fieldColors,
@@ -945,7 +946,7 @@ internal fun CustomFoodSheetContent(
                                     TextField(
                                         state = extraGramsPerUnitState,
                                         label = { Text("Grams per unit") },
-                                        inputTransformation = CustomFoodDecimalTransformation(),
+                                        inputTransformation = SharedInputTransformations.Decimal9,
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                         shape = TextFieldDefaults.roundedShape,
                                         colors = fieldColors,

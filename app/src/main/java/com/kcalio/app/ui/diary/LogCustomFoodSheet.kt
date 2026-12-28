@@ -57,10 +57,12 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -85,9 +87,9 @@ import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.StandardPortionUnit
 import com.kcalio.app.ui.components.FormFactorPreviews
 import com.kcalio.app.ui.components.PortionInputSection
+import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
-import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -185,14 +187,10 @@ internal fun LogCustomFoodContent(
     var showDeleteActions by rememberSaveable { mutableStateOf(false) }
 
     val favoriteCount = remember(customFoods) { customFoods.count { it.isFavorite } }
-    LaunchedEffect(favoriteCount) {
-        if (favoriteCount == 0 && favoritesOnly) {
-            favoritesOnly = false
-        }
-    }
+    val effectiveFavoritesOnly = favoritesOnly && favoriteCount > 0
 
-    val filteredFoods = remember(customFoods, favoritesOnly) {
-        if (favoritesOnly) customFoods.filter { it.isFavorite } else customFoods
+    val filteredFoods = remember(customFoods, effectiveFavoritesOnly) {
+        if (effectiveFavoritesOnly) customFoods.filter { it.isFavorite } else customFoods
     }
     val selectedFood = remember(filteredFoods, selectedFoodId) {
         filteredFoods.firstOrNull { it.id == selectedFoodId } ?: filteredFoods.firstOrNull()
@@ -208,37 +206,19 @@ internal fun LogCustomFoodContent(
     }
     val notesState = rememberTextFieldState()
     var lastAppliedFoodId by rememberSaveable { mutableStateOf(selectedFood?.id) }
+    val currentOnSearchQueryChange by rememberUpdatedState(onSearchQueryChange)
 
     LaunchedEffect(searchState) {
         snapshotFlow { searchState.text.toString() }.collect { query ->
-            onSearchQueryChange(query)
+            currentOnSearchQueryChange(query)
         }
     }
 
-    LaunchedEffect(selectedFood?.id, selectedFood?.portions) {
-        val current = selectedFood ?: return@LaunchedEffect
-        if (lastAppliedFoodId != current.id) {
-            lastAppliedFoodId = current.id
-            val defaultPortion = current.defaultPortion
-            if (defaultPortion != null) {
-                selectedUnit = defaultPortion.unitLabel
-                quantityState.setTextAndPlaceCursorAtEnd(formatInputNumber(defaultPortion.defaultQuantity))
-            } else {
-                selectedUnit = StandardPortionUnit.GRAM.singular
-                quantityState.setTextAndPlaceCursorAtEnd("100")
-            }
-            validationError = null
-            showDeleteActions = false
-        } else {
-            val normalizedSelected = PortionUnitNormalizer.normalizeUnitLabel(selectedUnit)
-            val isUniversal = PortionUnitNormalizer.isGramUnit(normalizedSelected) ||
-                normalizedSelected.equals(StandardPortionUnit.OUNCE.singular, ignoreCase = true)
-            val stillExists = current.portions.any {
-                PortionUnitNormalizer.normalizeUnitLabel(it.unitLabel)
-                    .equals(normalizedSelected, ignoreCase = true)
-            }
-            if (!isUniversal && !stillExists) {
-                val defaultPortion = current.defaultPortion
+    if (selectedFood != null) {
+        SideEffect(selectedFood.id, selectedFood.portions) {
+            if (lastAppliedFoodId != selectedFood.id) {
+                lastAppliedFoodId = selectedFood.id
+                val defaultPortion = selectedFood.defaultPortion
                 if (defaultPortion != null) {
                     selectedUnit = defaultPortion.unitLabel
                     quantityState.setTextAndPlaceCursorAtEnd(formatInputNumber(defaultPortion.defaultQuantity))
@@ -247,6 +227,26 @@ internal fun LogCustomFoodContent(
                     quantityState.setTextAndPlaceCursorAtEnd("100")
                 }
                 validationError = null
+                showDeleteActions = false
+            } else {
+                val normalizedSelected = PortionUnitNormalizer.normalizeUnitLabel(selectedUnit)
+                val isUniversal = PortionUnitNormalizer.isGramUnit(normalizedSelected) ||
+                    normalizedSelected.equals(StandardPortionUnit.OUNCE.singular, ignoreCase = true)
+                val stillExists = selectedFood.portions.any {
+                    PortionUnitNormalizer.normalizeUnitLabel(it.unitLabel)
+                        .equals(normalizedSelected, ignoreCase = true)
+                }
+                if (!isUniversal && !stillExists) {
+                    val defaultPortion = selectedFood.defaultPortion
+                    if (defaultPortion != null) {
+                        selectedUnit = defaultPortion.unitLabel
+                        quantityState.setTextAndPlaceCursorAtEnd(formatInputNumber(defaultPortion.defaultQuantity))
+                    } else {
+                        selectedUnit = StandardPortionUnit.GRAM.singular
+                        quantityState.setTextAndPlaceCursorAtEnd("100")
+                    }
+                    validationError = null
+                }
             }
         }
     }
@@ -487,6 +487,15 @@ internal fun LogCustomFoodContent(
                     }
                     val hasHiddenFoods = !isSearchActive && filteredFoods.size > MAX_COLLAPSED_FOODS
 
+                    val listItemColors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedTrailingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                             visibleFoods.forEachIndexed { index, item ->
@@ -513,14 +522,7 @@ internal fun LogCustomFoodContent(
                                         index = index,
                                         count = visibleFoods.size,
                                     ),
-                                    colors = ListItemDefaults.segmentedColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        selectedTrailingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    ),
+                                    colors = listItemColors,
                                     leadingContent = if (isSelected) {
                                         {
                                             Icon(
@@ -968,7 +970,7 @@ internal fun formatMacro(value: Double): String {
 }
 
 private fun formatWholeKcalCount(value: Int): String {
-    return NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)
+    return formatLocalizedInteger(value)
 }
 
 private fun sampleCustomFoods(): List<CustomFoodItem> = listOf(

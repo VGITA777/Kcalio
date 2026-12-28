@@ -66,6 +66,7 @@ import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.StandardPortionUnit
 import com.kcalio.app.ui.components.FormFactorPreviews
 import com.kcalio.app.ui.components.PresetUnitSelectorTray
+import com.kcalio.app.ui.components.SharedInputTransformations
 import com.kcalio.app.ui.components.UnitFieldTrigger
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.KcalioTheme
@@ -234,7 +235,7 @@ internal fun QuickAddContent(
                     state = kcalState,
                     label = { Text("Calories (kcal)") },
                     placeholder = { Text("e.g., 280") },
-                    inputTransformation = QuickAddDecimalTransformation(),
+                    inputTransformation = SharedInputTransformations.Decimal9,
                     lineLimits = TextFieldLineLimits.SingleLine,
                     shape = TextFieldDefaults.roundedShape,
                     colors = fieldColors,
@@ -252,7 +253,7 @@ internal fun QuickAddContent(
                     TextField(
                         state = proteinState,
                         label = { Text("Protein (g)") },
-                        inputTransformation = QuickAddDecimalTransformation(),
+                        inputTransformation = SharedInputTransformations.Decimal9,
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = TextFieldDefaults.roundedShape,
                         colors = fieldColors,
@@ -265,7 +266,7 @@ internal fun QuickAddContent(
                     TextField(
                         state = carbsState,
                         label = { Text("Carbs (g)") },
-                        inputTransformation = QuickAddDecimalTransformation(),
+                        inputTransformation = SharedInputTransformations.Decimal9,
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = TextFieldDefaults.roundedShape,
                         colors = fieldColors,
@@ -278,7 +279,7 @@ internal fun QuickAddContent(
                     TextField(
                         state = fatState,
                         label = { Text("Fat (g)") },
-                        inputTransformation = QuickAddDecimalTransformation(),
+                        inputTransformation = SharedInputTransformations.Decimal9,
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = TextFieldDefaults.roundedShape,
                         colors = fieldColors,
@@ -308,7 +309,7 @@ internal fun QuickAddContent(
                             label = { Text("Quantity") },
                             placeholder = { Text("e.g., 2") },
                             textStyle = DataNumeralMediumStyle,
-                            inputTransformation = QuickAddDecimalTransformation(),
+                            inputTransformation = SharedInputTransformations.Decimal9,
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
                             colors = fieldColors,
@@ -371,7 +372,7 @@ internal fun QuickAddContent(
                     state = gramsState,
                     label = { Text("Weight in grams (optional)") },
                     placeholder = { Text("0") },
-                    inputTransformation = QuickAddDecimalTransformation(),
+                    inputTransformation = SharedInputTransformations.Decimal9,
                     lineLimits = TextFieldLineLimits.SingleLine,
                     shape = TextFieldDefaults.roundedShape,
                     colors = fieldColors,

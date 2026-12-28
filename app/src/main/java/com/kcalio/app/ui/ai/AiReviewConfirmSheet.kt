@@ -51,6 +51,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -582,7 +583,7 @@ private fun ReviewMealItemCard(
     var unitMenuExpanded by rememberSaveable(item.localId) { mutableStateOf(initialUnitMenuExpanded) }
 
     // Sync rescaled macro numbers into TextFieldStates without flipping isModifiedFromCatalog.
-    LaunchedEffect(item.kcal, item.proteinG, item.carbsG, item.fatG, item.isUnmodifiedCatalogMatch) {
+    SideEffect(item.kcal, item.proteinG, item.carbsG, item.fatG, item.isUnmodifiedCatalogMatch) {
         if (item.isUnmodifiedCatalogMatch) {
             val targetKcal = formatInputNumber(item.kcal)
             val targetProtein = formatInputNumber(item.proteinG)

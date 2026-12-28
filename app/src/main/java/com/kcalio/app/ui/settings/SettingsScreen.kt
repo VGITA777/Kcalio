@@ -9,9 +9,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +69,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -105,6 +108,7 @@ import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
+import com.kcalio.app.ui.components.rememberWindowBreakpoints
 import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
@@ -144,15 +148,17 @@ fun SettingsScreen(
 ) {
     val apiKeyFieldState = rememberTextFieldState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val compactScrollState = rememberScrollState()
+    val compactListState = rememberLazyListState()
     val leftPaneScrollState = rememberScrollState()
     val rightPaneScrollState = rememberScrollState()
     var showGoalCalculatorSheet by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(uiState.clearKeyInputEventId) {
-        val eventId = uiState.clearKeyInputEventId ?: return@LaunchedEffect
-        apiKeyFieldState.clearText()
-        onConsumeClearKeyInputEvent(eventId)
+    val clearKeyEventId = uiState.clearKeyInputEventId
+    if (clearKeyEventId != null) {
+        SideEffect(clearKeyEventId) {
+            apiKeyFieldState.clearText()
+            onConsumeClearKeyInputEvent(clearKeyEventId)
+        }
     }
 
     val emphasizeGoalPrimary = uiState.activeGoal == null
@@ -162,14 +168,15 @@ fun SettingsScreen(
     val emphasizeSaveKeyPrimary = !emphasizeGoalPrimary && !emphasizeNanoPrimary
     val subtitleText = settingsReadinessSubtitle(uiState)
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isExpandedTwoPane = maxWidth >= 840.dp && maxHeight >= 480.dp
-        val isWideSinglePane = maxWidth >= 600.dp
-        val horizontalMargin = if (isWideSinglePane) 24.dp else 16.dp
+    val breakpoints = rememberWindowBreakpoints()
+    val isExpandedTwoPane = breakpoints.isExpandedTwoPane
+    val horizontalMargin = breakpoints.horizontalMargin
 
-        Scaffold(
-            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-            containerColor = MaterialTheme.colorScheme.surface,
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.surface,
             topBar = {
                 MediumFlexibleTopAppBar(
                     title = {
@@ -227,18 +234,19 @@ fun SettingsScreen(
                     initialText = uiState.customModelDraft,
                 )
                 val latestCustomModelDraft by rememberUpdatedState(uiState.customModelDraft)
+                val currentOnCustomModelDraftChange by rememberUpdatedState(onCustomModelDraftChange)
 
                 LaunchedEffect(customModelFieldState) {
                     snapshotFlow { customModelFieldState.text.toString() }
                         .drop(1)
                         .collect { draft ->
                             if (draft != latestCustomModelDraft) {
-                                onCustomModelDraftChange(draft)
+                                currentOnCustomModelDraftChange(draft)
                             }
                         }
                 }
 
-                LaunchedEffect(uiState.customModelDraft) {
+                SideEffect(uiState.customModelDraft) {
                     if (customModelFieldState.text.toString() != uiState.customModelDraft) {
                         customModelFieldState.setTextAndPlaceCursorAtEnd(uiState.customModelDraft)
                     }
@@ -334,19 +342,20 @@ fun SettingsScreen(
                         }
                     }
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(compactScrollState)
-                            .padding(horizontal = horizontalMargin, vertical = 12.dp),
+                    val sectionModifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
+                    LazyColumn(
+                        state = compactListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            horizontal = horizontalMargin,
+                            vertical = 12.dp,
+                        ),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(28.dp),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 420.dp),
-                            verticalArrangement = Arrangement.spacedBy(28.dp),
-                        ) {
+                        item(key = "daily_goal", contentType = "daily_goal") {
                             DailyGoalSection(
                                 activeGoal = uiState.activeGoal,
                                 goalFeedbackMessage = uiState.goalFeedbackMessage,
@@ -354,26 +363,38 @@ fun SettingsScreen(
                                 emphasizePrimaryCta = emphasizeGoalPrimary,
                                 onOpenGoalCalculator = { showGoalCalculatorSheet = true },
                                 onDismissFeedback = onDismissGoalFeedback,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "theme_settings", contentType = "theme_settings") {
                             ThemeSettingsSection(
                                 themePreferences = uiState.themePreferences,
                                 onSelectThemeMode = onSelectThemeMode,
                                 onSelectColorPalette = onSelectColorPalette,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "ai_routing", contentType = "ai_routing") {
                             AiRoutingModeSection(
                                 selectedMode = uiState.aiPreferences.routingMode,
                                 onSelectMode = onSelectRoutingMode,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "nano_download", contentType = "nano_download") {
                             NanoDownloadCard(
                                 availabilityState = uiState.nanoAvailabilityState,
                                 emphasizePrimaryAction = emphasizeNanoPrimary,
                                 onStartDownload = onStartNanoDownload,
                                 onRefreshStatus = onRefreshNanoStatus,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "api_key", contentType = "api_key") {
                             ApiKeySettingsSection(
                                 apiKeyStatus = uiState.apiKeyStatus,
                                 apiKeyFieldState = apiKeyFieldState,
@@ -384,8 +405,11 @@ fun SettingsScreen(
                                 onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
                                 onClearApiKey = onClearApiKey,
                                 onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "model_grounding", contentType = "model_grounding") {
                             ModelAndGroundingSection(
                                 aiPreferences = uiState.aiPreferences,
                                 isCustomSelected = uiState.isCustomModelOptionSelected,
@@ -395,13 +419,19 @@ fun SettingsScreen(
                                 onSelectCustomOption = onSelectCustomModelOption,
                                 onApplyCustomModel = onApplyCustomModel,
                                 onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "usage_stats", contentType = "usage_stats") {
                             UsageStatsSection(
                                 cloudByokUsage = uiState.cloudByokUsage,
                                 onDeviceNanoUsage = uiState.onDeviceNanoUsage,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "backup_restore", contentType = "backup_restore") {
                             BackupRestoreSection(
                                 isVaultBusy = uiState.isVaultBusy,
                                 vaultStatusMessage = uiState.vaultStatusMessage,
@@ -411,15 +441,17 @@ fun SettingsScreen(
                                 onExportDiaryCsv = onExportDiaryCsv,
                                 onExportWeightCsv = onExportWeightCsv,
                                 onDismissVaultMessage = onDismissVaultMessage,
+                                modifier = sectionModifier,
                             )
+                        }
 
+                        item(key = "bottom_spacer", contentType = "spacer") {
                             Spacer(modifier = Modifier.height(16.dp))
                         }
                     }
                 }
             }
         }
-    }
 
     if (showGoalCalculatorSheet) {
         GoalCalculatorSheet(
@@ -507,6 +539,14 @@ private fun AiRoutingModeSection(
             modifier = Modifier.semantics { heading() },
         )
 
+        val segmentedColors = ListItemDefaults.segmentedColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             options.forEachIndexed { index, (mode, title, summary) ->
                 val isSelected = selectedMode == mode
@@ -514,13 +554,7 @@ private fun AiRoutingModeSection(
                     selected = isSelected,
                     onClick = { onSelectMode(mode) },
                     shapes = ListItemDefaults.segmentedShapes(index = index, count = options.size),
-                    colors = ListItemDefaults.segmentedColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
+                    colors = segmentedColors,
                     leadingContent = {
                         RadioButton(
                             selected = isSelected,
@@ -933,6 +967,14 @@ private fun ModelAndGroundingSection(
             }
         }
 
+        val segmentedColors = ListItemDefaults.segmentedColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+            selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             presets.forEachIndexed { index, preset ->
                 val isSelected = !isCustomSelected &&
@@ -942,13 +984,7 @@ private fun ModelAndGroundingSection(
                     selected = isSelected,
                     onClick = { onSelectPreset(preset) },
                     shapes = ListItemDefaults.segmentedShapes(index = index, count = totalRows),
-                    colors = ListItemDefaults.segmentedColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
+                    colors = segmentedColors,
                     leadingContent = {
                         RadioButton(
                             selected = isSelected,
@@ -980,13 +1016,7 @@ private fun ModelAndGroundingSection(
                 selected = isCustomSelected,
                 onClick = onSelectCustomOption,
                 shapes = ListItemDefaults.segmentedShapes(index = presets.size, count = totalRows),
-                colors = ListItemDefaults.segmentedColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
+                colors = segmentedColors,
                 leadingContent = {
                     RadioButton(
                         selected = isCustomSelected,
