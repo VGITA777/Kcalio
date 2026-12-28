@@ -4,6 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,70 +40,98 @@ class MainActivity : ComponentActivity() {
         setContent {
             KcalioTheme {
                 val containerState by appContainer.state.collectAsStateWithLifecycle()
+                val motionScheme = MaterialTheme.motionScheme
 
-                when (val state = containerState) {
-                    is AppContainerState.Loading -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .safeDrawingPadding(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    AnimatedContent(
+                        targetState = containerState,
+                        contentKey = { state ->
+                            when (state) {
+                                is AppContainerState.Loading -> "loading"
+                                is AppContainerState.Failed -> "failed"
+                                is AppContainerState.Ready -> "ready"
+                            }
+                        },
+                        transitionSpec = {
+                            fadeIn(motionScheme.defaultEffectsSpec()) togetherWith
+                                fadeOut(motionScheme.fastEffectsSpec())
+                        },
+                        label = "app_root_state",
+                    ) { state ->
+                        when (state) {
+                            is AppContainerState.Loading -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .safeDrawingPadding(),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    ContainedLoadingIndicator()
-                                    Text(
-                                        text = stringResource(R.string.loading_diary),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                                    ) {
+                                        ContainedLoadingIndicator()
+                                        Text(
+                                            text = stringResource(R.string.loading_diary),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    is AppContainerState.Failed -> {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .safeDrawingPadding()
-                                    .padding(24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                            is AppContainerState.Failed -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .safeDrawingPadding()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = stringResource(R.string.init_error_title),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
-                                    Text(
-                                        text = state.error.localizedMessage ?: "Unknown error",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.init_error_title),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                        Text(
+                                            text = state.error.localizedMessage ?: "Unknown error",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    is AppContainerState.Ready -> {
-                        AppNavDisplay(dependencies = state.dependencies)
+                            is AppContainerState.Ready -> {
+                                AppNavDisplay(
+                                    dependencies = state.dependencies,
+                                    databaseGeneration = state.databaseGeneration,
+                                    geminiNanoClient = appContainer.geminiNanoClient,
+                                    networkMonitor = appContainer.networkMonitor,
+                                    consumePendingRestoreMessage = appContainer::consumePendingRestoreMessage,
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as KcalioApplication).appContainer.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        (application as KcalioApplication).appContainer.setAppInForeground(false)
+        super.onStop()
     }
 }

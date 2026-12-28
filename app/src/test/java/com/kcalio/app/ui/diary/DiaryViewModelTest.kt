@@ -1,19 +1,24 @@
 package com.kcalio.app.ui.diary
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
 import com.kcalio.app.domain.model.MealSlot
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -28,8 +33,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
+import java.io.File
 import java.time.LocalDate
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -37,6 +44,9 @@ class DiaryViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private val fixedToday: LocalDate = LocalDate.of(2026, 10, 15)
 
@@ -375,6 +385,44 @@ class DiaryViewModelTest {
             assertNull(onOct9.activeGoal)
             vm.viewModelScope.cancel()
         } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun aiRoutingModeDisabled_setsIsAiEnabledFalse_andReEnablesForOtherModes() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val harness = createHarness(db)
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = prefsScope,
+            produceFile = { File(tempFolder.newFolder(), "diary_ai_prefs.preferences_pb") },
+        )
+        val prefsStore = UserPreferencesStore(dataStore)
+        try {
+            val vm = DiaryViewModel(
+                savedStateHandle = SavedStateHandle(),
+                diaryRepository = harness.diaryRepo,
+                customFoodRepository = harness.customFoodRepo,
+                goalRepository = harness.goalRepo,
+                todayProvider = { fixedToday },
+                userPreferencesStore = prefsStore,
+            )
+
+            val initial = vm.awaitState { !it.isLoading }
+            assertTrue(initial.isAiEnabled)
+
+            prefsStore.setAiRoutingMode(AiRoutingMode.DISABLED)
+            val disabled = vm.awaitState { !it.isAiEnabled }
+            assertFalse(disabled.isAiEnabled)
+
+            prefsStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+            val reEnabled = vm.awaitState { it.isAiEnabled }
+            assertTrue(reEnabled.isAiEnabled)
+
+            vm.viewModelScope.cancel()
+        } finally {
+            prefsScope.cancel()
             db.close()
         }
     }

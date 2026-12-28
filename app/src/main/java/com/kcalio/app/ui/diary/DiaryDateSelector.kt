@@ -1,0 +1,958 @@
+package com.kcalio.app.ui.diary
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.kcalio.app.R
+import com.kcalio.app.domain.model.LoggedDaySummary
+import com.kcalio.app.ui.theme.DataNumeralMediumStyle
+import com.kcalio.app.ui.theme.DataNumeralSmallStyle
+import com.kcalio.app.ui.theme.DataNumeralTitleStyle
+import com.kcalio.app.ui.theme.KcalioTheme
+import java.text.NumberFormat
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.WeekFields
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val ShortMonthDayFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+
+private val HistoryRowDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+
+private val HistoryRowDateWithYearFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault())
+
+private val MonthYearFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+
+private val ShortMonthFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM", Locale.getDefault())
+
+private val ShortMonthYearFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
+
+private val AccessibleDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault())
+
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+)
+@Composable
+fun DiaryWeekStrip(
+    selectedDate: LocalDate,
+    todayDate: LocalDate,
+    loggedDaySummaries: Map<String, LoggedDaySummary>,
+    onSelectDate: (LocalDate) -> Unit,
+    onOpenHistory: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val locale = Locale.getDefault()
+    val firstDayOfWeek = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
+    val weekDates = remember(selectedDate, firstDayOfWeek) {
+        weekDatesFor(selectedDate, firstDayOfWeek)
+    }
+    val weekStart = weekDates.first()
+    val headerLabel = remember(weekDates, locale) {
+        formatWeekHeaderLabel(weekDates, locale)
+    }
+
+    val spatialSpec = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
+    val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Top bar: Calendar & Month pill on left, Previous/Next week on right
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                        TooltipAnchorPosition.Below,
+                    ),
+                    tooltip = {
+                        PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                            Text(stringResource(R.string.open_date_history))
+                        }
+                    },
+                    state = rememberTooltipState(),
+                ) {
+                    Surface(
+                        onClick = onOpenHistory,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.semantics {
+                            role = Role.Button
+                            contentDescription = "$headerLabel, open calendar and history"
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_today),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = headerLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                            TooltipAnchorPosition.Below,
+                        ),
+                        tooltip = {
+                            PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                Text(stringResource(R.string.previous_week))
+                            }
+                        },
+                        state = rememberTooltipState(),
+                    ) {
+                        IconButton(
+                            onClick = { onSelectDate(selectedDate.minusWeeks(1)) },
+                            shapes = IconButtonDefaults.shapes(),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_left),
+                                contentDescription = stringResource(R.string.previous_week),
+                            )
+                        }
+                    }
+
+                    TooltipBox(
+                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                            TooltipAnchorPosition.Below,
+                        ),
+                        tooltip = {
+                            PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                Text(stringResource(R.string.next_week))
+                            }
+                        },
+                        state = rememberTooltipState(),
+                    ) {
+                        IconButton(
+                            onClick = { onSelectDate(selectedDate.plusWeeks(1)) },
+                            shapes = IconButtonDefaults.shapes(),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = stringResource(R.string.next_week),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Interactive 7-day strip with logged-entry dots
+            AnimatedContent(
+                targetState = weekStart,
+                transitionSpec = {
+                    val direction = if (targetState.isAfter(initialState)) 1 else -1
+                    (fadeIn(effectsSpec) + slideInHorizontally(spatialSpec) { it / 4 * direction })
+                        .togetherWith(
+                            fadeOut(effectsSpec) + slideOutHorizontally(spatialSpec) { -it / 4 * direction },
+                        )
+                },
+                label = "diary_week_strip",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 4.dp),
+            ) { currentWeekStart ->
+                val days = remember(currentWeekStart) {
+                    (0L..6L).map { currentWeekStart.plusDays(it) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    days.forEach { day ->
+                        val dayIso = day.toString()
+                        val logSummary = loggedDaySummaries[dayIso]
+                        val isSelected = day == selectedDate
+                        val isToday = day == todayDate
+                        WeekDayCell(
+                            date = day,
+                            isSelected = isSelected,
+                            isToday = isToday,
+                            logSummary = logSummary,
+                            locale = locale,
+                            onClick = { onSelectDate(day) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeekDayCell(
+    date: LocalDate,
+    isSelected: Boolean,
+    isToday: Boolean,
+    logSummary: LoggedDaySummary?,
+    locale: Locale,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val hasLogs = logSummary != null && logSummary.entryCount > 0
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        Color.Transparent
+    }
+    val dayNumberColor = when {
+        isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+        isToday -> MaterialTheme.colorScheme.primary
+        hasLogs -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val weekdayColor = if (isSelected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val dotColor = if (isSelected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val border = if (isToday && !isSelected) {
+        BorderStroke(1.25.dp, MaterialTheme.colorScheme.primary)
+    } else {
+        null
+    }
+
+    val weekdayInitial = remember(date.dayOfWeek, locale) {
+        date.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
+    }
+    val accessibleLabel = buildString {
+        append(date.format(AccessibleDateFormatter))
+        if (isToday) append(", Today")
+        if (logSummary != null && logSummary.entryCount > 0) {
+            append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+        }
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = border,
+        modifier = modifier
+            .heightIn(min = 54.dp)
+            .semantics {
+                role = Role.Tab
+                selected = isSelected
+                contentDescription = accessibleLabel
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        ) {
+            Text(
+                text = weekdayInitial,
+                style = MaterialTheme.typography.labelSmall,
+                color = weekdayColor,
+                maxLines = 1,
+            )
+            Text(
+                text = date.dayOfMonth.toString(),
+                style = if (isSelected || isToday) {
+                    DataNumeralTitleStyle
+                } else {
+                    DataNumeralMediumStyle
+                },
+                color = dayNumberColor,
+                maxLines = 1,
+            )
+            if (hasLogs) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                        .semantics { hideFromAccessibility() },
+                )
+            } else {
+                Spacer(modifier = Modifier.size(5.dp))
+            }
+        }
+    }
+}
+
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+)
+@Composable
+fun DiaryDateHistorySheet(
+    selectedDate: LocalDate,
+    todayDate: LocalDate,
+    loggedDaySummaries: Map<String, LoggedDaySummary>,
+    onSelectDate: (LocalDate) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        DiaryDateHistoryContent(
+            selectedDate = selectedDate,
+            todayDate = todayDate,
+            loggedDaySummaries = loggedDaySummaries,
+            onSelectDate = { date ->
+                onSelectDate(date)
+                onDismiss()
+            },
+        )
+    }
+}
+
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+)
+@Composable
+internal fun DiaryDateHistoryContent(
+    selectedDate: LocalDate,
+    todayDate: LocalDate,
+    loggedDaySummaries: Map<String, LoggedDaySummary>,
+    onSelectDate: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val locale = Locale.getDefault()
+    val firstDayOfWeek = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
+    var displayedMonthIso by rememberSaveable(selectedDate.toString()) {
+        mutableStateOf(YearMonth.from(selectedDate).toString())
+    }
+    val displayedMonth = YearMonth.parse(displayedMonthIso)
+    val weekdayHeaders = remember(firstDayOfWeek, locale) {
+        (0..6).map { offset ->
+            firstDayOfWeek.plus(offset.toLong()).getDisplayName(TextStyle.NARROW, locale)
+        }
+    }
+    val loggedCountInMonth = remember(displayedMonth, loggedDaySummaries) {
+        val monthPrefix = "$displayedMonth-"
+        loggedDaySummaries.entries.count { (iso, summary) ->
+            iso.startsWith(monthPrefix) && summary.entryCount > 0
+        }
+    }
+    val recentLoggedDays = remember(loggedDaySummaries) {
+        loggedDaySummaries.values
+            .filter { it.entryCount > 0 }
+            .sortedByDescending { it.dateIso }
+            .take(14)
+    }
+
+    val spatialSpec = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
+    val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            // Sheet Header with quick Today jump
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.date_history_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+
+                val chipHeight = ButtonDefaults.ExtraSmallContainerHeight
+                FilledTonalButton(
+                    onClick = { onSelectDate(todayDate) },
+                    shapes = ButtonDefaults.shapesFor(chipHeight),
+                    contentPadding = ButtonDefaults.contentPaddingFor(chipHeight),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_today),
+                        contentDescription = null,
+                        modifier = Modifier.size(ButtonDefaults.iconSizeFor(chipHeight)),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.today),
+                        style = ButtonDefaults.textStyleFor(chipHeight),
+                    )
+                }
+            }
+
+            // Month calendar card with logged-day indicator dots
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Month navigation header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                                TooltipAnchorPosition.Below,
+                            ),
+                            tooltip = {
+                                PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                    Text(stringResource(R.string.previous_month))
+                                }
+                            },
+                            state = rememberTooltipState(),
+                        ) {
+                            IconButton(
+                                onClick = { displayedMonthIso = displayedMonth.minusMonths(1).toString() },
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_chevron_left),
+                                    contentDescription = stringResource(R.string.previous_month),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = displayedMonth.format(MonthYearFormatter),
+                            style = MaterialTheme.typography.titleMediumEmphasized,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                                TooltipAnchorPosition.Below,
+                            ),
+                            tooltip = {
+                                PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                    Text(stringResource(R.string.next_month))
+                                }
+                            },
+                            state = rememberTooltipState(),
+                        ) {
+                            IconButton(
+                                onClick = { displayedMonthIso = displayedMonth.plusMonths(1).toString() },
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_chevron_right),
+                                    contentDescription = stringResource(R.string.next_month),
+                                )
+                            }
+                        }
+                    }
+
+                    // Weekday headers
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        weekdayHeaders.forEach { label ->
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    // Month days grid
+                    AnimatedContent(
+                        targetState = displayedMonth,
+                        transitionSpec = {
+                            val dir = if (targetState.isAfter(initialState)) 1 else -1
+                            (fadeIn(effectsSpec) + slideInHorizontally(spatialSpec) { it / 5 * dir })
+                                .togetherWith(
+                                    fadeOut(effectsSpec) + slideOutHorizontally(spatialSpec) { -it / 5 * dir },
+                                )
+                        },
+                        label = "history_month_grid",
+                    ) { month ->
+                        val cells = remember(month, firstDayOfWeek) {
+                            buildMonthCalendarCells(month, firstDayOfWeek)
+                        }
+                        val weeks = remember(cells) { cells.chunked(7) }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            weeks.forEach { week ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    week.forEach { day ->
+                                        if (day == null) {
+                                            Spacer(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(44.dp),
+                                            )
+                                        } else {
+                                            val summary = loggedDaySummaries[day.toString()]
+                                            CalendarMonthDayCell(
+                                                date = day,
+                                                isSelected = day == selectedDate,
+                                                isToday = day == todayDate,
+                                                logSummary = summary,
+                                                onClick = { onSelectDate(day) },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Subtle legend & logged count for month
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .semantics { hideFromAccessibility() },
+                            )
+                            Text(
+                                text = stringResource(R.string.date_history_logged_indicator),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        val monthName = displayedMonth.month.getDisplayName(TextStyle.SHORT, locale)
+                        val daysUnit = if (loggedCountInMonth == 1) "day" else "days"
+                        Text(
+                            text = "$loggedCountInMonth $daysUnit in $monthName",
+                            style = DataNumeralSmallStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Recent logged days list for instant jumping to historical records
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.date_history_recent_heading),
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+
+                if (recentLoggedDays.isEmpty()) {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.date_history_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                        recentLoggedDays.forEachIndexed { index, summary ->
+                            val day = LocalDate.parse(summary.dateIso)
+                            val isSelected = day == selectedDate
+                            val itemCountText = if (summary.entryCount == 1) {
+                                "1 item logged"
+                            } else {
+                                "${summary.entryCount} items logged"
+                            }
+                            SegmentedListItem(
+                                selected = isSelected,
+                                onClick = { onSelectDate(day) },
+                                shapes = ListItemDefaults.segmentedShapes(
+                                    index = index,
+                                    count = recentLoggedDays.size,
+                                ),
+                                colors = ListItemDefaults.segmentedColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    selectedTrailingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
+                                supportingContent = {
+                                    Text(
+                                        text = itemCountText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                },
+                                trailingContent = {
+                                    Text(
+                                        text = "${formatInteger(summary.totalKcal.roundToInt())} kcal",
+                                        style = DataNumeralTitleStyle,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                    )
+                                },
+                            ) {
+                                Text(
+                                    text = formatRelativeHistoryDate(day, todayDate),
+                                    style = if (isSelected) {
+                                        MaterialTheme.typography.bodyLargeEmphasized
+                                    } else {
+                                        MaterialTheme.typography.bodyLarge
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun CalendarMonthDayCell(
+    date: LocalDate,
+    isSelected: Boolean,
+    isToday: Boolean,
+    logSummary: LoggedDaySummary?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val hasLogs = logSummary != null && logSummary.entryCount > 0
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        Color.Transparent
+    }
+    val textColor = when {
+        isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+        isToday -> MaterialTheme.colorScheme.primary
+        hasLogs -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val dotColor = if (isSelected) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val border = if (isToday && !isSelected) {
+        BorderStroke(1.25.dp, MaterialTheme.colorScheme.primary)
+    } else {
+        null
+    }
+    val accessibleLabel = buildString {
+        append(date.format(AccessibleDateFormatter))
+        if (isToday) append(", Today")
+        if (logSummary != null && logSummary.entryCount > 0) {
+            append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+        }
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = containerColor,
+        border = border,
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .semantics {
+                role = Role.Button
+                selected = isSelected
+                contentDescription = accessibleLabel
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        ) {
+            Text(
+                text = date.dayOfMonth.toString(),
+                style = if (isSelected || isToday) {
+                    DataNumeralMediumStyle
+                } else {
+                    DataNumeralSmallStyle
+                },
+                color = textColor,
+                maxLines = 1,
+            )
+            if (hasLogs) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                        .semantics { hideFromAccessibility() },
+                )
+            } else {
+                Spacer(modifier = Modifier.size(5.dp))
+            }
+        }
+    }
+}
+
+internal fun weekStartFor(
+    date: LocalDate,
+    firstDayOfWeek: DayOfWeek = DayOfWeek.MONDAY,
+): LocalDate {
+    val diff = (date.dayOfWeek.value - firstDayOfWeek.value + 7) % 7
+    return date.minusDays(diff.toLong())
+}
+
+internal fun weekDatesFor(
+    date: LocalDate,
+    firstDayOfWeek: DayOfWeek = DayOfWeek.MONDAY,
+): List<LocalDate> {
+    val start = weekStartFor(date, firstDayOfWeek)
+    return (0L..6L).map { start.plusDays(it) }
+}
+
+internal fun buildMonthCalendarCells(
+    month: YearMonth,
+    firstDayOfWeek: DayOfWeek = DayOfWeek.MONDAY,
+): List<LocalDate?> {
+    val firstOfMonth = month.atDay(1)
+    val leadingBlanks = (firstOfMonth.dayOfWeek.value - firstDayOfWeek.value + 7) % 7
+    val daysInMonth = month.lengthOfMonth()
+    val totalSlots = leadingBlanks + daysInMonth
+    val trailingBlanks = (7 - (totalSlots % 7)) % 7
+
+    return buildList(totalSlots + trailingBlanks) {
+        repeat(leadingBlanks) { add(null) }
+        for (day in 1..daysInMonth) {
+            add(month.atDay(day))
+        }
+        repeat(trailingBlanks) { add(null) }
+    }
+}
+
+internal fun formatWeekHeaderLabel(
+    weekDates: List<LocalDate>,
+    locale: Locale = Locale.getDefault(),
+): String {
+    if (weekDates.isEmpty()) return ""
+    val first = weekDates.first()
+    val last = weekDates.last()
+    return when {
+        first.year == last.year && first.month == last.month ->
+            first.format(MonthYearFormatter.withLocale(locale))
+        first.year == last.year ->
+            "${first.format(ShortMonthFormatter.withLocale(locale))} – ${
+                last.format(ShortMonthYearFormatter.withLocale(locale))
+            }"
+        else ->
+            "${first.format(ShortMonthYearFormatter.withLocale(locale))} – ${
+                last.format(ShortMonthYearFormatter.withLocale(locale))
+            }"
+    }
+}
+
+internal fun formatRelativeHistoryDate(
+    date: LocalDate,
+    todayDate: LocalDate,
+): String {
+    return when (date) {
+        todayDate -> "Today, ${date.format(ShortMonthDayFormatter)}"
+        todayDate.minusDays(1) -> "Yesterday, ${date.format(ShortMonthDayFormatter)}"
+        else -> if (date.year == todayDate.year) {
+            date.format(HistoryRowDateFormatter)
+        } else {
+            date.format(HistoryRowDateWithYearFormatter)
+        }
+    }
+}
+
+private fun formatInteger(value: Int): String {
+    return NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)
+}
+
+@Preview(name = "Diary History Sheet Light", widthDp = 412, heightDp = 960, showBackground = true)
+@Composable
+private fun DiaryDateHistoryLightPreview() {
+    val today = LocalDate.of(2026, 12, 28)
+    val logs = linkedMapOf(
+        "2026-12-28" to LoggedDaySummary("2026-12-28", 2126.0, 14),
+        "2026-12-27" to LoggedDaySummary("2026-12-27", 1940.0, 6),
+        "2026-12-25" to LoggedDaySummary("2026-12-25", 2420.0, 9),
+        "2026-12-23" to LoggedDaySummary("2026-12-23", 1810.0, 5),
+        "2026-12-20" to LoggedDaySummary("2026-12-20", 2050.0, 7),
+        "2026-12-14" to LoggedDaySummary("2026-12-14", 1890.0, 4),
+    )
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            DiaryDateHistoryContent(
+                selectedDate = LocalDate.of(2026, 12, 25),
+                todayDate = today,
+                loggedDaySummaries = logs,
+                onSelectDate = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "Diary History Sheet Dark", widthDp = 360, heightDp = 920, showBackground = true)
+@Composable
+private fun DiaryDateHistoryDarkPreview() {
+    val today = LocalDate.of(2026, 12, 28)
+    val logs = linkedMapOf(
+        "2026-12-28" to LoggedDaySummary("2026-12-28", 2126.0, 14),
+        "2026-12-27" to LoggedDaySummary("2026-12-27", 1940.0, 6),
+        "2026-12-25" to LoggedDaySummary("2026-12-25", 2420.0, 9),
+        "2026-12-22" to LoggedDaySummary("2026-12-22", 1835.0, 5),
+    )
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            DiaryDateHistoryContent(
+                selectedDate = today,
+                todayDate = today,
+                loggedDaySummaries = logs,
+                onSelectDate = {},
+            )
+        }
+    }
+}

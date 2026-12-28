@@ -90,6 +90,15 @@ val HeroKcalNumeralStyle: TextStyle = TextStyle(
     fontFeatureSettings = "tnum",
 ).voice(R.font.fraunces, 700, *frauncesSoft)
 
+val DataNumeralHeadlineStyle: TextStyle = base.headlineSmall
+    .voice(R.font.google_sans_code, 600)
+    .copy(
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.25).sp,
+        fontFeatureSettings = "tnum",
+    )
+
 val DataNumeralTitleStyle: TextStyle = base.titleMedium
     .voice(R.font.google_sans_code, 600)
     .copy(fontFeatureSettings = "tnum")

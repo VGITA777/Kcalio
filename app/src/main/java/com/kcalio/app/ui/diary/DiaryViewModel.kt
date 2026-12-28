@@ -6,17 +6,26 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
 import com.kcalio.app.data.repository.GoalRepository
 import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.model.ActiveGoal
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
+import com.kcalio.app.domain.model.GoalCalculationInput
+import com.kcalio.app.domain.model.GoalCalculationResult
+import com.kcalio.app.domain.model.GoalValidationError
+import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
+import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
+import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -64,6 +74,11 @@ data class DiaryUiState(
     val latestWeightAsOfDate: WeightLogEntry? = null,
     val sevenDayWeightAverage: WeightRollingAverage? = null,
     val isCopyingYesterday: Boolean = false,
+    val isAiEnabled: Boolean = true,
+    val todayActiveGoal: ActiveGoal? = null,
+    val profilePreferences: UserProfilePreferences = UserProfilePreferences(),
+    val latestWeightAsOfTodayKg: Double? = null,
+    val loggedDaySummaries: Map<String, LoggedDaySummary> = emptyMap(),
 )
 
 class DiaryViewModel(
@@ -73,6 +88,8 @@ class DiaryViewModel(
     private val goalRepository: GoalRepository,
     private val todayProvider: () -> LocalDate = LocalDate::now,
     private val weightRepository: WeightRepository? = null,
+    private val userPreferencesStore: UserPreferencesStore? = null,
+    private val saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
 ) : ViewModel() {
 
     private val initialDate: LocalDate = todayProvider()
@@ -145,12 +162,40 @@ class DiaryViewModel(
         Triple(activeFoods, query, filtered)
     }
 
+    private data class GlobalPreferencesSnapshot(
+        val isAiEnabled: Boolean,
+        val todayActiveGoal: ActiveGoal?,
+        val profilePreferences: UserProfilePreferences,
+        val latestWeightAsOfTodayKg: Double?,
+        val loggedDaySummaries: Map<String, LoggedDaySummary>,
+    )
+
+    private val globalPreferencesFlow = combine(
+        userPreferencesStore?.aiPreferences
+            ?.map { it.routingMode != AiRoutingMode.DISABLED }
+            ?: flowOf(true),
+        goalRepository.observeActiveGoal(initialDate.toString()),
+        userPreferencesStore?.profilePreferences ?: flowOf(UserProfilePreferences()),
+        weightRepository?.observeLatestWeightAsOf(initialDate.toString())?.map { it?.weightKg }
+            ?: flowOf(null),
+        diaryRepository.observeLoggedDaySummaries(),
+    ) { aiEnabled, todayGoal, profilePrefs, latestTodayWeightKg, loggedDays ->
+        GlobalPreferencesSnapshot(
+            isAiEnabled = aiEnabled,
+            todayActiveGoal = todayGoal,
+            profilePreferences = profilePrefs,
+            latestWeightAsOfTodayKg = latestTodayWeightKg,
+            loggedDaySummaries = loggedDays,
+        )
+    }
+
     val uiState: StateFlow<DiaryUiState> = combine(
         dateDataFlow,
         customFoodsFlow,
         snackbarEvent,
         isCopyingYesterdayFlow,
-    ) { snapshot, (activeFoods, query, searchResults), currentSnackbar, copyingYesterday ->
+        globalPreferencesFlow,
+    ) { snapshot, (activeFoods, query, searchResults), currentSnackbar, copyingYesterday, globalPrefs ->
         val dateIso = snapshot.dateIso
         val parsedDate = LocalDate.parse(dateIso)
         val today = todayProvider()
@@ -183,6 +228,11 @@ class DiaryViewModel(
             latestWeightAsOfDate = snapshot.latestWeightAsOfDate,
             sevenDayWeightAverage = snapshot.sevenDayWeightAverage,
             isCopyingYesterday = copyingYesterday,
+            isAiEnabled = globalPrefs.isAiEnabled,
+            todayActiveGoal = globalPrefs.todayActiveGoal,
+            profilePreferences = globalPrefs.profilePreferences,
+            latestWeightAsOfTodayKg = globalPrefs.latestWeightAsOfTodayKg,
+            loggedDaySummaries = globalPrefs.loggedDaySummaries,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -475,6 +525,59 @@ class DiaryViewModel(
         }
     }
 
+    fun saveGoalPlan(input: GoalCalculationInput) {
+        viewModelScope.launch {
+            try {
+                val resolvedUseCase = saveGoalPlanUseCase ?: run {
+                    val wRepo = weightRepository
+                    val prefs = userPreferencesStore
+                    if (wRepo != null && prefs != null) {
+                        SaveGoalPlanUseCase(
+                            calculateGoalPlanUseCase = CalculateGoalPlanUseCase(),
+                            goalRepository = goalRepository,
+                            weightRepository = wRepo,
+                            userPreferencesStore = prefs,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                val result = if (resolvedUseCase != null) {
+                    resolvedUseCase(input)
+                } else {
+                    val calculated = CalculateGoalPlanUseCase()(input)
+                    if (calculated is GoalCalculationResult.Success) {
+                        goalRepository.saveGoalPlan(calculated.plan)
+                    }
+                    calculated
+                }
+                when (result) {
+                    is GoalCalculationResult.Success -> {
+                        emitSnackbar("Daily goal saved: ${result.plan.kcalTarget} kcal/day")
+                    }
+
+                    is GoalCalculationResult.Invalid -> {
+                        val message = when (val err = result.error) {
+                            is GoalValidationError.NonPositiveCalorieTarget ->
+                                "Calculated target (${err.computedKcal} kcal/day) must be above 0"
+                            GoalValidationError.InvalidBodyMetrics ->
+                                "Enter valid age, weight, and height values"
+                            GoalValidationError.InvalidTimeframeParameters ->
+                                "Enter a valid weight change and timeframe"
+                            GoalValidationError.InvalidMacros ->
+                                "Enter valid non-negative macro targets"
+                        }
+                        emitSnackbar(message)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                emitSnackbar(e.message ?: "Could not save daily goal")
+            }
+        }
+    }
+
     fun consumeSnackbarEvent(eventId: Long) {
         if (snackbarEvent.value?.id == eventId) {
             snackbarEvent.value = null
@@ -498,6 +601,8 @@ class DiaryViewModel(
             goalRepository: GoalRepository,
             todayProvider: () -> LocalDate = LocalDate::now,
             weightRepository: WeightRepository? = null,
+            userPreferencesStore: UserPreferencesStore? = null,
+            saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -515,6 +620,8 @@ class DiaryViewModel(
                     goalRepository = goalRepository,
                     todayProvider = todayProvider,
                     weightRepository = weightRepository,
+                    userPreferencesStore = userPreferencesStore,
+                    saveGoalPlanUseCase = saveGoalPlanUseCase,
                 ) as T
             }
         }
