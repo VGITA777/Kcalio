@@ -51,7 +51,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,13 +76,13 @@ import com.kcalio.app.domain.model.UnifiedFoodItem
 import com.kcalio.app.ui.components.FormFactorPreviews
 import com.kcalio.app.ui.components.PortionInputSection
 import com.kcalio.app.ui.components.computeTotalGramsForPortion
+import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.components.formatPortionInputNumber
 import com.kcalio.app.ui.components.parsePositivePortionDecimal
 import com.kcalio.app.ui.diary.MealSlotSelector
 import com.kcalio.app.ui.diary.formatMacro
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
-import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -182,7 +182,7 @@ internal fun CatalogPortionContent(
     var validationError by rememberSaveable { mutableStateOf<String?>(null) }
     var showDeleteActions by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(foodKey, item.portions) {
+    SideEffect(foodKey, item.portions) {
         if (lastAppliedFoodKey != foodKey) {
             lastAppliedFoodKey = foodKey
             val nextUnit = item.defaultPortion?.unitLabel ?: "g"
@@ -211,6 +211,9 @@ internal fun CatalogPortionContent(
         }
     }
 
+    val availablePortions = remember(item.portions) {
+        PortionUnitNormalizer.buildAvailablePortions(item.portions)
+    }
     val effectiveUnit = remember(selectedUnit, item.portions) {
         val normalized = PortionUnitNormalizer.normalizeUnitLabel(selectedUnit)
         val isUniversal = PortionUnitNormalizer.isGramUnit(normalized) ||
@@ -221,22 +224,27 @@ internal fun CatalogPortionContent(
         }
         if (isUniversal || exists) selectedUnit else (item.defaultPortion?.unitLabel ?: "g")
     }
+    val activePortion = remember(availablePortions, effectiveUnit) {
+        val normalized = PortionUnitNormalizer.normalizeUnitLabel(effectiveUnit)
+        availablePortions.firstOrNull {
+            it.unitLabel.equals(normalized, ignoreCase = true)
+        } ?: availablePortions.firstOrNull {
+            PortionUnitNormalizer.isGramUnit(it.unitLabel)
+        } ?: availablePortions.first()
+    }
 
-    val computedGrams by remember(quantityState, effectiveUnit, item.portions) {
+    // Keep as State object so typing quantity only recomposes the Log CTA button text, not the entire sheet.
+    val scaledKcalState = remember(quantityState, activePortion, item.kcalPer100g) {
         computedStateOf {
-            computeTotalGramsForPortion(
-                quantityText = quantityState.text.toString(),
-                selectedUnit = effectiveUnit,
-                portions = item.portions,
-            )
+            val qty = parsePositivePortionDecimal(quantityState.text.toString()) ?: return@computedStateOf null
+            val grams = (qty * activePortion.gramsPerUnit)
+                .takeIf { it.isFinite() && it > 0.0 && it <= 1_000_000_000.0 }
+                ?: return@computedStateOf null
+            (item.kcalPer100g * (grams / 100.0)).roundToInt()
         }
     }
-    val scaledKcal by remember(quantityState, effectiveUnit, item.portions, item.kcalPer100g) {
-        computedStateOf {
-            computedGrams?.let { grams ->
-                (item.kcalPer100g * (grams / 100.0)).roundToInt()
-            }
-        }
+    val hasNotes by remember(notesState) {
+        computedStateOf { notesState.text.isNotEmpty() }
     }
 
     val fieldColors = TextFieldDefaults.tonalColors().copy(
@@ -494,10 +502,11 @@ internal fun CatalogPortionContent(
                 validationError = validationError,
                 onClearError = { validationError = null },
                 imeAction = if (showNoteField) ImeAction.Next else ImeAction.Done,
+                fadeSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow,
             )
 
             // Quiet optional note toggle
-            if (!showNoteField && notesState.text.isEmpty()) {
+            if (!showNoteField && !hasNotes) {
                 TextButton(
                     onClick = { showNoteField = true },
                     shapes = ButtonDefaults.shapes(),
@@ -514,7 +523,7 @@ internal fun CatalogPortionContent(
             }
 
             AnimatedVisibility(
-                visible = showNoteField || notesState.text.isNotEmpty(),
+                visible = showNoteField || hasNotes,
                 enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
                     expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
                 exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
@@ -538,7 +547,7 @@ internal fun CatalogPortionContent(
             if (!pinFooterBar) {
                 CatalogActionButtonsRow(
                     showDismissAction = showDismissAction,
-                    scaledKcal = scaledKcal,
+                    scaledKcalProvider = { scaledKcalState.value },
                     onDismiss = onDismiss,
                     onSubmit = submitLog,
                     modifier = Modifier.fillMaxWidth(),
@@ -583,7 +592,7 @@ internal fun CatalogPortionContent(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     CatalogActionButtonsRow(
                         showDismissAction = showDismissAction,
-                        scaledKcal = scaledKcal,
+                        scaledKcalProvider = { scaledKcalState.value },
                         onDismiss = onDismiss,
                         onSubmit = submitLog,
                         modifier = Modifier
@@ -603,7 +612,7 @@ internal fun CatalogPortionContent(
 @Composable
 private fun CatalogActionButtonsRow(
     showDismissAction: Boolean,
-    scaledKcal: Int?,
+    scaledKcalProvider: () -> Int?,
     onDismiss: () -> Unit,
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier,
@@ -638,6 +647,7 @@ private fun CatalogActionButtonsRow(
                 .weight(if (showDismissAction) 1.3f else 1f)
                 .height(buttonHeight),
         ) {
+            val scaledKcal = scaledKcalProvider()
             Text(
                 text = if (scaledKcal != null) {
                     stringResource(R.string.portion_log_with_kcal, formatCatalogKcal(scaledKcal))
@@ -653,7 +663,7 @@ private fun CatalogActionButtonsRow(
 }
 
 internal fun formatCatalogKcal(value: Int): String {
-    return NumberFormat.getIntegerInstance(Locale.getDefault()).format(value)
+    return formatLocalizedInteger(value)
 }
 
 @Composable

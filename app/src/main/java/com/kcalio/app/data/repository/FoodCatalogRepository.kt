@@ -109,6 +109,7 @@ class RoomFoodCatalogRepository(
                 catalogFavoriteDao.deleteByCatalogFoodId(catalogFoodId)
             }
         }
+        cachedDefaultBrowseItems = null
     }
 
     override suspend fun setCustomFoodFavorite(customFoodId: Long, isFavorite: Boolean) {
@@ -121,6 +122,7 @@ class RoomFoodCatalogRepository(
                 updatedAt = now,
             )
         }
+        cachedDefaultBrowseItems = null
     }
 
     override suspend fun getCatalogFoodById(catalogFoodId: Long): CatalogFoodItem? {

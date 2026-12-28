@@ -39,6 +39,7 @@ import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
 import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
+import com.kcalio.app.ui.catalog.CatalogViewModel
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -47,7 +48,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -187,21 +190,30 @@ class AppContainer(
         }
         scope.launch {
             try {
-                val database = UserDatabaseHolder.getDatabase(appContext)
-                val catalogDb = CatalogDatabaseHolder.getDatabase(appContext)
+                // Parallelize independent cold-start IO initializers so Diary renders sooner.
+                val (database, catalogDb, apiKeyStore) = coroutineScope {
+                    val userDbDeferred = async { UserDatabaseHolder.getDatabase(appContext) }
+                    val catalogDbDeferred = async { CatalogDatabaseHolder.getDatabase(appContext) }
+                    val apiKeyStoreDeferred = async<ApiKeyStore> { EncryptedApiKeyStore.create(appContext) }
+                    val themeWarmupDeferred = async {
+                        userPreferencesStore
+                        themePreferences
+                        userPreferencesStore.getThemePreferences()
+                    }
+                    calculateGoalPlanUseCase
+                    imagePreprocessor
+                    nanoImagePreprocessor
+                    networkMonitor
+                    geminiNanoClient
+
+                    themeWarmupDeferred.await()
+                    Triple(
+                        userDbDeferred.await(),
+                        catalogDbDeferred.await(),
+                        apiKeyStoreDeferred.await(),
+                    )
+                }
                 catalogDatabaseSingleton = catalogDb
-
-                // Touch long-lived singletons on IO before Ready is emitted.
-                userPreferencesStore
-                themePreferences
-                userPreferencesStore.getThemePreferences()
-                calculateGoalPlanUseCase
-                imagePreprocessor
-                nanoImagePreprocessor
-                networkMonitor
-                geminiNanoClient
-
-                val apiKeyStore: ApiKeyStore = EncryptedApiKeyStore.create(appContext)
                 apiKeyStoreSingleton = apiKeyStore
 
                 val byokClient = ByokGeminiRestClient()
@@ -250,6 +262,9 @@ class AppContainer(
                 scope.launch {
                     try {
                         deps.foodCatalogRepository.warmUpDefaultBrowse()
+                        CatalogViewModel.prewarmDefaultBrowsePayload(
+                            deps.foodCatalogRepository.getCachedDefaultBrowse(),
+                        )
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
