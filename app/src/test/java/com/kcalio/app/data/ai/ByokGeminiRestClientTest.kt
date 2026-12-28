@@ -1,0 +1,473 @@
+package com.kcalio.app.data.ai
+
+import com.kcalio.app.domain.model.ConfidenceLevel
+import com.kcalio.app.domain.model.GeminiModelPreset
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.IOException
+
+class ByokGeminiRestClientTest {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun readRequestBody(content: OutgoingContent): String =
+        when (content) {
+            is TextContent -> content.text
+            is OutgoingContent.ByteArrayContent -> content.bytes().decodeToString()
+            else -> error("Unexpected OutgoingContent type: ${content::class.simpleName}")
+        }
+
+    @Test
+    fun estimateMealSendsExpectedHeadersSchemaModelGroundingAndImage() = runBlocking {
+        var capturedUrl = ""
+        var capturedMethod: HttpMethod? = null
+        var capturedApiKeyHeader: String? = null
+        var capturedBodyText = ""
+
+        val mockEngine = MockEngine { request ->
+            capturedUrl = request.url.toString()
+            capturedMethod = request.method
+            capturedApiKeyHeader = request.headers[ByokGeminiRestClient.API_KEY_HEADER]
+            capturedBodyText = readRequestBody(request.body)
+
+            respond(
+                content = """
+                    {
+                      "candidates": [
+                        {
+                          "content": {
+                            "role": "model",
+                            "parts": [
+                              {
+                                "text": "{\"items\":[{\"name\":\"Grilled Chicken Breast\",\"estimatedGrams\":150.0,\"kcal\":247.5,\"proteinG\":46.5,\"carbsG\":0.0,\"fatG\":5.4,\"assumptions\":\"Skinless grilled breast\",\"confidence\":\"HIGH\"}]}"
+                              }
+                            ]
+                          },
+                          "finishReason": "STOP"
+                        }
+                      ],
+                      "usageMetadata": { "totalTokenCount": 120 },
+                      "modelVersion": "gemini-3.6-flash"
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+
+        val client = ByokGeminiRestClient(engine = mockEngine)
+        val image = EncodedMealImage(
+            mimeType = "image/jpeg",
+            base64Data = "ZmFrZUJhc2U2NA==",
+            widthPx = 800,
+            heightPx = 600,
+            byteSize = 1024,
+        )
+
+        val result = client.estimateMeal(
+            modelId = GeminiModelPreset.GEMINI_3_6_FLASH.modelId,
+            apiKey = "secret-byok-key-123",
+            prompt = "Grilled chicken breast",
+            image = image,
+            enableGoogleSearchGrounding = true,
+        )
+
+        assertEquals(HttpMethod.Post, capturedMethod)
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
+            capturedUrl,
+        )
+        assertFalse(capturedUrl.contains("?key="))
+        assertEquals("secret-byok-key-123", capturedApiKeyHeader)
+        assertFalse(client.toString().contains("secret-byok-key-123"))
+
+        val reqJson = json.parseToJsonElement(capturedBodyText).jsonObject
+        val genConfig = reqJson["generationConfig"]!!.jsonObject
+        assertEquals("application/json", genConfig["responseMimeType"]!!.jsonPrimitive.content)
+        val schema = genConfig["responseJsonSchema"]!!.jsonObject
+        assertEquals("object", schema["type"]!!.jsonPrimitive.content)
+        val itemProps = schema["properties"]!!.jsonObject["items"]!!.jsonObject["items"]!!.jsonObject["properties"]!!.jsonObject
+        assertTrue(itemProps.containsKey("name"))
+        assertTrue(itemProps.containsKey("estimatedGrams"))
+        assertTrue(itemProps.containsKey("kcal"))
+        assertTrue(itemProps.containsKey("proteinG"))
+        assertTrue(itemProps.containsKey("carbsG"))
+        assertTrue(itemProps.containsKey("fatG"))
+        assertTrue(itemProps.containsKey("assumptions"))
+        assertTrue(itemProps.containsKey("confidence"))
+
+        val tools = reqJson["tools"]!!.jsonArray
+        assertEquals(1, tools.size)
+        assertTrue(tools[0].jsonObject.containsKey("google_search"))
+
+        val parts = reqJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        assertEquals(2, parts.size)
+        assertEquals("Grilled chicken breast", parts[0].jsonObject["text"]!!.jsonPrimitive.content)
+        val inlineData = parts[1].jsonObject["inlineData"]!!.jsonObject
+        assertEquals("image/jpeg", inlineData["mimeType"]!!.jsonPrimitive.content)
+        assertEquals("ZmFrZUJhc2U2NA==", inlineData["data"]!!.jsonPrimitive.content)
+
+        assertTrue(result is GeminiEstimateResult.Success)
+        val meal = (result as GeminiEstimateResult.Success).result
+        assertEquals(1, meal.items.size)
+        assertEquals("Grilled Chicken Breast", meal.items[0].name)
+        assertEquals(150.0, meal.items[0].estimatedGrams, 1e-6)
+        assertEquals(247.5, meal.items[0].kcal, 1e-6)
+        assertEquals(46.5, meal.items[0].proteinG, 1e-6)
+        assertEquals(0.0, meal.items[0].carbsG, 1e-6)
+        assertEquals(5.4, meal.items[0].fatG, 1e-6)
+        assertEquals(ConfidenceLevel.HIGH, meal.items[0].confidence)
+        client.close()
+    }
+
+    @Test
+    fun estimateMealOmitsToolsAndInlineDataWhenDisabledAndAbsent() = runBlocking {
+        var capturedBodyText = ""
+        var capturedUrl = ""
+
+        val mockEngine = MockEngine { request ->
+            capturedUrl = request.url.toString()
+            capturedBodyText = readRequestBody(request.body)
+            respond(
+                content = """
+                    {
+                      "candidates": [
+                        {
+                          "content": {
+                            "parts": [
+                              {
+                                "text": "```json\n{\"items\":[{\"name\":\"Oatmeal\",\"estimatedGrams\":250,\"kcal\":170,\"proteinG\":6,\"carbsG\":29,\"fatG\":3.5,\"assumptions\":\"Cooked with water\",\"confidence\":\"MEDIUM\"}]}\n```"
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }
+
+        val client = ByokGeminiRestClient(engine = mockEngine)
+        val result = client.estimateMeal(
+            modelId = "custom-gemini-model_1.0",
+            apiKey = "key-abc",
+            prompt = "bowl of oatmeal",
+            image = null,
+            enableGoogleSearchGrounding = false,
+        )
+
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/custom-gemini-model_1.0:generateContent",
+            capturedUrl,
+        )
+        val reqJson = json.parseToJsonElement(capturedBodyText).jsonObject
+        assertFalse(reqJson.containsKey("tools"))
+        val parts = reqJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        assertEquals(1, parts.size)
+        assertFalse(parts[0].jsonObject.containsKey("inlineData"))
+
+        assertTrue(result is GeminiEstimateResult.Success)
+        val item = (result as GeminiEstimateResult.Success).result.items.single()
+        assertEquals("Oatmeal", item.name)
+        assertEquals(ConfidenceLevel.MEDIUM, item.confidence)
+        client.close()
+    }
+
+    @Test
+    fun estimateMealRejectsInvalidModelIdWithoutIssuingHttpRequest() = runBlocking {
+        var requestCount = 0
+        val mockEngine = MockEngine {
+            requestCount++
+            respond("", HttpStatusCode.OK)
+        }
+        val client = ByokGeminiRestClient(engine = mockEngine)
+
+        val result = client.estimateMeal(
+            modelId = "../evil?key=hack",
+            apiKey = "valid-key",
+            prompt = "banana",
+        )
+
+        assertEquals(0, requestCount)
+        assertTrue(result is GeminiEstimateResult.Failure)
+        val err = (result as GeminiEstimateResult.Failure).error
+        assertTrue(err is GeminiClientError.BadRequest)
+        assertEquals(400, (err as GeminiClientError.BadRequest).statusCode)
+        client.close()
+    }
+
+    @Test
+    fun estimateMealMapsHttpErrorsCleanly() = runBlocking {
+        val statusCases = listOf(
+            HttpStatusCode.Unauthorized to GeminiClientError.Unauthorized::class.java,
+            HttpStatusCode.Forbidden to GeminiClientError.Unauthorized::class.java,
+            HttpStatusCode.TooManyRequests to GeminiClientError.RateLimited::class.java,
+            HttpStatusCode.InternalServerError to GeminiClientError.ServerError::class.java,
+            HttpStatusCode.ServiceUnavailable to GeminiClientError.ServerError::class.java,
+            HttpStatusCode.BadRequest to GeminiClientError.BadRequest::class.java,
+        )
+
+        for ((status, expectedClass) in statusCases) {
+            val mockEngine = MockEngine {
+                respond(
+                    content = """{"error":{"code":${status.value},"message":"Server error with secret-key-999"}}""",
+                    status = status,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+            val client = ByokGeminiRestClient(engine = mockEngine)
+            val result = client.estimateMeal(
+                modelId = GeminiModelPreset.GEMINI_HELIUM.modelId,
+                apiKey = "secret-key-999",
+                prompt = "apple",
+            )
+            assertTrue("Expected failure for $status", result is GeminiEstimateResult.Failure)
+            val error = (result as GeminiEstimateResult.Failure).error
+            assertTrue("Expected ${expectedClass.simpleName} for $status, got $error", expectedClass.isInstance(error))
+            assertFalse("API key must never leak in error message", error.message.contains("secret-key-999"))
+            client.close()
+        }
+    }
+
+    @Test
+    fun estimateMealMapsNetworkAndTimeoutExceptions() = runBlocking {
+        val ioClient = ByokGeminiRestClient(
+            engine = MockEngine { throw IOException("No route to host secret-key-abc") },
+        )
+        val ioResult = ioClient.estimateMeal("gemini-helium", "secret-key-abc", "pasta")
+        assertTrue(ioResult is GeminiEstimateResult.Failure)
+        val ioErr = (ioResult as GeminiEstimateResult.Failure).error
+        assertTrue(ioErr is GeminiClientError.NetworkError)
+        assertFalse(ioErr.message.contains("secret-key-abc"))
+        ioClient.close()
+
+        val timeoutClient = ByokGeminiRestClient(
+            engine = MockEngine { throw HttpRequestTimeoutException("https://example.com", 45_000L) },
+        )
+        val timeoutResult = timeoutClient.estimateMeal("gemini-helium", "secret-key-abc", "pasta")
+        assertTrue(timeoutResult is GeminiEstimateResult.Failure)
+        assertTrue((timeoutResult as GeminiEstimateResult.Failure).error is GeminiClientError.NetworkError)
+        timeoutClient.close()
+
+        val socketTimeoutClient = ByokGeminiRestClient(
+            engine = MockEngine { throw SocketTimeoutException("Read timed out") },
+        )
+        val socketResult = socketTimeoutClient.estimateMeal("gemini-helium", "secret-key-abc", "pasta")
+        assertTrue(socketResult is GeminiEstimateResult.Failure)
+        assertTrue((socketResult as GeminiEstimateResult.Failure).error is GeminiClientError.NetworkError)
+        socketTimeoutClient.close()
+    }
+
+    @Test
+    fun estimateMealMapsMalformedAndInvalidResponses() = runBlocking {
+        val malformedBodies = listOf(
+            """{"candidates":[]}""",
+            """{"candidates":[{"content":{"parts":[]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"not json"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"   \",\"estimatedGrams\":100,\"kcal\":100,\"proteinG\":5,\"carbsG\":10,\"fatG\":2,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Rice\",\"estimatedGrams\":0,\"kcal\":100,\"proteinG\":2,\"carbsG\":20,\"fatG\":0,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Rice\",\"estimatedGrams\":100,\"kcal\":-1,\"proteinG\":2,\"carbsG\":20,\"fatG\":0,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Rice\",\"estimatedGrams\":100,\"kcal\":1000000001,\"proteinG\":2,\"carbsG\":20,\"fatG\":0,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
+        )
+
+        for (body in malformedBodies) {
+            val client = ByokGeminiRestClient(
+                engine = MockEngine {
+                    respond(
+                        content = body,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                },
+            )
+            val result = client.estimateMeal("gemini-helium", "key-123", "rice")
+            assertTrue("Expected Failure for body=$body", result is GeminiEstimateResult.Failure)
+            val error = (result as GeminiEstimateResult.Failure).error
+            assertTrue("Expected MalformedResponse for body=$body, got $error", error is GeminiClientError.MalformedResponse)
+            client.close()
+        }
+    }
+
+    @Test
+    fun estimateMealRethrowsCancellationException() = runBlocking {
+        val client = ByokGeminiRestClient(
+            engine = MockEngine { throw CancellationException("Cancelled") },
+        )
+        try {
+            client.estimateMeal("gemini-helium", "key-123", "toast")
+            fail("Expected CancellationException to propagate")
+        } catch (_: CancellationException) {
+            // Expected
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun testConnectionSucceedsOn2xxWithoutCandidateTextPart() = runBlocking {
+        var capturedBodyText = ""
+        var capturedApiKey: String? = null
+        val client = ByokGeminiRestClient(
+            engine = MockEngine { request ->
+                capturedApiKey = request.headers[ByokGeminiRestClient.API_KEY_HEADER]
+                capturedBodyText = readRequestBody(request.body)
+                respond(
+                    content = """
+                        {
+                          "candidates": [
+                            {
+                              "finishReason": "MAX_TOKENS"
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+
+        val result = client.testConnection(
+            modelId = GeminiModelPreset.GEMINI_3_5_FLASH_LITE.modelId,
+            apiKey = "test-key-xyz",
+        )
+
+        assertEquals(GeminiTestConnectionResult.Success, result)
+        assertEquals("test-key-xyz", capturedApiKey)
+        val reqJson = json.parseToJsonElement(capturedBodyText).jsonObject
+        val parts = reqJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        assertEquals("ping", parts[0].jsonObject["text"]!!.jsonPrimitive.content)
+        val genConfig = reqJson["generationConfig"]!!.jsonObject
+        assertEquals(8, genConfig["maxOutputTokens"]!!.jsonPrimitive.content.toInt())
+        assertEquals(0.0, genConfig["temperature"]!!.jsonPrimitive.content.toDouble(), 1e-6)
+        assertNull(reqJson["tools"])
+        client.close()
+    }
+
+    @Test
+    fun testConnectionMaps401AndApiErrorBody() = runBlocking {
+        val unauthorizedClient = ByokGeminiRestClient(
+            engine = MockEngine {
+                respond(
+                    content = """{"error":{"code":401,"message":"API key not valid"}}""",
+                    status = HttpStatusCode.Unauthorized,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        val unauthResult = unauthorizedClient.testConnection("gemini-helium", "bad-key")
+        assertTrue(unauthResult is GeminiTestConnectionResult.Failure)
+        assertTrue((unauthResult as GeminiTestConnectionResult.Failure).error is GeminiClientError.Unauthorized)
+        unauthorizedClient.close()
+
+        val embeddedErrorClient = ByokGeminiRestClient(
+            engine = MockEngine {
+                respond(
+                    content = """{"error":{"code":403,"message":"Forbidden"}}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        val embeddedResult = embeddedErrorClient.testConnection("gemini-helium", "bad-key")
+        assertTrue(embeddedResult is GeminiTestConnectionResult.Failure)
+        val embeddedErr = (embeddedResult as GeminiTestConnectionResult.Failure).error
+        assertNotNull(embeddedErr)
+        assertTrue(embeddedErr is GeminiClientError.Unauthorized)
+        embeddedErrorClient.close()
+    }
+
+    @Test
+    fun thinkingModel200WithoutPartsSucceedsInTestConnectionAndFailsInEstimateMeal() = runBlocking {
+        val thinkingModelBody = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model"
+                  },
+                  "finishReason": "MAX_TOKENS"
+                }
+              ]
+            }
+        """.trimIndent()
+        val client = ByokGeminiRestClient(
+            engine = MockEngine {
+                respond(
+                    content = thinkingModelBody,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+
+        val testResult = client.testConnection("gemini-2.5-pro", "valid-key-123")
+        assertEquals(GeminiTestConnectionResult.Success, testResult)
+
+        val estimateResult = client.estimateMeal("gemini-2.5-pro", "valid-key-123", "oatmeal")
+        assertTrue(estimateResult is GeminiEstimateResult.Failure)
+        assertTrue((estimateResult as GeminiEstimateResult.Failure).error is GeminiClientError.MalformedResponse)
+        client.close()
+    }
+
+    @Test
+    fun controlCharAndNonAsciiApiKeysReturnUnauthorizedWithoutThrowingOrLeaking() = runBlocking {
+        var requestCount = 0
+        val client = ByokGeminiRestClient(
+            engine = MockEngine {
+                requestCount++
+                respond("", HttpStatusCode.OK)
+            },
+        )
+
+        val badKeys = listOf(
+            "AIzaSecretLeakProbe1234\nX-Injected: true",
+            "AIzaSecretLeakProbe1234\rInjected",
+            "AIzaSecretLeakProbe1234\u0000Mid",
+            "AIzaSecretLeakProbe1234 withspace",
+            "AIzaSecretLeakProbe1234\u00E9",
+        )
+        for (badKey in badKeys) {
+            val estimateResult = client.estimateMeal("gemini-helium", badKey, "apple")
+            assertTrue("Expected Failure for bad key", estimateResult is GeminiEstimateResult.Failure)
+            val estimateError = (estimateResult as GeminiEstimateResult.Failure).error
+            assertTrue(estimateError is GeminiClientError.Unauthorized)
+            assertFalse(estimateError.message.contains("AIzaSecretLeakProbe1234"))
+            assertFalse(estimateError.message.contains("X-Injected"))
+
+            val testResult = client.testConnection("gemini-helium", badKey)
+            assertTrue("Expected Failure for bad key", testResult is GeminiTestConnectionResult.Failure)
+            val testError = (testResult as GeminiTestConnectionResult.Failure).error
+            assertTrue(testError is GeminiClientError.Unauthorized)
+            assertFalse(testError.message.contains("AIzaSecretLeakProbe1234"))
+            assertFalse(testError.message.contains("X-Injected"))
+        }
+
+        assertEquals(0, requestCount)
+        client.close()
+    }
+}

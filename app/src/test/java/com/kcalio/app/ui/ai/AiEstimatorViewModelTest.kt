@@ -1,0 +1,539 @@
+package com.kcalio.app.ui.ai
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.data.ai.ByokGeminiRestClient
+import com.kcalio.app.data.ai.EncodedMealImage
+import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
+import com.kcalio.app.data.local.preferences.UserPreferencesStore
+import com.kcalio.app.data.local.security.ApiKeyStatus
+import com.kcalio.app.data.local.security.ApiKeyStore
+import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.data.repository.RoomDiaryRepository
+import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.ConfidenceLevel
+import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
+import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
+import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import java.io.File
+import java.time.LocalDate
+import kotlin.time.Duration.Companion.milliseconds
+
+class AiEstimatorViewModelTest {
+
+    @get:Rule
+    val mainDispatcherRule = MainDispatcherRule()
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val fixedToday: LocalDate = LocalDate.of(2026, 12, 28)
+
+    @Test
+    fun estimateThenReconcile_opensMandatoryReviewSheet_withoutAutoInsertingFoodLogs() = runBlocking {
+        val harness = createHarness(
+            mockResponseJson = """
+                {
+                  "candidates": [{
+                    "content": {
+                      "parts": [{
+                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":120,\"kcal\":105,\"proteinG\":1.3,\"carbsG\":27,\"fatG\":0.4,\"assumptions\":\"1 medium banana\",\"confidence\":\"HIGH\"},{\"name\":\"Protein oat latte\",\"estimatedGrams\":300,\"kcal\":210,\"proteinG\":16,\"carbsG\":18,\"fatG\":7,\"assumptions\":\"12 oz oat milk + whey\",\"confidence\":\"MEDIUM\"}]}"
+                      }]
+                    }
+                  }]
+                }
+            """.trimIndent(),
+        )
+        try {
+            val vm = harness.createViewModel(initialMealSlotName = MealSlot.LUNCH.name)
+            vm.awaitState { it.apiKeyStatus.isConfigured }
+
+            vm.updatePromptText("1 banana and a protein oat latte")
+            vm.estimateMeal()
+
+            val reviewedState = vm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            assertEquals(2, reviewedState.reviewItems.size)
+
+            val banana = reviewedState.reviewItems[0]
+            assertTrue(banana.isUnmodifiedCatalogMatch)
+            assertEquals(AiSource.CATALOG, banana.effectiveAiSource)
+            assertEquals(173944L, banana.catalogMatch?.catalogFoodId)
+            assertFalse(banana.canSaveToMyFoods)
+
+            val latte = reviewedState.reviewItems[1]
+            assertFalse(latte.isUnmodifiedCatalogMatch)
+            assertEquals(AiSource.CLOUD_BYOK, latte.effectiveAiSource)
+            assertTrue(latte.canSaveToMyFoods)
+
+            // Raw AI estimates MUST NOT be auto-inserted into food_logs before user confirmation
+            val logsBeforeConfirm = harness.diaryRepository.observeLogsForDate(fixedToday.toString()).first()
+            assertTrue(logsBeforeConfirm.isEmpty())
+
+            vm.viewModelScope.cancel()
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun savedStateHandle_preservesDraftsPendingCaptureAndReviewItemsAcrossRecreation() = runBlocking {
+        val harness = createHarness(
+            mockResponseJson = """
+                {
+                  "candidates": [{
+                    "content": {
+                      "parts": [{
+                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":100,\"kcal\":89,\"proteinG\":1.1,\"carbsG\":22.8,\"fatG\":0.3,\"assumptions\":\"1 small banana\",\"confidence\":\"HIGH\"}]}"
+                      }]
+                    }
+                  }]
+                }
+            """.trimIndent(),
+        )
+        try {
+            val savedState = SavedStateHandle()
+            val vm1 = harness.createViewModel(savedStateHandle = savedState)
+            vm1.awaitState { it.apiKeyStatus.isConfigured }
+
+            vm1.updatePromptText("Morning banana")
+            vm1.selectMealSlot(MealSlot.SNACKS)
+            vm1.onPhotoPicked("content://media/picker/101")
+            vm1.prepareCameraCapture("content://com.kcalio.app.fileprovider/ai_capture_images/temp_1.jpg")
+            vm1.estimateMeal()
+
+            vm1.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            vm1.viewModelScope.cancel()
+
+            // Simulate process death / ViewModel recreation with same SavedStateHandle
+            val vm2 = harness.createViewModel(savedStateHandle = savedState)
+            val restored = vm2.awaitState { it.reviewItems.isNotEmpty() }
+
+            assertEquals("Morning banana", restored.promptText)
+            assertEquals(MealSlot.SNACKS, restored.mealSlot)
+            assertEquals("content://media/picker/101", restored.attachedImageUri)
+            assertEquals(
+                "content://com.kcalio.app.fileprovider/ai_capture_images/temp_1.jpg",
+                restored.pendingCaptureUri,
+            )
+            assertTrue(restored.isReviewSheetOpen)
+            assertEquals(1, restored.reviewItems.size)
+
+            // Canceled capture cleans up pending URI without clobbering attached image
+            vm2.onCameraCaptureResult(success = false)
+            val afterCancel = vm2.awaitState { it.pendingCaptureUri == null }
+            assertEquals("content://media/picker/101", afterCancel.attachedImageUri)
+            assertTrue(
+                harness.cleanedUris.contains(
+                    "content://com.kcalio.app.fileprovider/ai_capture_images/temp_1.jpg",
+                ),
+            )
+
+            // Successful capture replaces previous attached image and cleans it up
+            vm2.prepareCameraCapture("content://com.kcalio.app.fileprovider/ai_capture_images/temp_2.jpg")
+            vm2.onCameraCaptureResult(success = true)
+            val afterSuccess = vm2.awaitState {
+                it.attachedImageUri == "content://com.kcalio.app.fileprovider/ai_capture_images/temp_2.jpg"
+            }
+            assertNull(afterSuccess.pendingCaptureUri)
+            assertTrue(harness.cleanedUris.contains("content://media/picker/101"))
+
+            vm2.removeAttachedImage()
+            vm2.awaitState { it.attachedImageUri == null }
+            assertTrue(
+                harness.cleanedUris.contains(
+                    "content://com.kcalio.app.fileprovider/ai_capture_images/temp_2.jpg",
+                ),
+            )
+
+            vm2.viewModelScope.cancel()
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun catalogProvenanceRules_portionRescaleAndConfidenceAssumptionsPreserveCatalog_nutritionOrNameEditFlipsToCloudByok() =
+        runBlocking {
+            val harness = createHarness(
+                mockResponseJson = """
+                    {
+                      "candidates": [{
+                        "content": {
+                          "parts": [{
+                            "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":100,\"kcal\":90,\"proteinG\":1,\"carbsG\":23,\"fatG\":0.3,\"assumptions\":\"raw\",\"confidence\":\"MEDIUM\"}]}"
+                          }]
+                        }
+                      }]
+                    }
+                """.trimIndent(),
+            )
+            try {
+                val vm = harness.createViewModel()
+                vm.awaitState { it.apiKeyStatus.isConfigured }
+                vm.updatePromptText("Banana")
+                vm.estimateMeal()
+
+                val staged = vm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+                val itemId = staged.reviewItems.single().localId
+
+                // 1. Portion rescale preserves CATALOG provenance and rescales macros from catalog per-100g
+                vm.updateItemGrams(itemId, 200.0)
+                val rescaled = vm.awaitState { it.reviewItems.single().estimatedGrams == 200.0 }.reviewItems.single()
+                assertTrue(rescaled.isUnmodifiedCatalogMatch)
+                assertEquals(AiSource.CATALOG, rescaled.effectiveAiSource)
+                assertEquals(178.0, rescaled.kcal, 0.01)
+                assertFalse(rescaled.canSaveToMyFoods)
+
+                // 2. Editing confidence or assumptions preserves CATALOG provenance
+                vm.updateItemConfidence(itemId, ConfidenceLevel.HIGH)
+                vm.updateItemAssumptions(itemId, "weighed on scale")
+                val annotated = vm.awaitState {
+                    it.reviewItems.single().confidence == ConfidenceLevel.HIGH &&
+                        it.reviewItems.single().assumptions == "weighed on scale"
+                }.reviewItems.single()
+                assertTrue(annotated.isUnmodifiedCatalogMatch)
+                assertEquals(AiSource.CATALOG, annotated.effectiveAiSource)
+
+                // 3. Editing nutrition flips provenance to CLOUD_BYOK and unlocks Save to My Foods
+                vm.updateItemNutrition(
+                    localId = itemId,
+                    kcal = 195.0,
+                    proteinG = 2.5,
+                    carbsG = 45.0,
+                    fatG = 1.0,
+                )
+                val edited = vm.awaitState { it.reviewItems.single().isModifiedFromCatalog }.reviewItems.single()
+                assertFalse(edited.isUnmodifiedCatalogMatch)
+                assertEquals(AiSource.CLOUD_BYOK, edited.effectiveAiSource)
+                assertTrue(edited.canSaveToMyFoods)
+
+                // 4. Setting grams < 0.1 disables Save to My Foods
+                vm.toggleSaveToMyFoods(itemId, true)
+                vm.awaitState { it.reviewItems.single().saveToMyFoods }
+                vm.updateItemGrams(itemId, 0.05)
+                val tiny = vm.awaitState { it.reviewItems.single().estimatedGrams == 0.05 }.reviewItems.single()
+                assertFalse(tiny.canSaveToMyFoods)
+                assertFalse(tiny.saveToMyFoods)
+
+                vm.viewModelScope.cancel()
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun confirmAndLog_persistsIncludedItemsAndCatchesInvalidConfirmWithoutClosingSheet() = runBlocking {
+        val harness = createHarness(
+            mockResponseJson = """
+                {
+                  "candidates": [{
+                    "content": {
+                      "parts": [{
+                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":100,\"kcal\":89,\"proteinG\":1.1,\"carbsG\":22.8,\"fatG\":0.3,\"assumptions\":\"1 small\",\"confidence\":\"HIGH\"},{\"name\":\"Matcha latte\",\"estimatedGrams\":250,\"kcal\":140,\"proteinG\":6,\"carbsG\":18,\"fatG\":4,\"assumptions\":\"oat milk\",\"confidence\":\"MEDIUM\"},{\"name\":\"Ignored cookie\",\"estimatedGrams\":40,\"kcal\":180,\"proteinG\":2,\"carbsG\":24,\"fatG\":8,\"assumptions\":\"extra\",\"confidence\":\"LOW\"}]}"
+                      }]
+                    }
+                  }]
+                }
+            """.trimIndent(),
+        )
+        try {
+            val vm = harness.createViewModel(initialMealSlotName = MealSlot.BREAKFAST.name)
+            vm.awaitState { it.apiKeyStatus.isConfigured }
+            vm.updatePromptText("Breakfast snack")
+            vm.estimateMeal()
+
+            val staged = vm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            assertEquals(3, staged.reviewItems.size)
+            val bananaId = staged.reviewItems[0].localId
+            val matchaId = staged.reviewItems[1].localId
+            val cookieId = staged.reviewItems[2].localId
+
+            // Exclude all items first -> confirmAndLog must keep sheet open and show error
+            vm.toggleItemIncluded(bananaId, false)
+            vm.toggleItemIncluded(matchaId, false)
+            vm.toggleItemIncluded(cookieId, false)
+            vm.awaitState { it.reviewItems.none { item -> item.included } }
+
+            vm.confirmAndLog()
+            val errorState = vm.awaitState { !it.isConfirming && it.confirmError != null }
+            assertTrue(errorState.isReviewSheetOpen)
+            assertEquals(3, errorState.reviewItems.size)
+
+            // Re-include Banana (CATALOG) and Matcha latte (CLOUD_BYOK + Save to My Foods)
+            vm.toggleItemIncluded(bananaId, true)
+            vm.toggleItemIncluded(matchaId, true)
+            vm.toggleSaveToMyFoods(matchaId, true)
+            vm.awaitState { it.reviewItems[1].saveToMyFoods }
+
+            vm.confirmAndLog()
+            val afterConfirm = vm.awaitState { it.confirmedNavigationEventId != null }
+            assertFalse(afterConfirm.isReviewSheetOpen)
+            assertTrue(afterConfirm.reviewItems.isEmpty())
+            assertNull(afterConfirm.confirmError)
+
+            val logged = harness.diaryRepository.observeLogsForDate(fixedToday.toString()).first()
+            assertEquals(2, logged.size)
+            assertEquals("Bananas, raw", logged[0].foodName)
+            assertEquals(AiSource.CATALOG, logged[0].aiSource)
+            assertEquals("Matcha latte", logged[1].foodName)
+            assertEquals(AiSource.CLOUD_BYOK, logged[1].aiSource)
+
+            val customFoods = harness.userDatabase.customFoodDao().observeActiveCustomFoods().first()
+            assertEquals(1, customFoods.size)
+            assertEquals("Matcha latte", customFoods.single().name)
+
+            vm.viewModelScope.cancel()
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun estimationErrors_mapMissingKeyAndUnauthorizedToSettingsAction() = runBlocking {
+        val harnessMissingKey = createHarness(initialApiKey = null, statusCode = HttpStatusCode.OK, mockResponseJson = "{}")
+        try {
+            val vm = harnessMissingKey.createViewModel()
+            vm.awaitState { true }
+            vm.updatePromptText("Toast")
+            vm.estimateMeal()
+
+            val errState = vm.awaitState { !it.isEstimating && it.estimationError != null }
+            assertTrue(errState.estimationError is AiEstimatorError.MissingApiKey)
+            assertTrue(errState.estimationError!!.requiresSettingsAction)
+            vm.viewModelScope.cancel()
+        } finally {
+            harnessMissingKey.close()
+        }
+
+        val harness401 = createHarness(
+            initialApiKey = "bad-key-1234",
+            statusCode = HttpStatusCode.Unauthorized,
+            mockResponseJson = """{"error":{"code":401,"message":"API key invalid"}}""",
+        )
+        try {
+            val vm = harness401.createViewModel()
+            vm.awaitState { it.apiKeyStatus.isConfigured }
+            vm.updatePromptText("Toast")
+            vm.estimateMeal()
+
+            val errState = vm.awaitState { !it.isEstimating && it.estimationError != null }
+            assertTrue(errState.estimationError is AiEstimatorError.Unauthorized)
+            assertTrue(errState.estimationError!!.requiresSettingsAction)
+            vm.viewModelScope.cancel()
+        } finally {
+            harness401.close()
+        }
+    }
+
+    private class FakeApiKeyStore(initialKey: String?) : ApiKeyStore {
+        private var key: String? = initialKey
+        private val _status = MutableStateFlow(
+            ApiKeyStatus(
+                isConfigured = !initialKey.isNullOrBlank(),
+                maskedPreview = initialKey?.let { "••••${it.takeLast(4)}" },
+            ),
+        )
+        override val status: Flow<ApiKeyStatus> = _status
+        override suspend fun getApiKey(): String? = key
+        override suspend fun hasApiKey(): Boolean = !key.isNullOrBlank()
+        override suspend fun saveApiKey(rawKey: String) {
+            key = rawKey.trim()
+            _status.value = ApiKeyStatus(isConfigured = true, maskedPreview = "••••${key!!.takeLast(4)}")
+        }
+        override suspend fun clearApiKey() {
+            key = null
+            _status.value = ApiKeyStatus()
+        }
+    }
+
+    private inner class TestHarness(
+        val userDatabase: com.kcalio.app.data.local.user.UserDatabase,
+        val catalogDatabase: com.kcalio.app.data.local.catalog.CatalogDatabase,
+        val diaryRepository: RoomDiaryRepository,
+        val apiKeyStore: FakeApiKeyStore,
+        val userPreferencesStore: UserPreferencesStore,
+        val estimateUseCase: EstimateMealWithByokUseCase,
+        val reconcileUseCase: ReconcileAiItemsWithCatalogUseCase,
+        val confirmUseCase: ConfirmAiMealLogUseCase,
+        val prefsScope: CoroutineScope,
+        val restClient: ByokGeminiRestClient,
+        val cleanedUris: MutableList<String>,
+    ) {
+        fun createViewModel(
+            savedStateHandle: SavedStateHandle = SavedStateHandle(),
+            initialMealSlotName: String? = MealSlot.BREAKFAST.name,
+        ): AiEstimatorViewModel {
+            return AiEstimatorViewModel(
+                savedStateHandle = savedStateHandle,
+                apiKeyStore = apiKeyStore,
+                userPreferencesStore = userPreferencesStore,
+                estimateMealWithByokUseCase = estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = reconcileUseCase,
+                confirmAiMealLogUseCase = confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = initialMealSlotName,
+                todayProvider = { fixedToday },
+                tempImageCleaner = { uri -> cleanedUris.add(uri) },
+            )
+        }
+
+        fun close() {
+            restClient.close()
+            prefsScope.cancel()
+            catalogDatabase.close()
+            userDatabase.close()
+        }
+    }
+
+    private fun createHarness(
+        mockResponseJson: String,
+        statusCode: HttpStatusCode = HttpStatusCode.OK,
+        initialApiKey: String? = "AIzaTestKey1234",
+    ): TestHarness {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val catalogFile = createSeededCatalogDb()
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val diaryRepo = RoomDiaryRepository(database = userDb, catalogDatabase = catalogDb)
+        val usageRepo = RoomAiUsageRepository(userDb)
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = prefsScope,
+            produceFile = { File(tempFolder.newFolder(), "ai_vm_prefs.preferences_pb") },
+        )
+        val prefsStore = UserPreferencesStore(dataStore)
+        val keyStore = FakeApiKeyStore(initialApiKey)
+        val restClient = ByokGeminiRestClient(
+            engine = MockEngine {
+                respond(
+                    content = mockResponseJson,
+                    status = statusCode,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        val imagePreprocessor = object : ImagePreprocessor {
+            override suspend fun prepareImage(uriString: String): EncodedMealImage =
+                EncodedMealImage("image/jpeg", "ZmFrZQ==", 800, 600, 128)
+        }
+        val estimateUseCase = EstimateMealWithByokUseCase(
+            apiKeyStore = keyStore,
+            userPreferencesStore = prefsStore,
+            imagePreprocessor = imagePreprocessor,
+            geminiCloudClient = restClient,
+            aiUsageRepository = usageRepo,
+        )
+        var counter = 0
+        val reconcileUseCase = ReconcileAiItemsWithCatalogUseCase(
+            catalogDao = catalogDb.catalogDao(),
+            idGenerator = { "item-${++counter}" },
+        )
+        val confirmUseCase = ConfirmAiMealLogUseCase(userDb)
+        return TestHarness(
+            userDatabase = userDb,
+            catalogDatabase = catalogDb,
+            diaryRepository = diaryRepo,
+            apiKeyStore = keyStore,
+            userPreferencesStore = prefsStore,
+            estimateUseCase = estimateUseCase,
+            reconcileUseCase = reconcileUseCase,
+            confirmUseCase = confirmUseCase,
+            prefsScope = prefsScope,
+            restClient = restClient,
+            cleanedUris = mutableListOf(),
+        )
+    }
+
+    private fun createSeededCatalogDb(): File {
+        val dbFile = File(tempFolder.newFolder(), "test_ai_vm_catalog.db")
+        val conn = BundledSQLiteDriver().open(dbFile.absolutePath)
+        try {
+            listOf(
+                "PRAGMA journal_mode = DELETE;",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_foods` (
+                    `id` INTEGER NOT NULL,
+                    `name` TEXT NOT NULL COLLATE NOCASE,
+                    `brand` TEXT NOT NULL DEFAULT '',
+                    `kcal_per_100g` REAL NOT NULL,
+                    `protein_per_100g` REAL NOT NULL,
+                    `carbs_per_100g` REAL NOT NULL,
+                    `fat_per_100g` REAL NOT NULL,
+                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
+                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
+                    PRIMARY KEY(`id`)
+                );
+                """.trimIndent(),
+                "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
+                "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
+                "PRAGMA user_version = 1;",
+                """
+                INSERT INTO catalog_foods(
+                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams
+                ) VALUES (173944, 'Bananas, raw', 'Fruits and Fruit Juices', 89.0, 1.09, 22.84, 0.33, '100g', 100.0);
+                """.trimIndent(),
+                "INSERT INTO `catalog_foods_fts`(`catalog_foods_fts`) VALUES('rebuild');",
+            ).forEach { sql ->
+                conn.prepare(sql).use { it.step() }
+            }
+        } finally {
+            conn.close()
+        }
+        return dbFile
+    }
+
+    private suspend fun AiEstimatorViewModel.awaitState(
+        predicate: (AiEstimatorUiState) -> Boolean,
+    ): AiEstimatorUiState = withTimeout(5_000.milliseconds) {
+        uiState.first(predicate)
+    }
+
+    class MainDispatcherRule : TestWatcher() {
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private val testDispatcher = UnconfinedTestDispatcher()
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        override fun starting(description: Description) {
+            Dispatchers.setMain(testDispatcher)
+        }
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        override fun finished(description: Description) {
+            Dispatchers.resetMain()
+        }
+    }
+}
