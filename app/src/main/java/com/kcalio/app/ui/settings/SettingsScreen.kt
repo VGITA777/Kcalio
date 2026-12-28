@@ -1,6 +1,9 @@
 package com.kcalio.app.ui.settings
 
+import android.net.Uri
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -8,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -43,12 +48,12 @@ import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecureTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -58,39 +63,50 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.data.local.security.ApiKeyStatus
+import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.GeminiModelPreset
-import com.kcalio.app.ui.theme.DataNumeralMediumStyle
-import com.kcalio.app.ui.theme.DataNumeralTitleStyle
+import com.kcalio.app.domain.model.GoalCalculationInput
+import com.kcalio.app.domain.model.GoalDirection
+import com.kcalio.app.domain.model.GoalMode
+import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
+import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.flow.drop
+import java.time.LocalDate
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -109,9 +125,24 @@ fun SettingsScreen(
     onCustomModelDraftChange: (String) -> Unit,
     onApplyCustomModel: () -> Unit,
     onToggleGoogleSearchGrounding: (Boolean) -> Unit,
+    onSelectRoutingMode: (AiRoutingMode) -> Unit = {},
+    onRefreshNanoStatus: () -> Unit = {},
+    onStartNanoDownload: () -> Unit = {},
+    onBackupSqlite: (Uri) -> Unit = {},
+    onRestoreSqlite: (Uri) -> Unit = {},
+    onExportJson: (Uri) -> Unit = {},
+    onExportDiaryCsv: (Uri) -> Unit = {},
+    onExportWeightCsv: (Uri) -> Unit = {},
+    onDismissVaultMessage: () -> Unit = {},
+    onSaveGoalPlan: (GoalCalculationInput) -> Unit = {},
+    onDismissGoalFeedback: () -> Unit = {},
 ) {
     val apiKeyFieldState = rememberTextFieldState()
-    val customModelFieldState = rememberTextFieldState(initialText = uiState.customModelDraft)
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val compactScrollState = rememberScrollState()
+    val leftPaneScrollState = rememberScrollState()
+    val rightPaneScrollState = rememberScrollState()
+    var showGoalCalculatorSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(uiState.clearKeyInputEventId) {
         val eventId = uiState.clearKeyInputEventId ?: return@LaunchedEffect
@@ -119,19 +150,12 @@ fun SettingsScreen(
         onConsumeClearKeyInputEvent(eventId)
     }
 
-    LaunchedEffect(customModelFieldState) {
-        snapshotFlow { customModelFieldState.text.toString() }
-            .drop(1)
-            .collect { draft ->
-                onCustomModelDraftChange(draft)
-            }
-    }
-
-    LaunchedEffect(uiState.customModelDraft) {
-        if (customModelFieldState.text.toString() != uiState.customModelDraft) {
-            customModelFieldState.setTextAndPlaceCursorAtEnd(uiState.customModelDraft)
-        }
-    }
+    val emphasizeGoalPrimary = uiState.activeGoal == null
+    val emphasizeNanoPrimary = !emphasizeGoalPrimary &&
+        uiState.aiPreferences.routingMode == AiRoutingMode.NANO_ONLY &&
+        uiState.nanoAvailabilityState is NanoAvailabilityState.Downloadable
+    val emphasizeSaveKeyPrimary = !emphasizeGoalPrimary && !emphasizeNanoPrimary
+    val subtitleText = settingsReadinessSubtitle(uiState)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpandedTwoPane = maxWidth >= 840.dp && maxHeight >= 480.dp
@@ -139,10 +163,24 @@ fun SettingsScreen(
         val horizontalMargin = if (isWideSinglePane) 24.dp else 16.dp
 
         Scaffold(
+            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             containerColor = MaterialTheme.colorScheme.surface,
             topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.settings_title)) },
+                MediumFlexibleTopAppBar(
+                    title = {
+                        Text(
+                            text = stringResource(R.string.settings_title),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    subtitle = {
+                        Text(
+                            text = if (uiState.isLoaded) subtitleText else "",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     navigationIcon = {
                         TooltipBox(
                             positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
@@ -166,110 +204,330 @@ fun SettingsScreen(
                             }
                         }
                     },
+                    scrollBehavior = scrollBehavior,
                 )
             },
         ) { innerPadding ->
-            if (isExpandedTwoPane) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .consumeWindowInsets(innerPadding)
-                        .imePadding()
-                        .padding(horizontal = horizontalMargin, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .width(400.dp)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                    ) {
-                        ApiKeySettingsSection(
-                            apiKeyStatus = uiState.apiKeyStatus,
-                            apiKeyFieldState = apiKeyFieldState,
-                            keyFeedbackMessage = uiState.keyFeedbackMessage,
-                            keyFeedbackIsError = uiState.keyFeedbackIsError,
-                            testConnectionState = uiState.testConnectionState,
-                            onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
-                            onClearApiKey = onClearApiKey,
-                            onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
-                        )
-                        UsageStatsSection(usage = uiState.cloudByokUsage)
-                    }
+            AnimatedVisibility(
+                visible = uiState.isLoaded,
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+                exit = ExitTransition.None,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
+            ) {
+                val customModelFieldState = rememberTextFieldState(
+                    initialText = uiState.customModelDraft,
+                )
+                val latestCustomModelDraft by rememberUpdatedState(uiState.customModelDraft)
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(20.dp),
-                    ) {
-                        ModelSelectionSection(
-                            aiPreferences = uiState.aiPreferences,
-                            isCustomSelected = uiState.isCustomModelOptionSelected,
-                            customModelFieldState = customModelFieldState,
-                            customModelError = uiState.customModelError,
-                            onSelectPreset = onSelectPresetModel,
-                            onSelectCustomOption = onSelectCustomModelOption,
-                            onApplyCustomModel = onApplyCustomModel,
-                            modifier = Modifier.widthIn(max = 520.dp),
-                        )
-                        GroundingSection(
-                            enabled = uiState.aiPreferences.googleSearchGroundingEnabled,
-                            onToggle = onToggleGoogleSearchGrounding,
-                            modifier = Modifier.widthIn(max = 520.dp),
-                        )
+                LaunchedEffect(customModelFieldState) {
+                    snapshotFlow { customModelFieldState.text.toString() }
+                        .drop(1)
+                        .collect { draft ->
+                            if (draft != latestCustomModelDraft) {
+                                onCustomModelDraftChange(draft)
+                            }
+                        }
+                }
+
+                LaunchedEffect(uiState.customModelDraft) {
+                    if (customModelFieldState.text.toString() != uiState.customModelDraft) {
+                        customModelFieldState.setTextAndPlaceCursorAtEnd(uiState.customModelDraft)
                     }
                 }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .consumeWindowInsets(innerPadding)
-                        .imePadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = horizontalMargin, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+
+                if (isExpandedTwoPane) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = horizontalMargin, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(400.dp)
+                                .fillMaxHeight()
+                                .verticalScroll(leftPaneScrollState),
+                            verticalArrangement = Arrangement.spacedBy(24.dp),
+                        ) {
+                            DailyGoalSection(
+                                activeGoal = uiState.activeGoal,
+                                goalFeedbackMessage = uiState.goalFeedbackMessage,
+                                goalFeedbackIsError = uiState.goalFeedbackIsError,
+                                emphasizePrimaryCta = emphasizeGoalPrimary,
+                                onOpenGoalCalculator = { showGoalCalculatorSheet = true },
+                                onDismissFeedback = onDismissGoalFeedback,
+                            )
+                            AiRoutingModeSection(
+                                selectedMode = uiState.aiPreferences.routingMode,
+                                onSelectMode = onSelectRoutingMode,
+                            )
+                            ApiKeySettingsSection(
+                                apiKeyStatus = uiState.apiKeyStatus,
+                                apiKeyFieldState = apiKeyFieldState,
+                                keyFeedbackMessage = uiState.keyFeedbackMessage,
+                                keyFeedbackIsError = uiState.keyFeedbackIsError,
+                                testConnectionState = uiState.testConnectionState,
+                                emphasizePrimarySave = emphasizeSaveKeyPrimary,
+                                onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
+                                onClearApiKey = onClearApiKey,
+                                onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                            )
+                            ModelAndGroundingSection(
+                                aiPreferences = uiState.aiPreferences,
+                                isCustomSelected = uiState.isCustomModelOptionSelected,
+                                customModelFieldState = customModelFieldState,
+                                customModelError = uiState.customModelError,
+                                onSelectPreset = onSelectPresetModel,
+                                onSelectCustomOption = onSelectCustomModelOption,
+                                onApplyCustomModel = onApplyCustomModel,
+                                onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .verticalScroll(rightPaneScrollState),
+                            verticalArrangement = Arrangement.spacedBy(24.dp),
+                        ) {
+                            NanoDownloadCard(
+                                availabilityState = uiState.nanoAvailabilityState,
+                                emphasizePrimaryAction = emphasizeNanoPrimary,
+                                onStartDownload = onStartNanoDownload,
+                                onRefreshStatus = onRefreshNanoStatus,
+                                modifier = Modifier.widthIn(max = 480.dp),
+                            )
+                            UsageStatsSection(
+                                cloudByokUsage = uiState.cloudByokUsage,
+                                onDeviceNanoUsage = uiState.onDeviceNanoUsage,
+                                modifier = Modifier.widthIn(max = 480.dp),
+                            )
+                            BackupRestoreSection(
+                                isVaultBusy = uiState.isVaultBusy,
+                                vaultStatusMessage = uiState.vaultStatusMessage,
+                                onBackupSqlite = onBackupSqlite,
+                                onRestoreSqlite = onRestoreSqlite,
+                                onExportJson = onExportJson,
+                                onExportDiaryCsv = onExportDiaryCsv,
+                                onExportWeightCsv = onExportWeightCsv,
+                                onDismissVaultMessage = onDismissVaultMessage,
+                                modifier = Modifier.widthIn(max = 480.dp),
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                    }
+                } else {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                            .fillMaxSize()
+                            .verticalScroll(compactScrollState)
+                            .padding(horizontal = horizontalMargin, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        ApiKeySettingsSection(
-                            apiKeyStatus = uiState.apiKeyStatus,
-                            apiKeyFieldState = apiKeyFieldState,
-                            keyFeedbackMessage = uiState.keyFeedbackMessage,
-                            keyFeedbackIsError = uiState.keyFeedbackIsError,
-                            testConnectionState = uiState.testConnectionState,
-                            onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
-                            onClearApiKey = onClearApiKey,
-                            onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
-                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp),
+                            verticalArrangement = Arrangement.spacedBy(28.dp),
+                        ) {
+                            DailyGoalSection(
+                                activeGoal = uiState.activeGoal,
+                                goalFeedbackMessage = uiState.goalFeedbackMessage,
+                                goalFeedbackIsError = uiState.goalFeedbackIsError,
+                                emphasizePrimaryCta = emphasizeGoalPrimary,
+                                onOpenGoalCalculator = { showGoalCalculatorSheet = true },
+                                onDismissFeedback = onDismissGoalFeedback,
+                            )
 
-                        ModelSelectionSection(
-                            aiPreferences = uiState.aiPreferences,
-                            isCustomSelected = uiState.isCustomModelOptionSelected,
-                            customModelFieldState = customModelFieldState,
-                            customModelError = uiState.customModelError,
-                            onSelectPreset = onSelectPresetModel,
-                            onSelectCustomOption = onSelectCustomModelOption,
-                            onApplyCustomModel = onApplyCustomModel,
-                        )
+                            AiRoutingModeSection(
+                                selectedMode = uiState.aiPreferences.routingMode,
+                                onSelectMode = onSelectRoutingMode,
+                            )
 
-                        GroundingSection(
-                            enabled = uiState.aiPreferences.googleSearchGroundingEnabled,
-                            onToggle = onToggleGoogleSearchGrounding,
-                        )
+                            NanoDownloadCard(
+                                availabilityState = uiState.nanoAvailabilityState,
+                                emphasizePrimaryAction = emphasizeNanoPrimary,
+                                onStartDownload = onStartNanoDownload,
+                                onRefreshStatus = onRefreshNanoStatus,
+                            )
 
-                        UsageStatsSection(usage = uiState.cloudByokUsage)
+                            ApiKeySettingsSection(
+                                apiKeyStatus = uiState.apiKeyStatus,
+                                apiKeyFieldState = apiKeyFieldState,
+                                keyFeedbackMessage = uiState.keyFeedbackMessage,
+                                keyFeedbackIsError = uiState.keyFeedbackIsError,
+                                testConnectionState = uiState.testConnectionState,
+                                emphasizePrimarySave = emphasizeSaveKeyPrimary,
+                                onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
+                                onClearApiKey = onClearApiKey,
+                                onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                            )
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                            ModelAndGroundingSection(
+                                aiPreferences = uiState.aiPreferences,
+                                isCustomSelected = uiState.isCustomModelOptionSelected,
+                                customModelFieldState = customModelFieldState,
+                                customModelError = uiState.customModelError,
+                                onSelectPreset = onSelectPresetModel,
+                                onSelectCustomOption = onSelectCustomModelOption,
+                                onApplyCustomModel = onApplyCustomModel,
+                                onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                            )
+
+                            UsageStatsSection(
+                                cloudByokUsage = uiState.cloudByokUsage,
+                                onDeviceNanoUsage = uiState.onDeviceNanoUsage,
+                            )
+
+                            BackupRestoreSection(
+                                isVaultBusy = uiState.isVaultBusy,
+                                vaultStatusMessage = uiState.vaultStatusMessage,
+                                onBackupSqlite = onBackupSqlite,
+                                onRestoreSqlite = onRestoreSqlite,
+                                onExportJson = onExportJson,
+                                onExportDiaryCsv = onExportDiaryCsv,
+                                onExportWeightCsv = onExportWeightCsv,
+                                onDismissVaultMessage = onDismissVaultMessage,
+                            )
+
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    if (showGoalCalculatorSheet) {
+        GoalCalculatorSheet(
+            activeGoal = uiState.activeGoal,
+            profilePreferences = uiState.profilePreferences,
+            latestWeightKg = uiState.latestWeightKg,
+            todayDate = uiState.todayDate,
+            onDismiss = { showGoalCalculatorSheet = false },
+            onSave = { input ->
+                onSaveGoalPlan(input)
+                showGoalCalculatorSheet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun settingsReadinessSubtitle(uiState: SettingsUiState): String {
+    val modeLabel = when (uiState.aiPreferences.routingMode) {
+        AiRoutingMode.AUTO -> stringResource(R.string.settings_routing_auto_title)
+        AiRoutingMode.BYOK_ONLY -> stringResource(R.string.settings_routing_byok_title)
+        AiRoutingMode.NANO_ONLY -> stringResource(R.string.settings_routing_nano_title)
+        AiRoutingMode.DISABLED -> return stringResource(R.string.ai_estimator_disabled_title)
+    }
+    val detail = when (uiState.aiPreferences.routingMode) {
+        AiRoutingMode.NANO_ONLY -> when (uiState.nanoAvailabilityState) {
+            NanoAvailabilityState.Available -> stringResource(R.string.settings_nano_status_available)
+            NanoAvailabilityState.Downloadable -> stringResource(R.string.settings_nano_status_downloadable)
+            is NanoAvailabilityState.Downloading -> stringResource(R.string.settings_nano_status_downloading)
+            NanoAvailabilityState.Checking -> stringResource(R.string.settings_nano_status_checking)
+            is NanoAvailabilityState.Unavailable -> stringResource(R.string.settings_nano_status_unavailable)
+            is NanoAvailabilityState.DownloadFailed -> stringResource(R.string.settings_nano_status_failed)
+        }
+
+        AiRoutingMode.AUTO,
+        AiRoutingMode.BYOK_ONLY -> if (uiState.apiKeyStatus.isConfigured) {
+            uiState.aiPreferences.activeModelId
+        } else {
+            stringResource(R.string.settings_api_key_not_configured)
+        }
+
+        AiRoutingMode.DISABLED -> ""
+    }
+    return "$modeLabel · $detail"
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AiRoutingModeSection(
+    selectedMode: AiRoutingMode,
+    onSelectMode: (AiRoutingMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val options = listOf(
+        Triple(
+            AiRoutingMode.AUTO,
+            stringResource(R.string.settings_routing_auto_title),
+            stringResource(R.string.settings_routing_auto_summary),
+        ),
+        Triple(
+            AiRoutingMode.BYOK_ONLY,
+            stringResource(R.string.settings_routing_byok_title),
+            stringResource(R.string.settings_routing_byok_summary),
+        ),
+        Triple(
+            AiRoutingMode.NANO_ONLY,
+            stringResource(R.string.settings_routing_nano_title),
+            stringResource(R.string.settings_routing_nano_summary),
+        ),
+        Triple(
+            AiRoutingMode.DISABLED,
+            stringResource(R.string.settings_routing_disabled_title),
+            stringResource(R.string.settings_routing_disabled_summary),
+        ),
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_routing_heading),
+            style = MaterialTheme.typography.titleMediumEmphasized,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() },
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            options.forEachIndexed { index, (mode, title, summary) ->
+                val isSelected = selectedMode == mode
+                SegmentedListItem(
+                    selected = isSelected,
+                    onClick = { onSelectMode(mode) },
+                    shapes = ListItemDefaults.segmentedShapes(index = index, count = options.size),
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                    leadingContent = {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    },
+                    modifier = Modifier.semantics {
+                        role = Role.RadioButton
+                    },
+                ) {
+                    Text(
+                        text = title,
+                        style = if (isSelected) {
+                            MaterialTheme.typography.bodyLargeEmphasized
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                    )
                 }
             }
         }
@@ -284,6 +542,7 @@ private fun ApiKeySettingsSection(
     keyFeedbackMessage: String?,
     keyFeedbackIsError: Boolean,
     testConnectionState: TestConnectionUiState,
+    emphasizePrimarySave: Boolean,
     onSaveApiKey: () -> Unit,
     onClearApiKey: () -> Unit,
     onTestConnection: () -> Unit,
@@ -304,23 +563,26 @@ private fun ApiKeySettingsSection(
                 text = stringResource(R.string.settings_api_key_heading),
                 style = MaterialTheme.typography.titleMediumEmphasized,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+                    .semantics { heading() },
             )
             ApiKeyStatusPill(status = apiKeyStatus)
         }
 
         Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedSecureTextField(
+                SecureTextField(
                     state = apiKeyFieldState,
                     label = { Text(stringResource(R.string.settings_api_key_label)) },
                     placeholder = { Text(stringResource(R.string.settings_api_key_placeholder)) },
@@ -329,11 +591,21 @@ private fun ApiKeySettingsSection(
                     } else {
                         TextObfuscationMode.RevealLastTyped
                     },
-                    shape = OutlinedTextFieldDefaults.shape,
+                    shape = TextFieldDefaults.roundedShape,
+                    colors = TextFieldDefaults.tonalColors().copy(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    ),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done,
                     ),
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_key),
+                            contentDescription = null,
+                        )
+                    },
                     trailingIcon = {
                         IconToggleButton(
                             checked = revealKey,
@@ -356,20 +628,38 @@ private fun ApiKeySettingsSection(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
-                        onClick = onSaveApiKey,
-                        shapes = ButtonDefaults.shapesFor(buttonHeight),
-                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_api_key_save),
-                            style = ButtonDefaults.textStyleFor(buttonHeight),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                    if (emphasizePrimarySave) {
+                        Button(
+                            onClick = onSaveApiKey,
+                            shapes = ButtonDefaults.shapesFor(buttonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_api_key_save),
+                                style = ButtonDefaults.textStyleFor(buttonHeight),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = onSaveApiKey,
+                            shapes = ButtonDefaults.shapesFor(buttonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_api_key_save),
+                                style = ButtonDefaults.textStyleFor(buttonHeight),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
 
                     FilledTonalButton(
@@ -557,18 +847,31 @@ private fun ApiKeyStatusPill(
         color = container,
         modifier = modifier,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = content,
+        Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (status.isConfigured) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_check),
+                    contentDescription = null,
+                    tint = content,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = content,
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ModelSelectionSection(
+private fun ModelAndGroundingSection(
     aiPreferences: AiPreferences,
     isCustomSelected: Boolean,
     customModelFieldState: TextFieldState,
@@ -576,6 +879,7 @@ private fun ModelSelectionSection(
     onSelectPreset: (GeminiModelPreset) -> Unit,
     onSelectCustomOption: () -> Unit,
     onApplyCustomModel: () -> Unit,
+    onToggleGoogleSearchGrounding: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val presets = GeminiModelPreset.entries
@@ -583,7 +887,7 @@ private fun ModelSelectionSection(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -594,13 +898,22 @@ private fun ModelSelectionSection(
                 text = stringResource(R.string.settings_model_heading),
                 style = MaterialTheme.typography.titleMediumEmphasized,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+                    .semantics { heading() },
             )
-            Text(
-                text = aiPreferences.activeModelId,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Text(
+                    text = aiPreferences.activeModelId,
+                    style = DataNumeralSmallStyle,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -609,10 +922,15 @@ private fun ModelSelectionSection(
                     !aiPreferences.useCustomModel &&
                     aiPreferences.selectedPreset == preset
                 SegmentedListItem(
+                    selected = isSelected,
                     onClick = { onSelectPreset(preset) },
                     shapes = ListItemDefaults.segmentedShapes(index = index, count = totalRows),
                     colors = ListItemDefaults.segmentedColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     ),
                     leadingContent = {
                         RadioButton(
@@ -623,23 +941,34 @@ private fun ModelSelectionSection(
                     supportingContent = {
                         Text(
                             text = preset.modelId,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = DataNumeralSmallStyle,
                         )
                     },
                     modifier = Modifier.semantics {
-                        selected = isSelected
                         role = Role.RadioButton
                     },
                 ) {
-                    Text(preset.displayName)
+                    Text(
+                        text = preset.displayName,
+                        style = if (isSelected) {
+                            MaterialTheme.typography.bodyLargeEmphasized
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                    )
                 }
             }
 
             SegmentedListItem(
+                selected = isCustomSelected,
                 onClick = onSelectCustomOption,
                 shapes = ListItemDefaults.segmentedShapes(index = presets.size, count = totalRows),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 ),
                 leadingContent = {
                     RadioButton(
@@ -650,17 +979,29 @@ private fun ModelSelectionSection(
                 supportingContent = {
                     val activeCustom = aiPreferences.customModelId
                     if (aiPreferences.useCustomModel && activeCustom.isNotBlank()) {
-                        Text("Active: $activeCustom", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = "Active: $activeCustom",
+                            style = DataNumeralSmallStyle,
+                        )
                     } else {
-                        Text("Specify any Gemini model ID", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = "Specify any Gemini model ID",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 },
                 modifier = Modifier.semantics {
-                    selected = isCustomSelected
                     role = Role.RadioButton
                 },
             ) {
-                Text(stringResource(R.string.settings_custom_model_option))
+                Text(
+                    text = stringResource(R.string.settings_custom_model_option),
+                    style = if (isCustomSelected) {
+                        MaterialTheme.typography.bodyLargeEmphasized
+                    } else {
+                        MaterialTheme.typography.bodyLarge
+                    },
+                )
             }
         }
 
@@ -690,7 +1031,7 @@ private fun ModelSelectionSection(
                         modifier = Modifier.weight(1f),
                     )
                     val buttonHeight = ButtonDefaults.MinHeight
-                    Button(
+                    FilledTonalButton(
                         onClick = onApplyCustomModel,
                         shapes = ButtonDefaults.shapesFor(buttonHeight),
                         contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
@@ -713,29 +1054,9 @@ private fun ModelSelectionSection(
                 }
             }
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun GroundingSection(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(
-            text = stringResource(R.string.settings_grounding_heading),
-            style = MaterialTheme.typography.titleMediumEmphasized,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.semantics { heading() },
-        )
 
         SegmentedListItem(
-            onClick = { onToggle(!enabled) },
+            onClick = { onToggleGoogleSearchGrounding(!aiPreferences.googleSearchGroundingEnabled) },
             shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
             colors = ListItemDefaults.segmentedColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -747,17 +1068,20 @@ private fun GroundingSection(
                 )
             },
             supportingContent = {
-                Text(stringResource(R.string.settings_grounding_summary))
+                Text(
+                    text = stringResource(R.string.settings_grounding_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                )
             },
             trailingContent = {
                 Switch(
-                    checked = enabled,
+                    checked = aiPreferences.googleSearchGroundingEnabled,
                     onCheckedChange = null,
                 )
             },
             modifier = Modifier.semantics {
                 role = Role.Switch
-                toggleableState = ToggleableState(enabled)
+                toggleableState = ToggleableState(aiPreferences.googleSearchGroundingEnabled)
             },
         ) {
             Text(stringResource(R.string.settings_grounding_title))
@@ -768,97 +1092,224 @@ private fun GroundingSection(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun UsageStatsSection(
-    usage: AiUsageSummary,
+    cloudByokUsage: AiUsageSummary,
+    onDeviceNanoUsage: AiUsageSummary,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            text = stringResource(R.string.settings_usage_heading),
+            text = stringResource(R.string.settings_usage_section_heading),
             style = MaterialTheme.typography.titleMediumEmphasized,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.semantics { heading() },
         )
 
+        UsageEngineBlock(
+            title = stringResource(R.string.settings_usage_byok_heading),
+            iconRes = R.drawable.ic_auto_awesome,
+            usage = cloudByokUsage,
+        )
+
+        UsageEngineBlock(
+            title = stringResource(R.string.settings_usage_nano_heading),
+            iconRes = R.drawable.ic_bolt,
+            usage = onDeviceNanoUsage,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun UsageEngineBlock(
+    title: String,
+    @DrawableRes iconRes: Int,
+    usage: AiUsageSummary,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            UsageMetricCard(
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+
+        val leadingShape = RoundedCornerShape(
+            topStart = 20.dp,
+            bottomStart = 20.dp,
+            topEnd = 6.dp,
+            bottomEnd = 6.dp,
+        )
+        val middleShape = RoundedCornerShape(6.dp)
+        val trailingShape = RoundedCornerShape(
+            topStart = 6.dp,
+            bottomStart = 6.dp,
+            topEnd = 20.dp,
+            bottomEnd = 20.dp,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+        ) {
+            UsageMetricTile(
                 label = stringResource(R.string.settings_usage_total),
                 count = usage.totalCount,
+                shape = leadingShape,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
+                valueColor = MaterialTheme.colorScheme.onSurface,
+                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            UsageMetricCard(
+            UsageMetricTile(
                 label = stringResource(R.string.settings_usage_succeeded),
                 count = usage.successCount,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.weight(1f),
+                shape = middleShape,
+                containerColor = if (usage.successCount > 0) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                valueColor = if (usage.successCount > 0) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                labelColor = if (usage.successCount > 0) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
-            UsageMetricCard(
+            UsageMetricTile(
                 label = stringResource(R.string.settings_usage_failed),
                 count = usage.failureCount,
+                shape = trailingShape,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = if (usage.failureCount > 0) {
+                valueColor = if (usage.failureCount > 0) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                modifier = Modifier.weight(1f),
+                labelColor = if (usage.failureCount > 0) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                labelIconRes = if (usage.failureCount > 0) R.drawable.ic_warning else null,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
         }
     }
 }
 
 @Composable
-private fun UsageMetricCard(
+private fun UsageMetricTile(
     label: String,
     count: Int,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color,
+    shape: Shape,
+    containerColor: Color,
+    valueColor: Color,
+    labelColor: Color,
     modifier: Modifier = Modifier,
+    @DrawableRes labelIconRes: Int? = null,
 ) {
     Surface(
-        shape = MaterialTheme.shapes.large,
+        shape = shape,
         color = containerColor,
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {},
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
             Text(
                 text = count.toString(),
-                style = DataNumeralTitleStyle,
-                color = contentColor,
+                style = DataNumeralHeadlineStyle,
+                color = valueColor,
             )
-            Text(
-                text = label,
-                style = DataNumeralMediumStyle,
-                color = contentColor,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (labelIconRes != null) {
+                    Icon(
+                        painter = painterResource(labelIconRes),
+                        contentDescription = null,
+                        tint = labelColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = labelColor,
+                )
+            }
         }
     }
 }
 
-@Preview(name = "Settings Compact Light", widthDp = 412, showBackground = true)
+@Preview(name = "Settings Compact Light", widthDp = 412, heightDp = 1100, showBackground = true)
 @Composable
 private fun SettingsScreenLightPreview() {
     KcalioTheme(darkTheme = false, dynamicColor = false) {
         SettingsScreen(
             uiState = SettingsUiState(
+                activeGoal = ActiveGoal(
+                    effectiveDateIso = "2026-12-28",
+                    goalMode = GoalMode.TIMEFRAME_PLAN,
+                    goalDirection = GoalDirection.LOSE,
+                    kcalTarget = 2209,
+                    proteinTargetG = 144,
+                    carbsTargetG = 260,
+                    fatTargetG = 66,
+                    targetWeightChangeKg = 5.0,
+                    timeframeWeeks = 10,
+                ),
                 apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
                 aiPreferences = AiPreferences(
                     selectedPreset = GeminiModelPreset.GEMINI_HELIUM,
                     googleSearchGroundingEnabled = true,
+                    routingMode = AiRoutingMode.AUTO,
                 ),
                 testConnectionState = TestConnectionUiState.Success("gemini-helium"),
                 cloudByokUsage = AiUsageSummary(totalCount = 14, successCount = 13, failureCount = 1),
+                nanoAvailabilityState = NanoAvailabilityState.Downloading(12_582_912L),
+                onDeviceNanoUsage = AiUsageSummary(totalCount = 4, successCount = 4, failureCount = 0),
+                vaultStatusMessage = VaultStatusMessage(
+                    message = "SQLite database backed up successfully (BYOK keys excluded).",
+                    isError = false,
+                ),
+                todayDate = LocalDate.of(2026, 12, 28),
             ),
             onNavigateBack = {},
             onSaveApiKey = {},
@@ -874,19 +1325,95 @@ private fun SettingsScreenLightPreview() {
     }
 }
 
-@Preview(name = "Settings Expanded Dark", widthDp = 960, heightDp = 640, showBackground = true)
+@Preview(name = "Settings Compact Dark Usage", widthDp = 412, heightDp = 960, showBackground = true)
+@Composable
+private fun SettingsScreenDarkUsagePreview() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                ModelAndGroundingSection(
+                    aiPreferences = AiPreferences(
+                        selectedPreset = GeminiModelPreset.GEMINI_HELIUM,
+                        googleSearchGroundingEnabled = false,
+                        routingMode = AiRoutingMode.AUTO,
+                    ),
+                    isCustomSelected = false,
+                    customModelFieldState = rememberTextFieldState(),
+                    customModelError = null,
+                    onSelectPreset = {},
+                    onSelectCustomOption = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                )
+                UsageStatsSection(
+                    cloudByokUsage = AiUsageSummary(totalCount = 0, successCount = 0, failureCount = 0),
+                    onDeviceNanoUsage = AiUsageSummary(totalCount = 1, successCount = 1, failureCount = 0),
+                )
+                UsageStatsSection(
+                    cloudByokUsage = AiUsageSummary(totalCount = 14, successCount = 12, failureCount = 2),
+                    onDeviceNanoUsage = AiUsageSummary(totalCount = 5, successCount = 5, failureCount = 0),
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Settings Compact Light Lower", widthDp = 412, heightDp = 1050, showBackground = true)
+@Composable
+private fun SettingsScreenLightLowerPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                UsageStatsSection(
+                    cloudByokUsage = AiUsageSummary(totalCount = 14, successCount = 12, failureCount = 2),
+                    onDeviceNanoUsage = AiUsageSummary(totalCount = 1, successCount = 1, failureCount = 0),
+                )
+                BackupRestoreSection(
+                    isVaultBusy = false,
+                    vaultStatusMessage = VaultStatusMessage(
+                        message = "SQLite database backed up successfully (BYOK keys excluded).",
+                        isError = false,
+                    ),
+                    onBackupSqlite = {},
+                    onRestoreSqlite = {},
+                    onExportJson = {},
+                    onExportDiaryCsv = {},
+                    onExportWeightCsv = {},
+                    onDismissVaultMessage = {},
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Settings Expanded Dark", widthDp = 960, heightDp = 760, showBackground = true)
 @Composable
 private fun SettingsScreenDarkExpandedPreview() {
     KcalioTheme(darkTheme = true, dynamicColor = false) {
         SettingsScreen(
             uiState = SettingsUiState(
                 apiKeyStatus = ApiKeyStatus(isConfigured = false),
+                aiPreferences = AiPreferences(
+                    routingMode = AiRoutingMode.NANO_ONLY,
+                ),
                 isCustomModelOptionSelected = true,
                 customModelDraft = "gemini-2.5-pro",
                 testConnectionState = TestConnectionUiState.Error(
                     "Gemini API key was rejected or lacks permission (HTTP 401).",
                 ),
                 cloudByokUsage = AiUsageSummary(totalCount = 2, successCount = 0, failureCount = 2),
+                nanoAvailabilityState = NanoAvailabilityState.Downloadable,
+                onDeviceNanoUsage = AiUsageSummary(totalCount = 6, successCount = 5, failureCount = 1),
             ),
             onNavigateBack = {},
             onSaveApiKey = {},

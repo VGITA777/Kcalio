@@ -1,0 +1,55 @@
+<resources>
+    <string name="settings_routing_heading">AI routing mode</string>
+    <string name="settings_routing_auto_title">Auto (BYOK → Nano)</string>
+    <string name="settings_routing_auto_summary">Uses Cloud BYOK when online and configured; automatically falls back to on-device Gemini Nano.</string>
+    <string name="settings_routing_byok_title">Cloud BYOK only</string>
+    <string name="settings_routing_byok_summary">Uses your Gemini API key only. Never calls on-device Gemini Nano automatically.</string>
+    <string name="settings_routing_nano_title">On-device Nano only</string>
+    <string name="settings_routing_nano_summary">Runs 100% locally with Gemini Nano and makes zero network requests.</string>
+    <string name="settings_routing_disabled_title">Disabled</string>
+    <string name="settings_routing_disabled_summary">Hides AI estimation entry points across the app.</string>
+
+    <string name="settings_nano_heading">On-device Gemini Nano</string>
+    <string name="settings_nano_status_checking">Checking…</string>
+    <string name="settings_nano_status_available">Ready</string>
+    <string name="settings_nano_status_downloadable">Downloadable</string>
+    <string name="settings_nano_status_downloading">Downloading</string>
+    <string name="settings_nano_status_unavailable">Unavailable</string>
+    <string name="settings_nano_status_failed">Download failed</string>
+    <string name="settings_nano_refresh">Refresh status</string>
+    <string name="settings_nano_available_body">On-device Gemini Nano is ready for offline fallback and Nano-only meal estimation.</string>
+    <string name="settings_nano_downloadable_body">Gemini Nano can be downloaded via AICore for offline on-device meal estimation.</string>
+    <string name="settings_nano_downloading_body">Downloading Gemini Nano model weights for on-device inference…</string>
+    <string name="settings_nano_downloading_progress_mb">%1$.1f MB downloaded</string>
+    <string name="settings_nano_downloading_progress_kb">%1$d KB downloaded</string>
+    <string name="settings_nano_downloading_preparing">Preparing download…</string>
+    <string name="settings_nano_unavailable_default">On-device Gemini Nano is not supported on this device. You can continue using Cloud BYOK or manual tracking.</string>
+    <string name="settings_nano_download_cta">Download Gemini Nano</string>
+    <string name="settings_nano_retry_cta">Retry download</string>
+
+    <string name="settings_usage_section_heading">AI usage</string>
+    <string name="settings_usage_byok_heading">Cloud BYOK</string>
+    <string name="settings_usage_nano_heading">On-device Nano</string>
+    <string name="settings_usage_requests_count">%1$d requests</string>
+
+    <string name="settings_vault_heading">Data vault &amp; exports</string>
+    <string name="settings_vault_backup_subheading">Database backup</string>
+    <string name="settings_vault_export_subheading">Portable exports</string>
+    <string name="settings_vault_busy">Working on local vault operation…</string>
+    <string name="settings_vault_dismiss">Dismiss</string>
+    <string name="settings_vault_backup_sqlite_title">Backup database (.sqlite)</string>
+    <string name="settings_vault_backup_sqlite_summary">Create a standalone WAL-safe SQLite snapshot. BYOK API keys are excluded.</string>
+    <string name="settings_vault_restore_sqlite_title">Restore database (.sqlite)</string>
+    <string name="settings_vault_restore_sqlite_summary">Validate and restore diary, foods, goals, and weight from a .sqlite backup.</string>
+    <string name="settings_vault_export_json_title">Export JSON (key-free)</string>
+    <string name="settings_vault_export_json_summary">Export active data and non-secret settings without API keys or Tink keysets.</string>
+    <string name="settings_vault_export_diary_csv_title">Export diary CSV</string>
+    <string name="settings_vault_export_diary_csv_summary">Spreadsheet-ready RFC 4180 log of all active food entries.</string>
+    <string name="settings_vault_export_weight_csv_title">Export weight CSV</string>
+    <string name="settings_vault_export_weight_csv_summary">Spreadsheet-ready RFC 4180 history of body weight logs.</string>
+
+    <string name="settings_restore_dialog_title">Restore SQLite database?</string>
+    <string name="settings_restore_dialog_body">Restoring from this backup will replace all current diary entries, custom foods, catalog favorites, daily goals, weight logs, and AI usage history.\n\nYour BYOK API key is stored separately and will NOT be restored or overwritten.</string>
+    <string name="settings_restore_dialog_cancel">Cancel</string>
+    <string name="settings_restore_dialog_confirm">Restore</string>
+</resources>

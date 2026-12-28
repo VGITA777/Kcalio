@@ -1,5 +1,6 @@
 package com.kcalio.app.ui.settings
 
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -7,25 +8,47 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.kcalio.app.data.ai.GeminiCloudClient
+import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.GeminiTestConnectionResult
+import com.kcalio.app.data.local.backup.BackupResult
+import com.kcalio.app.data.local.backup.ExportResult
+import com.kcalio.app.data.local.backup.JsonCsvExporter
+import com.kcalio.app.data.local.backup.RestoreResult
+import com.kcalio.app.data.local.backup.WalSafeSqliteBackupManager
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.repository.AiUsageRepository
+import com.kcalio.app.data.repository.GoalRepository
+import com.kcalio.app.data.repository.WeightRepository
+import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.AiModelValidation
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.GeminiModelPreset
+import com.kcalio.app.domain.model.GoalCalculationInput
+import com.kcalio.app.domain.model.GoalCalculationResult
+import com.kcalio.app.domain.model.GoalValidationError
+import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.domain.model.UserProfilePreferences
+import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
+import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.Writer
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface TestConnectionUiState {
@@ -34,6 +57,11 @@ sealed interface TestConnectionUiState {
     data class Success(val modelId: String) : TestConnectionUiState
     data class Error(val message: String) : TestConnectionUiState
 }
+
+data class VaultStatusMessage(
+    val message: String,
+    val isError: Boolean = false,
+)
 
 data class SettingsUiState(
     val apiKeyStatus: ApiKeyStatus = ApiKeyStatus(),
@@ -46,6 +74,17 @@ data class SettingsUiState(
     val testConnectionState: TestConnectionUiState = TestConnectionUiState.Idle,
     val cloudByokUsage: AiUsageSummary = AiUsageSummary(),
     val clearKeyInputEventId: Long? = null,
+    val nanoAvailabilityState: NanoAvailabilityState = NanoAvailabilityState.Checking,
+    val onDeviceNanoUsage: AiUsageSummary = AiUsageSummary(),
+    val isVaultBusy: Boolean = false,
+    val vaultStatusMessage: VaultStatusMessage? = null,
+    val activeGoal: ActiveGoal? = null,
+    val profilePreferences: UserProfilePreferences = UserProfilePreferences(),
+    val latestWeightKg: Double? = null,
+    val goalFeedbackMessage: String? = null,
+    val goalFeedbackIsError: Boolean = false,
+    val todayDate: LocalDate = LocalDate.now(),
+    val isLoaded: Boolean = true,
 )
 
 class SettingsViewModel(
@@ -54,49 +93,99 @@ class SettingsViewModel(
     private val userPreferencesStore: UserPreferencesStore,
     private val geminiCloudClient: GeminiCloudClient,
     private val aiUsageRepository: AiUsageRepository,
+    private val geminiNanoClient: GeminiNanoClient? = null,
+    private val backupManager: WalSafeSqliteBackupManager? = null,
+    private val jsonCsvExporter: JsonCsvExporter? = null,
+    initialStatusMessage: String? = null,
+    private val goalRepository: GoalRepository? = null,
+    private val weightRepository: WeightRepository? = null,
+    private val saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
+    private val todayProvider: () -> LocalDate = LocalDate::now,
 ) : ViewModel() {
 
-    private val customModelDraftFlow: StateFlow<String> = savedStateHandle.getStateFlow(
+    private val customModelDraftOverrideFlow: StateFlow<String?> = savedStateHandle.getStateFlow(
         key = KEY_CUSTOM_MODEL_DRAFT,
-        initialValue = "",
+        initialValue = null,
     )
-    private val isCustomSelectedDraftFlow: StateFlow<Boolean> = savedStateHandle.getStateFlow(
+    private val isCustomSelectedOverrideFlow: StateFlow<Boolean?> = savedStateHandle.getStateFlow(
         key = KEY_IS_CUSTOM_SELECTED_DRAFT,
-        initialValue = false,
+        initialValue = null,
     )
 
     private val customModelErrorFlow = MutableStateFlow<String?>(null)
     private val keyFeedbackFlow = MutableStateFlow<Pair<String, Boolean>?>(null)
     private val testConnectionStateFlow = MutableStateFlow<TestConnectionUiState>(TestConnectionUiState.Idle)
     private val clearKeyInputEventIdFlow = MutableStateFlow<Long?>(null)
+    private val isVaultBusyFlow = MutableStateFlow(false)
+    private val goalFeedbackFlow = MutableStateFlow<Pair<String, Boolean>?>(null)
+    private val todayDate: LocalDate = todayProvider()
+    private val todayIso: String = todayDate.toString()
+    private val vaultStatusFlow = MutableStateFlow<VaultStatusMessage?>(
+        initialStatusMessage
+            ?.takeIf { it.isNotBlank() && savedStateHandle.get<Boolean>(KEY_INITIAL_STATUS_DISMISSED) != true }
+            ?.let { VaultStatusMessage(message = it, isError = false) },
+    )
+    private val fallbackNanoAvailabilityFlow: StateFlow<NanoAvailabilityState> = MutableStateFlow(
+        NanoAvailabilityState.Unavailable("On-device Gemini Nano is not available on this device."),
+    )
+    private val nanoAvailabilityFlow: StateFlow<NanoAvailabilityState> =
+        geminiNanoClient?.availabilityState ?: fallbackNanoAvailabilityFlow
+
     private val eventIdGenerator = AtomicLong(0L)
     private val testConnectionToken = AtomicLong(0L)
     private var testConnectionJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            val prefs = userPreferencesStore.aiPreferences.first()
-            if (!savedStateHandle.contains(KEY_CUSTOM_MODEL_DRAFT)) {
-                savedStateHandle[KEY_CUSTOM_MODEL_DRAFT] = prefs.customModelId
-            }
-            if (!savedStateHandle.contains(KEY_IS_CUSTOM_SELECTED_DRAFT)) {
-                savedStateHandle[KEY_IS_CUSTOM_SELECTED_DRAFT] = prefs.useCustomModel
+        if (geminiNanoClient != null) {
+            viewModelScope.launch {
+                geminiNanoClient.refreshStatus()
             }
         }
     }
 
     private data class DraftState(
-        val customModelDraft: String,
-        val isCustomSelected: Boolean,
+        val customModelDraftOverride: String?,
+        val isCustomSelectedOverride: Boolean?,
         val customModelError: String?,
         val keyFeedback: Pair<String, Boolean>?,
         val testConnectionState: TestConnectionUiState,
         val clearKeyInputEventId: Long?,
     )
 
+    private data class VaultAndNanoState(
+        val isVaultBusy: Boolean,
+        val vaultStatusMessage: VaultStatusMessage?,
+        val nanoAvailabilityState: NanoAvailabilityState,
+        val activeGoal: ActiveGoal?,
+        val profilePreferences: UserProfilePreferences,
+        val latestWeightKg: Double?,
+        val goalFeedback: Pair<String, Boolean>?,
+    )
+
+    private val goalStateFlow = combine(
+        goalRepository?.observeActiveGoal(todayIso) ?: flowOf(null),
+        userPreferencesStore.profilePreferences,
+        weightRepository?.observeLatestWeightAsOf(todayIso)?.map { it?.weightKg } ?: flowOf(null),
+        goalFeedbackFlow,
+    ) { activeGoal, profilePrefs, latestWeightKg, goalFeedback ->
+        GoalSnapshot(
+            activeGoal = activeGoal,
+            profilePreferences = profilePrefs,
+            latestWeightKg = latestWeightKg,
+            goalFeedback = goalFeedback,
+        )
+    }
+
+    private data class GoalSnapshot(
+        val activeGoal: ActiveGoal?,
+        val profilePreferences: UserProfilePreferences,
+        val latestWeightKg: Double?,
+        val goalFeedback: Pair<String, Boolean>?,
+    )
+
     private val transientDraftFlow = combine(
-        customModelDraftFlow,
-        isCustomSelectedDraftFlow,
+        customModelDraftOverrideFlow,
+        isCustomSelectedOverrideFlow,
         customModelErrorFlow,
         keyFeedbackFlow,
         testConnectionStateFlow,
@@ -104,8 +193,8 @@ class SettingsViewModel(
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         DraftState(
-            customModelDraft = values[0] as String,
-            isCustomSelected = values[1] as Boolean,
+            customModelDraftOverride = values[0] as String?,
+            isCustomSelectedOverride = values[1] as Boolean?,
             customModelError = values[2] as String?,
             keyFeedback = values[3] as Pair<String, Boolean>?,
             testConnectionState = values[4] as TestConnectionUiState,
@@ -113,32 +202,363 @@ class SettingsViewModel(
         )
     }
 
+    private val usagePairFlow = combine(
+        aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK),
+        aiUsageRepository.observeUsage(AiSource.ON_DEVICE_NANO),
+    ) { cloudByokUsage, onDeviceNanoUsage ->
+        cloudByokUsage to onDeviceNanoUsage
+    }
+
+    private val vaultAndNanoFlow = combine(
+        isVaultBusyFlow,
+        vaultStatusFlow,
+        nanoAvailabilityFlow,
+        goalStateFlow,
+    ) { isVaultBusy, vaultStatus, nanoAvailability, goalSnapshot ->
+        VaultAndNanoState(
+            isVaultBusy = isVaultBusy,
+            vaultStatusMessage = vaultStatus,
+            nanoAvailabilityState = nanoAvailability,
+            activeGoal = goalSnapshot.activeGoal,
+            profilePreferences = goalSnapshot.profilePreferences,
+            latestWeightKg = goalSnapshot.latestWeightKg,
+            goalFeedback = goalSnapshot.goalFeedback,
+        )
+    }
+
     val uiState: StateFlow<SettingsUiState> = combine(
         apiKeyStore.status,
         userPreferencesStore.aiPreferences,
-        aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK),
+        usagePairFlow,
         transientDraftFlow,
-    ) { keyStatus, aiPrefs, usage, draft ->
+        vaultAndNanoFlow,
+    ) { keyStatus, aiPrefs, usagePair, draft, vaultAndNano ->
         SettingsUiState(
             apiKeyStatus = keyStatus,
             aiPreferences = aiPrefs,
-            customModelDraft = draft.customModelDraft,
-            isCustomModelOptionSelected = draft.isCustomSelected,
+            customModelDraft = draft.customModelDraftOverride ?: aiPrefs.customModelId,
+            isCustomModelOptionSelected = draft.isCustomSelectedOverride ?: aiPrefs.useCustomModel,
             customModelError = draft.customModelError,
             keyFeedbackMessage = draft.keyFeedback?.first,
             keyFeedbackIsError = draft.keyFeedback?.second ?: false,
             testConnectionState = draft.testConnectionState,
-            cloudByokUsage = usage,
+            cloudByokUsage = usagePair.first,
             clearKeyInputEventId = draft.clearKeyInputEventId,
+            nanoAvailabilityState = vaultAndNano.nanoAvailabilityState,
+            onDeviceNanoUsage = usagePair.second,
+            isVaultBusy = vaultAndNano.isVaultBusy,
+            vaultStatusMessage = vaultAndNano.vaultStatusMessage,
+            activeGoal = vaultAndNano.activeGoal,
+            profilePreferences = vaultAndNano.profilePreferences,
+            latestWeightKg = vaultAndNano.latestWeightKg,
+            goalFeedbackMessage = vaultAndNano.goalFeedback?.first,
+            goalFeedbackIsError = vaultAndNano.goalFeedback?.second ?: false,
+            todayDate = todayDate,
+            isLoaded = true,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = SettingsUiState(
-            customModelDraft = customModelDraftFlow.value,
-            isCustomModelOptionSelected = isCustomSelectedDraftFlow.value,
+            nanoAvailabilityState = nanoAvailabilityFlow.value,
+            vaultStatusMessage = vaultStatusFlow.value,
+            todayDate = todayDate,
+            isLoaded = false,
         ),
     )
+
+    fun saveGoalPlan(input: GoalCalculationInput) {
+        val resolvedUseCase = saveGoalPlanUseCase ?: run {
+            val gRepo = goalRepository
+            val wRepo = weightRepository
+            if (gRepo != null && wRepo != null) {
+                SaveGoalPlanUseCase(
+                    calculateGoalPlanUseCase = CalculateGoalPlanUseCase(),
+                    goalRepository = gRepo,
+                    weightRepository = wRepo,
+                    userPreferencesStore = userPreferencesStore,
+                )
+            } else {
+                null
+            }
+        }
+        if (resolvedUseCase == null) {
+            goalFeedbackFlow.value = "Goal storage is unavailable." to true
+            return
+        }
+        viewModelScope.launch {
+            try {
+                when (val result = resolvedUseCase(input)) {
+                    is GoalCalculationResult.Success -> {
+                        goalFeedbackFlow.value =
+                            "Daily goal saved: ${result.plan.kcalTarget} kcal/day." to false
+                    }
+
+                    is GoalCalculationResult.Invalid -> {
+                        val message = when (val err = result.error) {
+                            is GoalValidationError.NonPositiveCalorieTarget ->
+                                "Calculated target (${err.computedKcal} kcal/day) must be above 0."
+                            GoalValidationError.InvalidBodyMetrics ->
+                                "Enter valid age, weight, and height values."
+                            GoalValidationError.InvalidTimeframeParameters ->
+                                "Enter a valid weight change and timeframe in weeks."
+                            GoalValidationError.InvalidMacros ->
+                                "Enter valid non-negative macro gram targets."
+                        }
+                        goalFeedbackFlow.value = message to true
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                goalFeedbackFlow.value = (e.message ?: "Could not save daily goal.") to true
+            }
+        }
+    }
+
+    fun dismissGoalFeedback() {
+        goalFeedbackFlow.value = null
+    }
+
+    fun setAiRoutingMode(mode: AiRoutingMode) {
+        viewModelScope.launch {
+            try {
+                userPreferencesStore.setAiRoutingMode(mode)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                keyFeedbackFlow.value = (e.message ?: "Could not update AI routing mode.") to true
+            }
+        }
+    }
+
+    fun refreshNanoStatus() {
+        val client = geminiNanoClient ?: return
+        viewModelScope.launch {
+            client.refreshStatus()
+        }
+    }
+
+    fun startNanoDownload() {
+        geminiNanoClient?.startDownload()
+    }
+
+    fun backupSqlite(uri: Uri) {
+        val manager = backupManager ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("SQLite backup manager is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = manager.exportSqliteBackup(uri)) {
+                BackupResult.Success -> VaultStatusMessage(
+                    message = "SQLite database backed up successfully (BYOK keys excluded).",
+                    isError = false,
+                )
+                is BackupResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    internal fun backupSqliteToStream(output: OutputStream) {
+        val manager = backupManager ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("SQLite backup manager is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = manager.exportSqliteBackupToStream(output)) {
+                BackupResult.Success -> VaultStatusMessage(
+                    message = "SQLite database backed up successfully (BYOK keys excluded).",
+                    isError = false,
+                )
+                is BackupResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun restoreSqlite(uri: Uri) {
+        val manager = backupManager ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("SQLite backup manager is unavailable.", isError = true)
+            return
+        }
+        savedStateHandle[KEY_INITIAL_STATUS_DISMISSED] = false
+        runVaultAction {
+            when (val result = manager.restoreSqliteBackup(uri)) {
+                RestoreResult.Success -> VaultStatusMessage(
+                    message = "Database restored. BYOK API keys remain separate and unchanged.",
+                    isError = false,
+                )
+                is RestoreResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    internal fun restoreSqliteFromStream(input: InputStream) {
+        val manager = backupManager ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("SQLite backup manager is unavailable.", isError = true)
+            return
+        }
+        savedStateHandle[KEY_INITIAL_STATUS_DISMISSED] = false
+        runVaultAction {
+            when (val result = manager.restoreSqliteBackupFromStream(input)) {
+                RestoreResult.Success -> VaultStatusMessage(
+                    message = "Database restored. BYOK API keys remain separate and unchanged.",
+                    isError = false,
+                )
+                is RestoreResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun exportJson(uri: Uri) {
+        val exporter = jsonCsvExporter ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("JSON/CSV exporter is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = exporter.exportJsonBackup(uri)) {
+                ExportResult.Success -> VaultStatusMessage(
+                    message = "Key-free JSON export saved.",
+                    isError = false,
+                )
+                is ExportResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    internal fun exportJsonToStream(output: OutputStream) {
+        val exporter = jsonCsvExporter ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("JSON/CSV exporter is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = exporter.exportJsonBackupToStream(output)) {
+                ExportResult.Success -> VaultStatusMessage(
+                    message = "Key-free JSON export saved.",
+                    isError = false,
+                )
+                is ExportResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun exportDiaryCsv(uri: Uri) {
+        val exporter = jsonCsvExporter ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("JSON/CSV exporter is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = exporter.exportDiaryCsv(uri)) {
+                ExportResult.Success -> VaultStatusMessage(
+                    message = "Diary CSV exported.",
+                    isError = false,
+                )
+                is ExportResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    internal fun exportDiaryCsvToWriter(writer: Writer) {
+        val exporter = jsonCsvExporter ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("JSON/CSV exporter is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = exporter.exportDiaryCsvToWriter(writer)) {
+                ExportResult.Success -> VaultStatusMessage(
+                    message = "Diary CSV exported.",
+                    isError = false,
+                )
+                is ExportResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun exportWeightCsv(uri: Uri) {
+        val exporter = jsonCsvExporter ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("JSON/CSV exporter is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = exporter.exportWeightCsv(uri)) {
+                ExportResult.Success -> VaultStatusMessage(
+                    message = "Weight CSV exported.",
+                    isError = false,
+                )
+                is ExportResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    internal fun exportWeightCsvToWriter(writer: Writer) {
+        val exporter = jsonCsvExporter ?: run {
+            vaultStatusFlow.value = VaultStatusMessage("JSON/CSV exporter is unavailable.", isError = true)
+            return
+        }
+        runVaultAction {
+            when (val result = exporter.exportWeightCsvToWriter(writer)) {
+                ExportResult.Success -> VaultStatusMessage(
+                    message = "Weight CSV exported.",
+                    isError = false,
+                )
+                is ExportResult.Failure -> VaultStatusMessage(
+                    message = result.message,
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun dismissVaultMessage() {
+        vaultStatusFlow.value = null
+        savedStateHandle[KEY_INITIAL_STATUS_DISMISSED] = true
+    }
+
+    private fun runVaultAction(block: suspend () -> VaultStatusMessage) {
+        if (isVaultBusyFlow.value) return
+        isVaultBusyFlow.value = true
+        vaultStatusFlow.value = null
+        viewModelScope.launch {
+            try {
+                vaultStatusFlow.value = block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                vaultStatusFlow.value = VaultStatusMessage(
+                    message = t.message?.takeIf { it.isNotBlank() } ?: "Vault operation failed.",
+                    isError = true,
+                )
+            } finally {
+                isVaultBusyFlow.value = false
+            }
+        }
+    }
 
     fun saveApiKey(rawKey: String) {
         val trimmed = rawKey.trim()
@@ -276,7 +696,7 @@ class SettingsViewModel(
     }
 
     fun applyCustomModel() {
-        val candidate = customModelDraftFlow.value.trim()
+        val candidate = (customModelDraftOverrideFlow.value ?: uiState.value.customModelDraft).trim()
         if (!AiModelValidation.isValidModelId(candidate)) {
             customModelErrorFlow.value =
                 "Enter a valid model ID (letters, numbers, '.', '_', '-', up to 128 chars)."
@@ -326,12 +746,21 @@ class SettingsViewModel(
     companion object {
         const val KEY_CUSTOM_MODEL_DRAFT = "settings_custom_model_draft"
         const val KEY_IS_CUSTOM_SELECTED_DRAFT = "settings_is_custom_selected_draft"
+        const val KEY_INITIAL_STATUS_DISMISSED = "settings_initial_status_dismissed"
 
         fun factory(
             apiKeyStore: ApiKeyStore,
             userPreferencesStore: UserPreferencesStore,
             geminiCloudClient: GeminiCloudClient,
             aiUsageRepository: AiUsageRepository,
+            geminiNanoClient: GeminiNanoClient? = null,
+            backupManager: WalSafeSqliteBackupManager? = null,
+            jsonCsvExporter: JsonCsvExporter? = null,
+            initialStatusMessage: String? = null,
+            goalRepository: GoalRepository? = null,
+            weightRepository: WeightRepository? = null,
+            saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
+            todayProvider: () -> LocalDate = LocalDate::now,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -348,6 +777,14 @@ class SettingsViewModel(
                     userPreferencesStore = userPreferencesStore,
                     geminiCloudClient = geminiCloudClient,
                     aiUsageRepository = aiUsageRepository,
+                    geminiNanoClient = geminiNanoClient,
+                    backupManager = backupManager,
+                    jsonCsvExporter = jsonCsvExporter,
+                    initialStatusMessage = initialStatusMessage,
+                    goalRepository = goalRepository,
+                    weightRepository = weightRepository,
+                    saveGoalPlanUseCase = saveGoalPlanUseCase,
+                    todayProvider = todayProvider,
                 ) as T
             }
         }

@@ -1,0 +1,76 @@
+<resources>
+    <string name="goal_section_heading">Daily calorie goal</string>
+    <string name="goal_set_cta">Set daily goal</string>
+    <string name="goal_edit_cta">Edit goal</string>
+    <string name="goal_empty_summary">Calculate a daily target from a weight goal (like losing 5 kg in 10 weeks) or set a manual daily calorie limit.</string>
+    <string name="goal_sheet_title">Daily calorie goal</string>
+    <string name="goal_sheet_subtitle">Effective from today; past diary days keep their historical targets.</string>
+    <string name="goal_save_cta">Save goal</string>
+    <string name="goal_cancel_cta">Cancel</string>
+    <string name="goal_saved_feedback">Daily goal saved: %1$d kcal/day.</string>
+
+    <string name="goal_mode_timeframe">Goal calculator</string>
+    <string name="goal_mode_manual">Manual target</string>
+
+    <string name="goal_direction_heading">Goal direction</string>
+    <string name="goal_direction_lose">Lose</string>
+    <string name="goal_direction_maintain">Maintain</string>
+    <string name="goal_direction_gain">Gain</string>
+
+    <string name="goal_target_change_label">Weight change</string>
+    <string name="goal_target_change_placeholder">5.0</string>
+    <string name="goal_timeframe_weeks_label">Timeframe</string>
+    <string name="goal_timeframe_weeks_placeholder">10</string>
+
+    <string name="goal_body_metrics_heading">Body metrics</string>
+    <string name="goal_sex_male">Male</string>
+    <string name="goal_sex_female">Female</string>
+    <string name="goal_age_label">Age</string>
+    <string name="goal_weight_label">Weight</string>
+    <string name="goal_height_label">Height</string>
+    <string name="goal_unit_years">yrs</string>
+    <string name="goal_unit_kg">kg</string>
+    <string name="goal_unit_cm">cm</string>
+    <string name="goal_unit_weeks">weeks</string>
+    <string name="goal_unit_grams">g</string>
+    <string name="goal_error_age_range">Age must be between 1 and 120 years.</string>
+    <string name="goal_error_weight_range">Weight must be between 1 and 700 kg.</string>
+    <string name="goal_error_height_range">Height must be between 50 and 300 cm.</string>
+    <string name="goal_error_change_range">Enter a weight change above 0 kg.</string>
+    <string name="goal_error_weeks_range">Enter at least 1 week.</string>
+
+    <string name="goal_activity_heading">Activity level</string>
+    <string name="goal_activity_sedentary_title">Sedentary</string>
+    <string name="goal_activity_sedentary_summary">Desk job, little or no regular exercise (1.2×)</string>
+    <string name="goal_activity_light_title">Light</string>
+    <string name="goal_activity_light_summary">Light workouts or sports 1–3 days/week (1.375×)</string>
+    <string name="goal_activity_moderate_title">Moderate</string>
+    <string name="goal_activity_moderate_summary">Moderate exercise 3–5 days/week (1.55×)</string>
+    <string name="goal_activity_active_title">Active</string>
+    <string name="goal_activity_active_summary">Hard training 6–7 days/week (1.725×)</string>
+
+    <string name="goal_manual_kcal_label">Daily calories</string>
+    <string name="goal_manual_kcal_placeholder">e.g., 1800</string>
+    <string name="goal_macro_split_heading">Macro targets</string>
+    <string name="goal_macro_preset_balanced">Balanced</string>
+    <string name="goal_macro_preset_high_protein">High protein</string>
+    <string name="goal_macro_preset_custom">Custom</string>
+    <string name="goal_customize_macros_title">Customize macro targets</string>
+    <string name="goal_customize_macros_summary">Override auto-calculated protein, carbs, and fat grams.</string>
+    <string name="goal_protein_label">Protein</string>
+    <string name="goal_carbs_label">Carbs</string>
+    <string name="goal_fat_label">Fat</string>
+
+    <string name="goal_preview_incomplete_timeframe">Enter age, weight, height, and timeframe to calculate your daily calorie target.</string>
+    <string name="goal_preview_incomplete_manual">Enter a daily calorie target (1 kcal or higher) to preview macros.</string>
+    <string name="goal_preview_invalid_metrics">Check age (1–120), weight (1–700 kg), and height (50–300 cm).</string>
+    <string name="goal_preview_invalid_timeframe">Enter a positive weight change (kg) and at least 1 week.</string>
+    <string name="goal_preview_invalid_macros">Enter valid non-negative gram values for protein, carbs, and fat.</string>
+    <string name="goal_preview_non_positive">This plan calculates %1$d kcal/day. Extend your timeframe or reduce the weight change so daily calories stay above 0.</string>
+    <string name="goal_warning_low_kcal">Target (%1$d kcal/day) is below the recommended %2$d kcal/day minimum.</string>
+    <string name="goal_warning_rapid_loss">Losing %1$.2f kg/week is faster than the recommended 1.0 kg/week pace.</string>
+    <string name="goal_warning_use_weeks_cta">Use %1$d weeks</string>
+
+    <string name="goal_mode_badge_timeframe">Timeframe plan</string>
+    <string name="goal_mode_badge_manual">Manual target</string>
+</resources>
