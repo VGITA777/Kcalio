@@ -536,6 +536,18 @@ class GeminiNanoClient(
                 ) {
                     return "Gemini Nano returned invalid macro values for '${item.name}'."
                 }
+                val servingQty = item.servingQuantity
+                if (servingQty != null &&
+                    (!servingQty.isFinite() ||
+                        servingQty <= 0.0 ||
+                        servingQty > ValidationGuards.MAX_DOMAIN_REAL)
+                ) {
+                    return "Gemini Nano returned an invalid serving quantity for '${item.name}'."
+                }
+                val servingUnit = item.servingUnit
+                if (servingUnit != null && '\u0000' in servingUnit) {
+                    return "Gemini Nano returned an invalid serving unit for '${item.name}'."
+                }
             }
             return null
         }

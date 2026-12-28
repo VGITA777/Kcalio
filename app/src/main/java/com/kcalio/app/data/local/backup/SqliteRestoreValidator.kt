@@ -153,10 +153,11 @@ class SqliteRestoreValidator(
         }
 
         // Schema user_version check
+        val expectedUserVersion = UserDatabaseHolder.USER_DB_SCHEMA_VERSION.toLong()
         val userVersion = conn.querySingleLong("PRAGMA user_version;")
-        if (userVersion !in 1L..UserDatabaseHolder.USER_DB_SCHEMA_VERSION.toLong()) {
+        if (userVersion != expectedUserVersion) {
             return SqliteValidationResult.Invalid(
-                "Unsupported schema user_version $userVersion (expected 1..${UserDatabaseHolder.USER_DB_SCHEMA_VERSION}).",
+                "Unsupported schema user_version $userVersion (expected $expectedUserVersion).",
             )
         }
 
@@ -278,7 +279,7 @@ class SqliteRestoreValidator(
             )
         }
 
-        // Reject WITHOUT ROWID on any of the 9 base tables
+        // Reject WITHOUT ROWID on any of the 11 base tables
         val tablesByName = tables.associateBy { it.name }
         for (baseTable in EXPECTED_BASE_TABLES.keys) {
             val tableSql = tablesByName[baseTable]?.sql.orEmpty()
@@ -478,9 +479,9 @@ class SqliteRestoreValidator(
 
         for ((indexName, expectedSpec) in EXPECTED_INDEXES) {
             val (actualTable, actualUnique) = foundSecondaryIndexes.getValue(indexName)
-            if (actualTable != expectedSpec.tableName || actualUnique) {
+            if (actualTable != expectedSpec.tableName || actualUnique != expectedSpec.unique) {
                 return SqliteValidationResult.Invalid(
-                    "Index '$indexName' metadata mismatch (table=$actualTable, unique=$actualUnique).",
+                    "Index '$indexName' metadata mismatch (table=$actualTable, unique=$actualUnique, expectedUnique=${expectedSpec.unique}).",
                 )
             }
             val keyCols = mutableListOf<Triple<Long, String, Boolean>>()
@@ -617,6 +618,15 @@ class SqliteRestoreValidator(
             )
         }
 
+        val badFoodLogPortion = conn.prepare(FOOD_LOG_PORTIONS_CHECK_SQL).use { stmt ->
+            stmt.step()
+        }
+        if (badFoodLogPortion) {
+            return SqliteValidationResult.Invalid(
+                "food_log_portions cross-table invariant check (§6.3) failed.",
+            )
+        }
+
         return null
     }
 
@@ -678,6 +688,7 @@ class SqliteRestoreValidator(
     private data class ExpectedIndex(
         val tableName: String,
         val columns: List<Pair<String, Boolean>>,
+        val unique: Boolean = false,
     )
 
     companion object {
@@ -707,6 +718,7 @@ class SqliteRestoreValidator(
 
         private val AUTOINCREMENT_TABLES = setOf(
             "custom_foods",
+            "custom_food_portions",
             "food_logs",
             "ai_usage_logs",
         )
@@ -722,11 +734,13 @@ class SqliteRestoreValidator(
 
         private val REQUIRED_TABLES = setOf(
             "custom_foods",
+            "custom_food_portions",
             "custom_foods_fts",
             "catalog_favorites",
             "food_logs",
             "food_log_catalog_sources",
             "food_log_custom_sources",
+            "food_log_portions",
             "daily_goals",
             "daily_goal_timeframe_plans",
             "weight_logs",
@@ -752,12 +766,18 @@ class SqliteRestoreValidator(
                 ExpectedColumn("protein_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
                 ExpectedColumn("carbs_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
                 ExpectedColumn("fat_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
-                ExpectedColumn("default_serving_label", "TEXT", notNull = true, pk = 0, defaultValue = "'100g'"),
-                ExpectedColumn("default_serving_grams", "REAL", notNull = true, pk = 0, defaultValue = "100.0"),
                 ExpectedColumn("is_favorite", "INTEGER", notNull = true, pk = 0, defaultValue = "0"),
                 ExpectedColumn("created_at", "INTEGER", notNull = true, pk = 0, defaultValue = null),
                 ExpectedColumn("updated_at", "INTEGER", notNull = true, pk = 0, defaultValue = null),
                 ExpectedColumn("deleted_at", "INTEGER", notNull = false, pk = 0, defaultValue = null),
+            ),
+            "custom_food_portions" to listOf(
+                ExpectedColumn("id", "INTEGER", notNull = true, pk = 1, defaultValue = null),
+                ExpectedColumn("custom_food_id", "INTEGER", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("unit_label", "TEXT", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("grams_per_unit", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("default_quantity", "REAL", notNull = true, pk = 0, defaultValue = "1.0"),
+                ExpectedColumn("sort_order", "INTEGER", notNull = true, pk = 0, defaultValue = "0"),
             ),
             "catalog_favorites" to listOf(
                 ExpectedColumn("catalog_food_id", "INTEGER", notNull = true, pk = 1, defaultValue = null),
@@ -786,6 +806,11 @@ class SqliteRestoreValidator(
             "food_log_custom_sources" to listOf(
                 ExpectedColumn("food_log_id", "INTEGER", notNull = true, pk = 1, defaultValue = null),
                 ExpectedColumn("custom_food_id", "INTEGER", notNull = true, pk = 0, defaultValue = null),
+            ),
+            "food_log_portions" to listOf(
+                ExpectedColumn("food_log_id", "INTEGER", notNull = true, pk = 1, defaultValue = null),
+                ExpectedColumn("quantity", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("unit_label", "TEXT", notNull = true, pk = 0, defaultValue = null),
             ),
             "daily_goals" to listOf(
                 ExpectedColumn("effective_date_iso", "TEXT", notNull = true, pk = 1, defaultValue = null),
@@ -817,9 +842,11 @@ class SqliteRestoreValidator(
         )
 
         private val EXPECTED_FOREIGN_KEYS = setOf(
+            ExpectedForeignKey("custom_food_portions", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
             ExpectedForeignKey("food_log_catalog_sources", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
             ExpectedForeignKey("food_log_custom_sources", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
             ExpectedForeignKey("food_log_custom_sources", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
+            ExpectedForeignKey("food_log_portions", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
             ExpectedForeignKey("daily_goal_timeframe_plans", "daily_goals", "effective_date_iso", "effective_date_iso", "NO ACTION", "CASCADE"),
         )
 
@@ -827,6 +854,11 @@ class SqliteRestoreValidator(
             "idx_custom_foods_active_favorite" to ExpectedIndex(
                 tableName = "custom_foods",
                 columns = listOf("deleted_at" to false, "is_favorite" to true, "name" to false),
+            ),
+            "idx_custom_food_portions_food_sort" to ExpectedIndex(
+                tableName = "custom_food_portions",
+                columns = listOf("custom_food_id" to false, "sort_order" to false),
+                unique = true,
             ),
             "idx_food_logs_active_date" to ExpectedIndex(
                 tableName = "food_logs",
@@ -862,6 +894,9 @@ class SqliteRestoreValidator(
         private fun nonBlankText(col: String): String =
             "typeof($col) = 'text' AND length(trim($col, char(9, 10, 11, 12, 13, 32))) > 0"
 
+        private fun nonBlankUnitNotGram(col: String): String =
+            "${nonBlankText(col)} AND lower(trim($col, char(9, 10, 11, 12, 13, 32))) != 'g'"
+
         private fun isPositiveInt(col: String): String =
             "typeof($col) = 'integer' AND $col > 0"
 
@@ -880,12 +915,18 @@ class SqliteRestoreValidator(
                 isFiniteRange("protein_per_100g", "0.0"),
                 isFiniteRange("carbs_per_100g", "0.0"),
                 isFiniteRange("fat_per_100g", "0.0"),
-                nonBlankText("default_serving_label"),
-                isFiniteRange("default_serving_grams", "0.1"),
                 isBooleanInt("is_favorite"),
                 isNonNegInt("created_at"),
                 isNonNegInt("updated_at"),
                 "(deleted_at IS NULL OR (typeof(deleted_at) = 'integer' AND deleted_at >= 0))",
+            ).joinToString(" AND "),
+            "custom_food_portions" to listOf(
+                isPositiveInt("id"),
+                isPositiveInt("custom_food_id"),
+                nonBlankUnitNotGram("unit_label"),
+                isFiniteRange("grams_per_unit", "0.1"),
+                isFiniteGreaterThanZero("default_quantity"),
+                isNonNegInt("sort_order"),
             ).joinToString(" AND "),
             "catalog_favorites" to listOf(
                 isPositiveInt("catalog_food_id"),
@@ -914,6 +955,11 @@ class SqliteRestoreValidator(
             "food_log_custom_sources" to listOf(
                 isPositiveInt("food_log_id"),
                 isPositiveInt("custom_food_id"),
+            ).joinToString(" AND "),
+            "food_log_portions" to listOf(
+                isPositiveInt("food_log_id"),
+                isFiniteGreaterThanZero("quantity"),
+                nonBlankUnitNotGram("unit_label"),
             ).joinToString(" AND "),
             "daily_goals" to listOf(
                 isIsoDate("effective_date_iso"),
@@ -983,6 +1029,25 @@ class SqliteRestoreValidator(
                 )
                 OR (g.goal_mode = 'TIMEFRAME_PLAN' AND g.goal_direction = 'MAINTAIN' AND p.effective_date_iso IS NULL)
                 OR (g.goal_mode = 'MANUAL' AND g.goal_direction IN ('LOSE', 'MAINTAIN', 'GAIN') AND p.effective_date_iso IS NULL)
+            ) IS NOT 1;
+        """.trimIndent()
+
+        private val FOOD_LOG_PORTIONS_CHECK_SQL = """
+            SELECT flp.food_log_id
+            FROM food_log_portions flp
+            LEFT JOIN food_logs fl ON fl.id = flp.food_log_id
+            WHERE (
+                fl.id IS NOT NULL
+                AND typeof(flp.food_log_id) = 'integer'
+                AND flp.food_log_id > 0
+                AND typeof(flp.quantity) IN ('integer', 'real')
+                AND flp.quantity != 9e999
+                AND flp.quantity != -9e999
+                AND flp.quantity > 0.0
+                AND flp.quantity <= 1e9
+                AND typeof(flp.unit_label) = 'text'
+                AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
             ) IS NOT 1;
         """.trimIndent()
     }

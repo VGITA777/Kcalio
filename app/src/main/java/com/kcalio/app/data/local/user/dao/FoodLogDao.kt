@@ -8,6 +8,7 @@ import androidx.room3.Query
 import com.kcalio.app.data.local.user.entity.FoodLogCatalogSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogCustomSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogEntity
+import com.kcalio.app.data.local.user.entity.FoodLogPortionEntity
 import kotlinx.coroutines.flow.Flow
 
 data class FoodLogWithSourceRow(
@@ -37,6 +38,10 @@ data class FoodLogWithSourceRow(
     val catalogFoodId: Long?,
     @ColumnInfo(name = "custom_food_id")
     val customFoodId: Long?,
+    @ColumnInfo(name = "portion_quantity")
+    val portionQuantity: Double?,
+    @ColumnInfo(name = "portion_unit")
+    val portionUnit: String?,
     @ColumnInfo(name = "created_at")
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
@@ -95,11 +100,14 @@ interface FoodLogDao {
             fl.notes,
             flcat.catalog_food_id,
             flcust.custom_food_id,
+            flp.quantity AS portion_quantity,
+            flp.unit_label AS portion_unit,
             fl.created_at,
             fl.updated_at
         FROM food_logs fl
         LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
         LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+        LEFT JOIN food_log_portions flp ON flp.food_log_id = fl.id
         WHERE fl.deleted_at IS NULL
           AND fl.date_iso = :dateIso
         ORDER BY fl.created_at ASC, fl.id ASC
@@ -123,11 +131,14 @@ interface FoodLogDao {
             fl.notes,
             flcat.catalog_food_id,
             flcust.custom_food_id,
+            flp.quantity AS portion_quantity,
+            flp.unit_label AS portion_unit,
             fl.created_at,
             fl.updated_at
         FROM food_logs fl
         LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
         LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+        LEFT JOIN food_log_portions flp ON flp.food_log_id = fl.id
         WHERE fl.deleted_at IS NULL
           AND fl.date_iso = :dateIso
         ORDER BY fl.created_at ASC, fl.id ASC
@@ -151,11 +162,14 @@ interface FoodLogDao {
             fl.notes,
             flcat.catalog_food_id,
             flcust.custom_food_id,
+            flp.quantity AS portion_quantity,
+            flp.unit_label AS portion_unit,
             fl.created_at,
             fl.updated_at
         FROM food_logs fl
         LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
         LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+        LEFT JOIN food_log_portions flp ON flp.food_log_id = fl.id
         WHERE fl.deleted_at IS NULL
         ORDER BY fl.date_iso ASC, fl.created_at ASC, fl.id ASC
         """
@@ -228,11 +242,17 @@ interface FoodLogDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertCustomSource(entity: FoodLogCustomSourceEntity)
 
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertPortion(entity: FoodLogPortionEntity)
+
     @Query("DELETE FROM food_log_catalog_sources WHERE food_log_id = :foodLogId")
     suspend fun deleteCatalogSourceByLogId(foodLogId: Long)
 
     @Query("DELETE FROM food_log_custom_sources WHERE food_log_id = :foodLogId")
     suspend fun deleteCustomSourceByLogId(foodLogId: Long)
+
+    @Query("DELETE FROM food_log_portions WHERE food_log_id = :foodLogId")
+    suspend fun deletePortionByLogId(foodLogId: Long)
 
     @Query(
         """

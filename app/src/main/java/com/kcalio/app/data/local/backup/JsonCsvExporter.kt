@@ -177,7 +177,17 @@ class JsonCsvExporter(
     private suspend fun buildJsonExportString(): String {
         val profile = userPreferencesStore.getProfilePreferences()
         val aiPrefs = userPreferencesStore.getAiPreferences()
+        val themePrefs = userPreferencesStore.getThemePreferences()
         val customFoods = customFoodDao.getAllActiveOrderedById()
+        val portionsByFoodId = if (customFoods.isEmpty()) {
+            emptyMap()
+        } else {
+            customFoods
+                .map { it.id }
+                .chunked(SQLITE_BIND_CHUNK_SIZE)
+                .flatMap { chunk -> customFoodDao.getPortionsForFoods(chunk) }
+                .groupBy { it.customFoodId }
+        }
         val favorites = catalogFavoriteDao.getAllFavorites()
         val foodLogs = foodLogDao.getAllActiveLogsWithSources()
         val goals = goalDao.getAllGoalsWithTimeframePlans()
@@ -198,6 +208,8 @@ class JsonCsvExporter(
                 useCustomModel = aiPrefs.useCustomModel,
                 customModelId = aiPrefs.customModelId,
                 googleSearchGroundingEnabled = aiPrefs.googleSearchGroundingEnabled,
+                themeMode = themePrefs.mode.name,
+                colorPalette = themePrefs.palette.name,
             ),
             data = ExportedUserData(
                 customFoods = customFoods.map { row ->
@@ -209,8 +221,14 @@ class JsonCsvExporter(
                         proteinPer100g = row.proteinPer100g,
                         carbsPer100g = row.carbsPer100g,
                         fatPer100g = row.fatPer100g,
-                        defaultServingLabel = row.defaultServingLabel,
-                        defaultServingGrams = row.defaultServingGrams,
+                        portions = portionsByFoodId[row.id].orEmpty().map { portion ->
+                            ExportedFoodPortion(
+                                unitLabel = portion.unitLabel,
+                                gramsPerUnit = portion.gramsPerUnit,
+                                defaultQuantity = portion.defaultQuantity,
+                                sortOrder = portion.sortOrder,
+                            )
+                        },
                         isFavorite = row.isFavorite,
                         createdAt = row.createdAt,
                         updatedAt = row.updatedAt,
@@ -237,6 +255,8 @@ class JsonCsvExporter(
                         notes = row.notes,
                         catalogFoodId = row.catalogFoodId,
                         customFoodId = row.customFoodId,
+                        portionQuantity = row.portionQuantity,
+                        portionUnit = row.portionUnit,
                         createdAt = row.createdAt,
                         updatedAt = row.updatedAt,
                     )
@@ -298,6 +318,8 @@ class JsonCsvExporter(
                     row.notes,
                     row.createdAt.toString(),
                     row.updatedAt.toString(),
+                    row.portionQuantity?.toString().orEmpty(),
+                    row.portionUnit.orEmpty(),
                 ),
             )
         }
@@ -349,7 +371,8 @@ class JsonCsvExporter(
     }
 
     companion object {
-        const val JSON_FORMAT_VERSION = 1
+        const val JSON_FORMAT_VERSION = 2
+        private const val SQLITE_BIND_CHUNK_SIZE = 900
         private const val CRLF = "\r\n"
 
         val DIARY_CSV_HEADER = listOf(
@@ -367,6 +390,8 @@ class JsonCsvExporter(
             "notes",
             "created_at",
             "updated_at",
+            "portion_quantity",
+            "portion_unit",
         )
 
         val WEIGHT_CSV_HEADER = listOf(

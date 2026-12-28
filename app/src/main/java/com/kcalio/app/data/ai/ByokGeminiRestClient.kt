@@ -459,6 +459,18 @@ class ByokGeminiRestClient(
             ) {
                 return "Gemini returned invalid macro values for '${item.name}'."
             }
+            val servingQty = item.servingQuantity
+            if (servingQty != null &&
+                (!servingQty.isFinite() ||
+                    servingQty <= 0.0 ||
+                    servingQty > ValidationGuards.MAX_DOMAIN_REAL)
+            ) {
+                return "Gemini returned an invalid serving quantity for '${item.name}'."
+            }
+            val servingUnit = item.servingUnit
+            if (servingUnit != null && '\u0000' in servingUnit) {
+                return "Gemini returned an invalid serving unit for '${item.name}'."
+            }
         }
         return null
     }
@@ -523,7 +535,9 @@ class ByokGeminiRestClient(
         private const val SYSTEM_INSTRUCTION_PROMPT =
             "You are a nutrition estimation assistant. Identify each distinct food item in the meal, " +
                 "estimate portion weight in grams (estimatedGrams > 0), and estimate calories (kcal), " +
-                "proteinG, carbsG, and fatG for that portion. Provide concise assumptions and confidence " +
+                "proteinG, carbsG, and fatG for that portion. When natural for the food, also provide " +
+                "servingQuantity (> 0) and a singular servingUnit (e.g., \"piece\", \"slice\", \"cup\", " +
+                "\"bowl\", \"tbsp\", \"stick\"). Provide concise assumptions and confidence " +
                 "(HIGH, MEDIUM, or LOW). Output strictly matching the JSON schema."
     }
 }

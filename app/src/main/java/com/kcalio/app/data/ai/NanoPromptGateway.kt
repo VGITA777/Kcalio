@@ -266,9 +266,10 @@ class MlKitNanoPromptGateway(
         } else {
             "Identify all foods in this meal photo and estimate portion grams, calories, and macros."
         }
-        return "## Task\nEstimate portion grams, calories, proteinG, carbsG, and fatG for each food item.\n" +
+        return "## Task\nEstimate portion grams, calories, proteinG, carbsG, and fatG for each food item " +
+            "(plus optional servingQuantity and singular servingUnit when natural).\n" +
             "Return ONLY a valid JSON object matching:\n" +
-            "{\"items\":[{\"name\":\"...\",\"estimatedGrams\":100.0,\"kcal\":200.0,\"proteinG\":10.0,\"carbsG\":20.0,\"fatG\":8.0,\"assumptions\":\"...\",\"confidence\":\"MEDIUM\"}]}\n\n" +
+            "{\"items\":[{\"name\":\"...\",\"estimatedGrams\":100.0,\"kcal\":200.0,\"proteinG\":10.0,\"carbsG\":20.0,\"fatG\":8.0,\"servingQuantity\":1.0,\"servingUnit\":\"piece\",\"assumptions\":\"...\",\"confidence\":\"MEDIUM\"}]}\n\n" +
             "<meal>\n$mealInput\n</meal>"
     }
 
@@ -291,12 +292,16 @@ class MlKitNanoPromptGateway(
 
         private const val STRUCTURED_SYSTEM_PROMPT =
             "You are a nutrition estimation assistant. Identify each distinct food item, " +
-                "estimate portion grams (> 0), calories (kcal), proteinG, carbsG, fatG, concise assumptions, " +
+                "estimate portion grams (> 0), calories (kcal), proteinG, carbsG, fatG, optional " +
+                "servingQuantity (> 0) and singular servingUnit (e.g., \"piece\", \"slice\", \"cup\", " +
+                "\"bowl\", \"tbsp\", \"stick\") when natural, concise assumptions, " +
                 "and confidence (HIGH, MEDIUM, or LOW)."
 
         private const val TEXT_JSON_SYSTEM_PROMPT =
             "You are a nutrition estimation assistant. Output ONLY valid JSON with an 'items' array. " +
                 "Each item requires name, estimatedGrams (> 0), kcal, proteinG, carbsG, fatG, assumptions, " +
-                "and confidence (HIGH, MEDIUM, or LOW). No markdown or extra prose."
+                "and confidence (HIGH, MEDIUM, or LOW), plus optional servingQuantity (> 0) and singular " +
+                "servingUnit (e.g., \"piece\", \"slice\", \"cup\", \"bowl\", \"tbsp\", \"stick\") when natural. " +
+                "No markdown or extra prose."
     }
 }

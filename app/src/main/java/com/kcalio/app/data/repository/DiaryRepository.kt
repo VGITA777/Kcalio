@@ -8,12 +8,15 @@ import com.kcalio.app.data.local.user.dao.FoodLogWithSourceRow
 import com.kcalio.app.data.local.user.entity.FoodLogCatalogSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogCustomSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogEntity
+import com.kcalio.app.data.local.user.entity.FoodLogPortionEntity
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionUnitNormalizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -36,6 +39,8 @@ interface DiaryRepository {
         fatG: Double,
         grams: Double = 0.0,
         notes: String = "",
+        portionQuantity: Double? = null,
+        portionUnit: String? = null,
     ): Long
 
     suspend fun logCustomFood(
@@ -44,6 +49,8 @@ interface DiaryRepository {
         customFoodId: Long,
         grams: Double,
         notes: String = "",
+        portionQuantity: Double? = null,
+        portionUnit: String? = null,
     ): Long
 
     suspend fun logCatalogFood(
@@ -53,6 +60,8 @@ interface DiaryRepository {
         grams: Double,
         notes: String = "",
         catalogFoodOverride: CatalogFoodItem? = null,
+        portionQuantity: Double? = null,
+        portionUnit: String? = null,
     ): Long
 
     suspend fun copyYesterdayLogs(targetDate: LocalDate): Int
@@ -107,6 +116,8 @@ class RoomDiaryRepository(
         fatG: Double,
         grams: Double,
         notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
     ): Long {
         val dateIso = ValidationGuards.requireCanonicalDateIso(date.toString(), "date")
         ValidationGuards.requireNonBlankText(foodName, "foodName")
@@ -116,10 +127,11 @@ class RoomDiaryRepository(
         ValidationGuards.requireNonNegativeNutrition(fatG, "fatG")
         ValidationGuards.requireNonNegativeNutrition(grams, "grams")
         ValidationGuards.requireOptionalText(notes, "notes")
+        val normalizedPortion = validateAndNormalizePortion(portionQuantity, portionUnit)
         val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
 
         return database.withWriteTransaction {
-            foodLogDao.insertLog(
+            val logId = foodLogDao.insertLog(
                 FoodLogEntity(
                     dateIso = dateIso,
                     mealSlot = mealSlot.name,
@@ -136,6 +148,16 @@ class RoomDiaryRepository(
                     deletedAt = null,
                 )
             )
+            if (normalizedPortion != null) {
+                foodLogDao.insertPortion(
+                    FoodLogPortionEntity(
+                        foodLogId = logId,
+                        quantity = normalizedPortion.first,
+                        unitLabel = normalizedPortion.second,
+                    )
+                )
+            }
+            logId
         }
     }
 
@@ -145,11 +167,14 @@ class RoomDiaryRepository(
         customFoodId: Long,
         grams: Double,
         notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
     ): Long {
         val dateIso = ValidationGuards.requireCanonicalDateIso(date.toString(), "date")
         ValidationGuards.requirePositiveId(customFoodId, "customFoodId")
         ValidationGuards.requirePositiveGrams(grams, "grams")
         ValidationGuards.requireOptionalText(notes, "notes")
+        val normalizedPortion = validateAndNormalizePortion(portionQuantity, portionUnit)
         val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
 
         return database.withWriteTransaction {
@@ -197,6 +222,15 @@ class RoomDiaryRepository(
                     customFoodId = customFood.id,
                 )
             )
+            if (normalizedPortion != null) {
+                foodLogDao.insertPortion(
+                    FoodLogPortionEntity(
+                        foodLogId = logId,
+                        quantity = normalizedPortion.first,
+                        unitLabel = normalizedPortion.second,
+                    )
+                )
+            }
             logId
         }
     }
@@ -208,11 +242,14 @@ class RoomDiaryRepository(
         grams: Double,
         notes: String,
         catalogFoodOverride: CatalogFoodItem?,
+        portionQuantity: Double?,
+        portionUnit: String?,
     ): Long {
         val dateIso = ValidationGuards.requireCanonicalDateIso(date.toString(), "date")
         ValidationGuards.requirePositiveId(catalogFoodId, "catalogFoodId")
         ValidationGuards.requirePositiveGrams(grams, "grams")
         ValidationGuards.requireOptionalText(notes, "notes")
+        val normalizedPortion = validateAndNormalizePortion(portionQuantity, portionUnit)
         val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
 
         val resolvedFood = if (catalogFoodOverride != null) {
@@ -221,18 +258,33 @@ class RoomDiaryRepository(
             }
             catalogFoodOverride
         } else {
-            val entity = catalogDatabase?.catalogDao()?.getById(catalogFoodId)
+            val row = catalogDatabase?.catalogDao()?.getById(catalogFoodId)
                 ?: throw NoSuchElementException("Catalog food $catalogFoodId not found")
+            val defaultPortions = if (
+                row.defaultUnitLabel != null &&
+                row.defaultGramsPerUnit != null &&
+                row.defaultQuantity != null
+            ) {
+                listOf(
+                    FoodPortion(
+                        unitLabel = row.defaultUnitLabel,
+                        gramsPerUnit = row.defaultGramsPerUnit,
+                        defaultQuantity = row.defaultQuantity,
+                        sortOrder = 0,
+                    )
+                )
+            } else {
+                emptyList()
+            }
             CatalogFoodItem(
-                id = entity.id,
-                name = entity.name,
-                brand = entity.brand,
-                kcalPer100g = entity.kcalPer100g,
-                proteinPer100g = entity.proteinPer100g,
-                carbsPer100g = entity.carbsPer100g,
-                fatPer100g = entity.fatPer100g,
-                defaultServingLabel = entity.defaultServingLabel,
-                defaultServingGrams = entity.defaultServingGrams,
+                id = row.id,
+                name = row.name,
+                brand = row.brand,
+                kcalPer100g = row.kcalPer100g,
+                proteinPer100g = row.proteinPer100g,
+                carbsPer100g = row.carbsPer100g,
+                fatPer100g = row.fatPer100g,
+                portions = defaultPortions,
             )
         }
 
@@ -279,6 +331,15 @@ class RoomDiaryRepository(
                     catalogFoodId = resolvedFood.id,
                 )
             )
+            if (normalizedPortion != null) {
+                foodLogDao.insertPortion(
+                    FoodLogPortionEntity(
+                        foodLogId = logId,
+                        quantity = normalizedPortion.first,
+                        unitLabel = normalizedPortion.second,
+                    )
+                )
+            }
             logId
         }
     }
@@ -332,6 +393,18 @@ class RoomDiaryRepository(
                         )
                     )
                 }
+                if (source.portionQuantity != null &&
+                    source.portionUnit != null &&
+                    !PortionUnitNormalizer.isGramUnit(source.portionUnit)
+                ) {
+                    foodLogDao.insertPortion(
+                        FoodLogPortionEntity(
+                            foodLogId = newLogId,
+                            quantity = source.portionQuantity,
+                            unitLabel = source.portionUnit,
+                        )
+                    )
+                }
             }
             sourceRows.size
         }
@@ -353,6 +426,24 @@ class RoomDiaryRepository(
         }
     }
 
+    private fun validateAndNormalizePortion(
+        portionQuantity: Double?,
+        portionUnit: String?,
+    ): Pair<Double, String>? {
+        require((portionQuantity == null) == (portionUnit == null)) {
+            "portionQuantity and portionUnit must either both be null or both be provided"
+        }
+        if (portionQuantity == null || portionUnit == null) {
+            return null
+        }
+        ValidationGuards.requirePositiveQuantity(portionQuantity, "portionQuantity")
+        if (PortionUnitNormalizer.isGramUnit(portionUnit)) {
+            return null
+        }
+        val normalizedUnit = ValidationGuards.requireNonGramUnitLabel(portionUnit, "portionUnit")
+        return portionQuantity to normalizedUnit
+    }
+
     private fun FoodLogWithSourceRow.toDomain(): FoodLogEntry = FoodLogEntry(
         id = id,
         dateIso = dateIso,
@@ -367,6 +458,8 @@ class RoomDiaryRepository(
         notes = notes,
         catalogFoodId = catalogFoodId,
         customFoodId = customFoodId,
+        portionQuantity = portionQuantity,
+        portionUnit = portionUnit,
         createdAt = createdAt,
         updatedAt = updatedAt,
     )

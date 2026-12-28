@@ -1,6 +1,9 @@
 package com.kcalio.app.data.repository
 
+import com.kcalio.app.domain.model.FoodPortion
+import com.kcalio.app.domain.model.PortionUnitNormalizer
 import java.time.LocalDate
+import java.util.Locale
 
 internal object ValidationGuards {
 
@@ -8,6 +11,7 @@ internal object ValidationGuards {
     const val MIN_SERVING_GRAMS = 0.1
     const val MIN_WEIGHT_KG = 1.0
     const val MAX_WEIGHT_KG = 700.0
+    private val PURE_NUMERIC_OR_FRACTION_REGEX = Regex("^\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)?$")
 
     fun requireCanonicalDateIso(dateIso: String, fieldName: String = "dateIso"): String {
         require(dateIso.length == 10 && '\u0000' !in dateIso) {
@@ -50,6 +54,50 @@ internal object ValidationGuards {
             "$fieldName must be finite and in (0.0..$MAX_DOMAIN_REAL], got $value"
         }
         return value
+    }
+
+    fun requirePositiveQuantity(value: Double, fieldName: String = "quantity"): Double {
+        require(value.isFinite() && value > 0.0 && value <= MAX_DOMAIN_REAL) {
+            "$fieldName must be finite and in (0.0..$MAX_DOMAIN_REAL], got $value"
+        }
+        return value
+    }
+
+    fun isPureNumericOrFraction(normalizedUnit: String): Boolean {
+        return normalizedUnit.toDoubleOrNull() != null ||
+            PURE_NUMERIC_OR_FRACTION_REGEX.matches(normalizedUnit)
+    }
+
+    fun requireNonGramUnitLabel(value: String, fieldName: String = "unitLabel"): String {
+        requireNonBlankText(value, fieldName)
+        val normalized = PortionUnitNormalizer.normalizeUnitLabel(value)
+        require(normalized.isNotBlank() && !normalized.equals("g", ignoreCase = true)) {
+            "$fieldName must be a non-gram unit label, got '$value'"
+        }
+        require(!isPureNumericOrFraction(normalized)) {
+            "$fieldName must not be a numeric or fraction string, got '$value'"
+        }
+        return normalized
+    }
+
+    fun requirePortionList(portions: List<FoodPortion>): List<FoodPortion> {
+        val seenUnits = HashSet<String>(portions.size)
+        val seenSortOrders = HashSet<Int>(portions.size)
+        return portions.map { portion ->
+            val normalizedUnit = requireNonGramUnitLabel(portion.unitLabel, "portion.unitLabel")
+            requireServingGrams(portion.gramsPerUnit, "portion.gramsPerUnit")
+            requirePositiveQuantity(portion.defaultQuantity, "portion.defaultQuantity")
+            require(portion.sortOrder >= 0) {
+                "portion.sortOrder must be >= 0, got ${portion.sortOrder}"
+            }
+            require(seenUnits.add(normalizedUnit.lowercase(Locale.ROOT))) {
+                "Duplicate portion unitLabel: '$normalizedUnit'"
+            }
+            require(seenSortOrders.add(portion.sortOrder)) {
+                "Duplicate portion sortOrder: ${portion.sortOrder}"
+            }
+            portion.copy(unitLabel = normalizedUnit)
+        }
     }
 
     fun requireServingGrams(value: Double, fieldName: String = "defaultServingGrams"): Double {

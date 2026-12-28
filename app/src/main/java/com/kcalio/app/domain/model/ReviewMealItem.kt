@@ -11,6 +11,7 @@ data class CatalogMatchSnapshot(
     val proteinPer100g: Double,
     val carbsPer100g: Double,
     val fatPer100g: Double,
+    val portions: List<FoodPortion> = emptyList(),
 )
 
 @Serializable
@@ -29,6 +30,9 @@ data class ReviewMealItem(
     val catalogMatch: CatalogMatchSnapshot? = null,
     val isModifiedFromCatalog: Boolean = false,
     val saveToMyFoods: Boolean = false,
+    val servingQuantity: Double? = null,
+    val servingUnit: String? = null,
+    val availablePortions: List<FoodPortion> = emptyList(),
 ) {
     val isUnmodifiedCatalogMatch: Boolean
         get() = catalogMatch != null && !isModifiedFromCatalog
@@ -45,6 +49,44 @@ data class ReviewMealItem(
 
     fun withSaveToMyFoods(enabled: Boolean): ReviewMealItem =
         copy(saveToMyFoods = enabled && canSaveToMyFoods)
+
+    fun withUpdatedPortion(
+        quantity: Double,
+        unit: String,
+        newGrams: Double,
+    ): ReviewMealItem {
+        if (!newGrams.isFinite() ||
+            newGrams <= 0.0 ||
+            newGrams > ValidationGuards.MAX_DOMAIN_REAL
+        ) {
+            return this
+        }
+
+        if (PortionUnitNormalizer.isGramUnit(unit)) {
+            val scaled = withUpdatedGrams(newGrams)
+            if (scaled.estimatedGrams != newGrams) return this
+            return scaled.copy(
+                servingQuantity = null,
+                servingUnit = null,
+            )
+        }
+
+        val normalizedUnit = PortionUnitNormalizer.normalizeUnitLabel(unit)
+        if (!quantity.isFinite() ||
+            quantity <= 0.0 ||
+            quantity > ValidationGuards.MAX_DOMAIN_REAL ||
+            normalizedUnit.isBlank()
+        ) {
+            return this
+        }
+
+        val scaled = withUpdatedGrams(newGrams)
+        if (scaled.estimatedGrams != newGrams) return this
+        return scaled.copy(
+            servingQuantity = quantity,
+            servingUnit = normalizedUnit,
+        )
+    }
 
     fun withUpdatedGrams(newGrams: Double): ReviewMealItem {
         if (!newGrams.isFinite() ||
@@ -65,20 +107,7 @@ data class ReviewMealItem(
             val scaledProtein = match.proteinPer100g * scale
             val scaledCarbs = match.carbsPer100g * scale
             val scaledFat = match.fatPer100g * scale
-            val scaledWithinBounds = scaledKcal.isFinite() &&
-                scaledKcal >= 0.0 &&
-                scaledKcal <= ValidationGuards.MAX_DOMAIN_REAL &&
-                scaledProtein.isFinite() &&
-                scaledProtein >= 0.0 &&
-                scaledProtein <= ValidationGuards.MAX_DOMAIN_REAL &&
-                scaledCarbs.isFinite() &&
-                scaledCarbs >= 0.0 &&
-                scaledCarbs <= ValidationGuards.MAX_DOMAIN_REAL &&
-                scaledFat.isFinite() &&
-                scaledFat >= 0.0 &&
-                scaledFat <= ValidationGuards.MAX_DOMAIN_REAL
-
-            return if (scaledWithinBounds) {
+            return if (areMacrosWithinBounds(scaledKcal, scaledProtein, scaledCarbs, scaledFat)) {
                 copy(
                     estimatedGrams = newGrams,
                     kcal = scaledKcal,
@@ -93,11 +122,49 @@ data class ReviewMealItem(
             }
         }
 
+        if (estimatedGrams.isFinite() && estimatedGrams > 0.0) {
+            val ratio = newGrams / estimatedGrams
+            val scaledKcal = kcal * ratio
+            val scaledProtein = proteinG * ratio
+            val scaledCarbs = carbsG * ratio
+            val scaledFat = fatG * ratio
+            return if (areMacrosWithinBounds(scaledKcal, scaledProtein, scaledCarbs, scaledFat)) {
+                copy(
+                    estimatedGrams = newGrams,
+                    kcal = scaledKcal,
+                    proteinG = scaledProtein,
+                    carbsG = scaledCarbs,
+                    fatG = scaledFat,
+                    saveToMyFoods = nextSaveToMyFoods,
+                )
+            } else {
+                this
+            }
+        }
+
         return copy(
             estimatedGrams = newGrams,
             saveToMyFoods = nextSaveToMyFoods,
         )
     }
+
+    private fun areMacrosWithinBounds(
+        kcal: Double,
+        proteinG: Double,
+        carbsG: Double,
+        fatG: Double,
+    ): Boolean = kcal.isFinite() &&
+        kcal >= 0.0 &&
+        kcal <= ValidationGuards.MAX_DOMAIN_REAL &&
+        proteinG.isFinite() &&
+        proteinG >= 0.0 &&
+        proteinG <= ValidationGuards.MAX_DOMAIN_REAL &&
+        carbsG.isFinite() &&
+        carbsG >= 0.0 &&
+        carbsG <= ValidationGuards.MAX_DOMAIN_REAL &&
+        fatG.isFinite() &&
+        fatG >= 0.0 &&
+        fatG <= ValidationGuards.MAX_DOMAIN_REAL
 
     fun withEditedField(
         name: String = this.name,

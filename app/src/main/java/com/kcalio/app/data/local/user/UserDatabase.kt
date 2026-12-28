@@ -12,27 +12,31 @@ import com.kcalio.app.data.local.user.entity.AiUsageLogEntity
 import com.kcalio.app.data.local.user.entity.CatalogFavoriteEntity
 import com.kcalio.app.data.local.user.entity.CustomFoodEntity
 import com.kcalio.app.data.local.user.entity.CustomFoodFts
+import com.kcalio.app.data.local.user.entity.CustomFoodPortionEntity
 import com.kcalio.app.data.local.user.entity.DailyGoalEntity
 import com.kcalio.app.data.local.user.entity.DailyGoalTimeframePlanEntity
 import com.kcalio.app.data.local.user.entity.FoodLogCatalogSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogCustomSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogEntity
+import com.kcalio.app.data.local.user.entity.FoodLogPortionEntity
 import com.kcalio.app.data.local.user.entity.WeightLogEntity
 
 @Database(
     entities = [
         CustomFoodEntity::class,
+        CustomFoodPortionEntity::class,
         CustomFoodFts::class, // MUST follow CustomFoodEntity::class (Finding F17)
         CatalogFavoriteEntity::class,
         FoodLogEntity::class,
         FoodLogCatalogSourceEntity::class,
         FoodLogCustomSourceEntity::class,
+        FoodLogPortionEntity::class,
         DailyGoalEntity::class,
         DailyGoalTimeframePlanEntity::class,
         WeightLogEntity::class,
         AiUsageLogEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {

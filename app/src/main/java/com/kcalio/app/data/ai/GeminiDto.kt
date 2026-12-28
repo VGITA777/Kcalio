@@ -99,6 +99,13 @@ internal fun buildParsedMealResponseSchema(): JsonObject = buildJsonObject {
                         put("type", "number")
                         put("minimum", 0)
                     }
+                    putJsonObject("servingQuantity") {
+                        put("type", "number")
+                        put("minimum", 0.01)
+                    }
+                    putJsonObject("servingUnit") {
+                        put("type", "string")
+                    }
                     putJsonObject("assumptions") {
                         put("type", "string")
                     }

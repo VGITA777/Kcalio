@@ -18,7 +18,7 @@ object CatalogDatabaseHolder {
      * Increment whenever the bundled read-only `assets/databases/catalog.db` content
      * is updated so existing app installs automatically refresh their local read-only copy.
      */
-    internal const val CATALOG_CONTENT_REVISION = 2
+    internal const val CATALOG_CONTENT_REVISION = 3
 
     private val mutex = Mutex()
 

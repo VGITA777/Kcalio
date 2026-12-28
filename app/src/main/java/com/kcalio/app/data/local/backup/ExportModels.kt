@@ -1,5 +1,7 @@
 package com.kcalio.app.data.local.backup
 
+import com.kcalio.app.domain.model.AppColorPalette
+import com.kcalio.app.domain.model.ThemeMode
 import kotlinx.serialization.Serializable
 
 sealed interface BackupResult {
@@ -28,9 +30,9 @@ sealed interface ExportResult {
 
 @Serializable
 data class KcalioJsonExport(
-    val formatVersion: Int = 1,
+    val formatVersion: Int = 2,
     val exportedAtIso: String,
-    val databaseSchemaVersion: Int = 1,
+    val databaseSchemaVersion: Int = 2,
     val settings: ExportedNonSecretSettings,
     val data: ExportedUserData,
 )
@@ -46,6 +48,8 @@ data class ExportedNonSecretSettings(
     val useCustomModel: Boolean,
     val customModelId: String,
     val googleSearchGroundingEnabled: Boolean,
+    val themeMode: String = ThemeMode.SYSTEM.name,
+    val colorPalette: String = AppColorPalette.DYNAMIC.name,
 )
 
 @Serializable
@@ -59,6 +63,14 @@ data class ExportedUserData(
 )
 
 @Serializable
+data class ExportedFoodPortion(
+    val unitLabel: String,
+    val gramsPerUnit: Double,
+    val defaultQuantity: Double = 1.0,
+    val sortOrder: Int = 0,
+)
+
+@Serializable
 data class ExportedCustomFood(
     val id: Long,
     val name: String,
@@ -67,8 +79,7 @@ data class ExportedCustomFood(
     val proteinPer100g: Double,
     val carbsPer100g: Double,
     val fatPer100g: Double,
-    val defaultServingLabel: String,
-    val defaultServingGrams: Double,
+    val portions: List<ExportedFoodPortion> = emptyList(),
     val isFavorite: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
@@ -95,6 +106,8 @@ data class ExportedFoodLog(
     val notes: String,
     val catalogFoodId: Long? = null,
     val customFoodId: Long? = null,
+    val portionQuantity: Double? = null,
+    val portionUnit: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
 )

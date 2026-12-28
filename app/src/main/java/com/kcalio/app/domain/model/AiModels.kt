@@ -17,6 +17,8 @@ data class ParsedFoodItem(
     val fatG: Double,
     val assumptions: String = "",
     val confidence: ConfidenceLevel = ConfidenceLevel.MEDIUM,
+    val servingQuantity: Double? = null,
+    val servingUnit: String? = null,
 )
 
 @Serializable

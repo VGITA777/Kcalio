@@ -14,6 +14,8 @@ data class FoodLogEntry(
     val notes: String = "",
     val catalogFoodId: Long? = null,
     val customFoodId: Long? = null,
+    val portionQuantity: Double? = null,
+    val portionUnit: String? = null,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
 )

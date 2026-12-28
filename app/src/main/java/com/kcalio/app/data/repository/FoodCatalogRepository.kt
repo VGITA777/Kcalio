@@ -3,16 +3,22 @@ package com.kcalio.app.data.repository
 import androidx.room3.withWriteTransaction
 import com.kcalio.app.data.local.Fts5QuerySanitizer
 import com.kcalio.app.data.local.catalog.CatalogDatabase
-import com.kcalio.app.data.local.catalog.CatalogFoodEntity
+import com.kcalio.app.data.local.catalog.CatalogFoodWithDefaultPortionRow
+import com.kcalio.app.data.local.catalog.CatalogPortionEntity
 import com.kcalio.app.data.local.user.UserDatabase
+import com.kcalio.app.data.local.user.dao.CustomFoodWithDefaultPortionRow
 import com.kcalio.app.data.local.user.entity.CatalogFavoriteEntity
-import com.kcalio.app.data.local.user.entity.CustomFoodEntity
+import com.kcalio.app.data.local.user.entity.CustomFoodPortionEntity
 import com.kcalio.app.domain.model.CatalogFilter
 import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.FoodOriginType
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.UnifiedFoodItem
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.text.Normalizer
 import java.util.Locale
 
@@ -25,17 +31,24 @@ interface FoodCatalogRepository {
         limit: Int = 60,
     ): List<UnifiedFoodItem>
 
+    suspend fun warmUpDefaultBrowse(limit: Int = 60) = Unit
+
+    fun getCachedDefaultBrowse(): List<UnifiedFoodItem>? = null
+
     suspend fun setCatalogFavorite(catalogFoodId: Long, isFavorite: Boolean)
 
     suspend fun setCustomFoodFavorite(customFoodId: Long, isFavorite: Boolean)
 
     suspend fun getCatalogFoodById(catalogFoodId: Long): CatalogFoodItem?
+
+    suspend fun getPortionsForFood(sourceType: FoodOriginType, foodId: Long): List<FoodPortion> = emptyList()
 }
 
 class RoomFoodCatalogRepository(
     private val catalogDatabase: CatalogDatabase,
     private val userDatabase: UserDatabase,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : FoodCatalogRepository {
 
     private val catalogDao = catalogDatabase.catalogDao()
@@ -43,9 +56,24 @@ class RoomFoodCatalogRepository(
     private val catalogFavoriteDao = userDatabase.catalogFavoriteDao()
     private val foodLogDao = userDatabase.foodLogDao()
 
+    @Volatile
+    private var cachedCuratedCatalogRows: Pair<Int, List<CatalogFoodWithDefaultPortionRow>>? = null
+
+    @Volatile
+    private var cachedDefaultBrowseItems: List<UnifiedFoodItem>? = null
+
     override fun observeCatalogFavoriteIds(): Flow<Set<Long>> {
         return catalogFavoriteDao.observeFavoriteIds().map { ids -> ids.toHashSet() }
     }
+
+    override suspend fun warmUpDefaultBrowse(limit: Int) {
+        require(limit > 0) { "limit must be > 0, got $limit" }
+        withContext(ioDispatcher) {
+            searchAll(sanitized = null, limit = limit)
+        }
+    }
+
+    override fun getCachedDefaultBrowse(): List<UnifiedFoodItem>? = cachedDefaultBrowseItems
 
     override suspend fun searchFoods(
         query: String,
@@ -53,14 +81,16 @@ class RoomFoodCatalogRepository(
         limit: Int,
     ): List<UnifiedFoodItem> {
         require(limit > 0) { "limit must be > 0, got $limit" }
-        val sanitized = Fts5QuerySanitizer.sanitize(query)
-        val queryTokens = extractNormalizedTokens(query)
+        return withContext(ioDispatcher) {
+            val sanitized = Fts5QuerySanitizer.sanitize(query)
+            val queryTokens = extractNormalizedTokens(query)
 
-        return when (filter) {
-            CatalogFilter.ALL -> searchAll(sanitized, limit)
-            CatalogFilter.CUSTOM -> searchCustom(queryTokens, limit)
-            CatalogFilter.RECENTS -> searchRecents(queryTokens, limit)
-            CatalogFilter.FAVORITES -> searchFavorites(queryTokens, limit)
+            when (filter) {
+                CatalogFilter.ALL -> searchAll(sanitized, limit)
+                CatalogFilter.CUSTOM -> searchCustom(queryTokens, limit)
+                CatalogFilter.RECENTS -> searchRecents(queryTokens, limit)
+                CatalogFilter.FAVORITES -> searchFavorites(queryTokens, limit)
+            }
         }
     }
 
@@ -95,28 +125,59 @@ class RoomFoodCatalogRepository(
 
     override suspend fun getCatalogFoodById(catalogFoodId: Long): CatalogFoodItem? {
         ValidationGuards.requirePositiveId(catalogFoodId, "catalogFoodId")
-        val entity = catalogDao.getById(catalogFoodId) ?: return null
+        val row = catalogDao.getById(catalogFoodId) ?: return null
         val isFav = catalogFavoriteDao.isFavorite(catalogFoodId)
-        return entity.toDomain(isFavorite = isFav)
+        val portions = catalogDao.getPortionsForFood(catalogFoodId).map { it.toDomain() }
+        return row.toDomain(isFavorite = isFav, portions = portions)
+    }
+
+    override suspend fun getPortionsForFood(
+        sourceType: FoodOriginType,
+        foodId: Long,
+    ): List<FoodPortion> {
+        ValidationGuards.requirePositiveId(foodId, "foodId")
+        return withContext(ioDispatcher) {
+            when (sourceType) {
+                FoodOriginType.CATALOG -> catalogDao.getPortionsForFood(foodId).map { it.toDomain() }
+                FoodOriginType.CUSTOM -> customFoodDao.getPortionsForFood(foodId).map { it.toDomain() }
+            }
+        }
     }
 
     private suspend fun searchAll(sanitized: String?, limit: Int): List<UnifiedFoodItem> {
         val favoriteIds = catalogFavoriteDao.getFavoriteIds().toHashSet()
         return if (sanitized == null) {
             val customItems = customFoodDao.getActiveCustomFoods().map { it.toUnified() }
-            val catalogItems = catalogDao.browseCuratedFirst(limit).map { entity ->
-                entity.toUnified(isFavorite = entity.id in favoriteIds)
+            val catalogRows = getOrLoadBrowseCatalogRows(limit)
+            val catalogItems = catalogRows.map { row ->
+                row.toUnified(isFavorite = row.id in favoriteIds)
             }
-            (customItems + catalogItems).take(limit)
+            val merged = (customItems + catalogItems).take(limit)
+            if (limit == DEFAULT_WARMUP_LIMIT) {
+                cachedDefaultBrowseItems = merged
+            }
+            merged
         } else {
             val customItems = customFoodDao.searchFts(sanitized).map { it.toUnified() }
-            val catalogItems = catalogDao.searchFts(sanitized, limit).map { entity ->
-                entity.toUnified(isFavorite = entity.id in favoriteIds)
+            val catalogItems = catalogDao.searchFts(sanitized, limit).map { row ->
+                row.toUnified(isFavorite = row.id in favoriteIds)
             }
             (customItems + catalogItems)
                 .sortedByDescending { it.isFavorite }
                 .take(limit)
         }
+    }
+
+    private suspend fun getOrLoadBrowseCatalogRows(limit: Int): List<CatalogFoodWithDefaultPortionRow> {
+        val cached = cachedCuratedCatalogRows
+        if (cached != null && cached.first >= limit) {
+            return if (cached.second.size <= limit) cached.second else cached.second.take(limit)
+        }
+        val loaded = catalogDao.browseCuratedFirst(limit)
+        if (cached == null || limit > cached.first) {
+            cachedCuratedCatalogRows = limit to loaded
+        }
+        return loaded
     }
 
     private suspend fun searchCustom(queryTokens: List<String>, limit: Int): List<UnifiedFoodItem> {
@@ -160,9 +221,9 @@ class RoomFoodCatalogRepository(
 
         val candidates = ArrayList<RecentCandidate>(recentCatalogRows.size + recentCustomRows.size)
         for (row in recentCatalogRows) {
-            val entity = catalogById[row.foodId] ?: continue // Skip retired fdc_ids cleanly
-            val item = entity.toUnified(
-                isFavorite = entity.id in favoriteIds,
+            val catalogRow = catalogById[row.foodId] ?: continue // Skip retired fdc_ids cleanly
+            val item = catalogRow.toUnified(
+                isFavorite = catalogRow.id in favoriteIds,
                 lastLoggedAt = row.lastLoggedAt,
             )
             if (matchesQueryTokens(item.name, item.brand, queryTokens)) {
@@ -170,8 +231,8 @@ class RoomFoodCatalogRepository(
             }
         }
         for (row in recentCustomRows) {
-            val entity = customById[row.foodId] ?: continue
-            val item = entity.toUnified(lastLoggedAt = row.lastLoggedAt)
+            val customRow = customById[row.foodId] ?: continue
+            val item = customRow.toUnified(lastLoggedAt = row.lastLoggedAt)
             if (matchesQueryTokens(item.name, item.brand, queryTokens)) {
                 candidates.add(RecentCandidate(item = item, lastLoggedAt = row.lastLoggedAt, lastLogId = row.lastLogId))
             }
@@ -210,7 +271,45 @@ class RoomFoodCatalogRepository(
             .take(limit)
     }
 
-    private fun CatalogFoodEntity.toDomain(isFavorite: Boolean): CatalogFoodItem = CatalogFoodItem(
+    private fun defaultPortionList(
+        unitLabel: String?,
+        gramsPerUnit: Double?,
+        defaultQuantity: Double?,
+    ): List<FoodPortion> {
+        return if (unitLabel != null && gramsPerUnit != null && defaultQuantity != null) {
+            listOf(
+                FoodPortion(
+                    unitLabel = unitLabel,
+                    gramsPerUnit = gramsPerUnit,
+                    defaultQuantity = defaultQuantity,
+                    sortOrder = 0,
+                )
+            )
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun CatalogPortionEntity.toDomain(): FoodPortion = FoodPortion(
+        id = id,
+        unitLabel = unitLabel,
+        gramsPerUnit = gramsPerUnit,
+        defaultQuantity = defaultQuantity,
+        sortOrder = sortOrder,
+    )
+
+    private fun CustomFoodPortionEntity.toDomain(): FoodPortion = FoodPortion(
+        id = id,
+        unitLabel = unitLabel,
+        gramsPerUnit = gramsPerUnit,
+        defaultQuantity = defaultQuantity,
+        sortOrder = sortOrder,
+    )
+
+    private fun CatalogFoodWithDefaultPortionRow.toDomain(
+        isFavorite: Boolean,
+        portions: List<FoodPortion>,
+    ): CatalogFoodItem = CatalogFoodItem(
         id = id,
         name = name,
         brand = brand,
@@ -218,12 +317,11 @@ class RoomFoodCatalogRepository(
         proteinPer100g = proteinPer100g,
         carbsPer100g = carbsPer100g,
         fatPer100g = fatPer100g,
-        defaultServingLabel = defaultServingLabel,
-        defaultServingGrams = defaultServingGrams,
+        portions = portions,
         isFavorite = isFavorite,
     )
 
-    private fun CatalogFoodEntity.toUnified(
+    private fun CatalogFoodWithDefaultPortionRow.toUnified(
         isFavorite: Boolean,
         lastLoggedAt: Long? = null,
     ): UnifiedFoodItem = UnifiedFoodItem(
@@ -235,13 +333,14 @@ class RoomFoodCatalogRepository(
         proteinPer100g = proteinPer100g,
         carbsPer100g = carbsPer100g,
         fatPer100g = fatPer100g,
-        defaultServingLabel = defaultServingLabel,
-        defaultServingGrams = defaultServingGrams,
+        portions = defaultPortionList(defaultUnitLabel, defaultGramsPerUnit, defaultQuantity),
         isFavorite = isFavorite,
         lastLoggedAt = lastLoggedAt,
     )
 
-    private fun CustomFoodEntity.toUnified(lastLoggedAt: Long? = null): UnifiedFoodItem = UnifiedFoodItem(
+    private fun CustomFoodWithDefaultPortionRow.toUnified(
+        lastLoggedAt: Long? = null,
+    ): UnifiedFoodItem = UnifiedFoodItem(
         sourceType = FoodOriginType.CUSTOM,
         id = id,
         name = name,
@@ -250,8 +349,7 @@ class RoomFoodCatalogRepository(
         proteinPer100g = proteinPer100g,
         carbsPer100g = carbsPer100g,
         fatPer100g = fatPer100g,
-        defaultServingLabel = defaultServingLabel,
-        defaultServingGrams = defaultServingGrams,
+        portions = defaultPortionList(defaultUnitLabel, defaultGramsPerUnit, defaultQuantity),
         isFavorite = isFavorite,
         lastLoggedAt = lastLoggedAt,
     )
@@ -263,6 +361,7 @@ class RoomFoodCatalogRepository(
     )
 
     private companion object {
+        const val DEFAULT_WARMUP_LIMIT = 60
         const val SQLITE_BIND_CHUNK_SIZE = 900
         val COMBINING_MARKS_REGEX = Regex("\\p{Mn}+")
         val TOKEN_REGEX = Regex("[\\p{L}\\p{N}]+")

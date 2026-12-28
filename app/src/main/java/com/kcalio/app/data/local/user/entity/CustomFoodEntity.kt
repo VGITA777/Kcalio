@@ -31,10 +31,6 @@ data class CustomFoodEntity(
     val carbsPer100g: Double,
     @ColumnInfo(name = "fat_per_100g")
     val fatPer100g: Double,
-    @ColumnInfo(name = "default_serving_label", defaultValue = "'100g'")
-    val defaultServingLabel: String = "100g",
-    @ColumnInfo(name = "default_serving_grams", defaultValue = "100.0")
-    val defaultServingGrams: Double = 100.0,
     @ColumnInfo(name = "is_favorite", defaultValue = "0")
     val isFavorite: Boolean = false,
     @ColumnInfo(name = "created_at")

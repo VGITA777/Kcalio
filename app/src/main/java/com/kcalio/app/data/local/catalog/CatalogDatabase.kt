@@ -6,9 +6,10 @@ import androidx.room3.RoomDatabase
 @Database(
     entities = [
         CatalogFoodEntity::class,
+        CatalogPortionEntity::class,
         CatalogFoodFts::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class CatalogDatabase : RoomDatabase() {
