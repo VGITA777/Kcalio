@@ -268,15 +268,15 @@ enum class AiRoutingMode { AUTO, BYOK_ONLY, NANO_ONLY, DISABLED }
 ## 10. Implementation Milestones & Acceptance Criteria
 
 ### Milestone 1 — Local Room 3.0 Core & Goal Calculator
-- [ ] Configure Gradle with JDK 21 LTS, AGP `9.5.3` (built-in Kotlin, no `kotlin-android` plugin), Kotlin `2.5.0`, KSP, `minSdk = 30`, `compileSdk = 37.1`, `targetSdk = 37`, Compose BOM `2026.12.00`, Navigation 3 `1.2.1`, Room `3.0.3`, and `sqlite-bundled:2.7.1`.
-- [ ] Implement `UserDatabase` with `BundledSQLiteDriver()`, entities, DAOs, and `exportSchema = true`.
-- [ ] Implement `CalculateGoalPlanUseCase` supporting both **Lose/Gain $N$ kg in $N$ weeks** (with safety warnings) and **Manual $N$ kcal/day** mode, persisted to effective-dated `daily_goals`.
-- [ ] Build `Diary` screen with date navigation (`LocalDate`), calorie/macro summary, meal slots, Quick-Add, Custom Food creation, and API 31+ gated Dynamic Color.
-- [ ] Verify snapshotted `food_logs` remain unchanged when a `custom_foods` row is edited or deleted.
+- [x] Configure Gradle with JDK 21 LTS, AGP `9.5.3` (built-in Kotlin, no `kotlin-android` plugin), Kotlin `2.5.0`, KSP, `minSdk = 30`, `compileSdk = 37.1`, `targetSdk = 37`, Compose BOM `2026.12.00`, Navigation 3 `1.2.1`, Room `3.0.3`, and `sqlite-bundled:2.7.1`.
+- [x] Implement `UserDatabase` with `BundledSQLiteDriver()`, entities, DAOs, and `exportSchema = true`.
+- [x] Implement `CalculateGoalPlanUseCase` supporting both **Lose/Gain $N$ kg in $N$ weeks** (with safety warnings) and **Manual $N$ kcal/day** mode, persisted to effective-dated `daily_goals`.
+- [x] Build `Diary` screen with date navigation (`LocalDate`), calorie/macro summary, meal slots, Quick-Add, Custom Food creation, and API 31+ gated Dynamic Color.
+- [x] Verify snapshotted `food_logs` remain unchanged when a `custom_foods` row is edited or deleted.
 
 ### Milestone 2 — Offline Catalog & Fast Logging
-- [ ] Bundle trimmed USDA `catalog.db` in `assets/databases/` and wire read-only `CatalogDatabase` with `@Fts5`.
-- [ ] Implement debounced unified search (`catalog_foods` + `custom_foods`), Recents/Favorites, gram/serving chips, Copy Yesterday, and basic weight log with 7-day rolling average.
+- [x] Bundle trimmed USDA `catalog.db` in `assets/databases/` and wire read-only `CatalogDatabase` with `@Fts5`.
+- [x] Implement debounced unified search (`catalog_foods` + `custom_foods`), Recents/Favorites, gram/serving chips, Copy Yesterday, and basic weight log with 7-day rolling average.
 
 ### Milestone 3 — BYOK Gemini Cloud Estimator
 - [ ] Implement DataStore `1.3.0` + Tink `1.24.0` encrypted storage for the BYOK API key and add both `fullBackupContent` (API 30) and `dataExtractionRules` (API 31+) exclusions in `AndroidManifest.xml`.
