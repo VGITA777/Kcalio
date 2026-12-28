@@ -18,7 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.ui.theme.KcalioTheme
+import kotlin.math.abs
 
 val DefaultHorizontalFadeWidth: Dp = 40.dp
 
@@ -38,41 +39,97 @@ internal data class HorizontalFadeFractions(
     val endFraction: Float,
 )
 
+private class HorizontalFadeBrushCache {
+    var lastLeftFraction: Float = -1f
+    var lastRightFraction: Float = -1f
+    var lastWidthPx: Float = -1f
+    var lastEdgeWidthPx: Float = -1f
+    var cachedBrush: Brush? = null
+
+    fun getOrBuildBrush(
+        leftFraction: Float,
+        rightFraction: Float,
+        edgeWidthPx: Float,
+        viewportWidthPx: Float,
+    ): Brush? {
+        if (abs(leftFraction - lastLeftFraction) < 0.002f &&
+            abs(rightFraction - lastRightFraction) < 0.002f &&
+            abs(viewportWidthPx - lastWidthPx) < 0.5f &&
+            abs(edgeWidthPx - lastEdgeWidthPx) < 0.5f
+        ) {
+            return cachedBrush
+        }
+        lastLeftFraction = leftFraction
+        lastRightFraction = rightFraction
+        lastWidthPx = viewportWidthPx
+        lastEdgeWidthPx = edgeWidthPx
+        val stops = buildHorizontalFadeColorStops(
+            leftFadeFraction = leftFraction,
+            rightFadeFraction = rightFraction,
+            edgeWidthPx = edgeWidthPx,
+            viewportWidthPx = viewportWidthPx,
+        )
+        cachedBrush = stops?.let {
+            Brush.horizontalGradient(
+                colorStops = it,
+                startX = 0f,
+                endX = viewportWidthPx,
+            )
+        }
+        return cachedBrush
+    }
+}
+
 /**
  * Applies a scroll-aware, surface-agnostic alpha fade mask on the leading and trailing edges
  * of a horizontally scrolling [LazyRow] so overflowing items dissolve smoothly instead of
  * showing a hard clip cut.
  *
- * Reads scroll geometry in the draw phase for zero scroll-frame recompositions and handles
- * both LTR and RTL layout directions automatically.
+ * Reads scroll geometry in the draw phase for zero scroll-frame recompositions, skips
+ * offscreen GPU layer allocation when the list does not overflow, and caches the gradient
+ * brush across unchanged frames.
  */
 fun Modifier.horizontalFadingEdge(
     listState: LazyListState,
     edgeWidth: Dp = DefaultHorizontalFadeWidth,
 ): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
+    .graphicsLayer {
+        compositingStrategy = if (listState.canScrollBackward || listState.canScrollForward) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
+    .drawWithCache {
+        val brushCache = HorizontalFadeBrushCache()
         val edgeWidthPx = edgeWidth.toPx()
-        val layoutInfo = listState.layoutInfo
-        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
-        val fractions = computeLazyListFadeFractions(
-            canScrollBackward = listState.canScrollBackward,
-            canScrollForward = listState.canScrollForward,
-            firstVisibleItemIndex = listState.firstVisibleItemIndex,
-            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-            lastVisibleItemIndex = lastVisible?.index,
-            lastVisibleItemEndOffset = lastVisible?.let { it.offset + it.size },
-            totalItemsCount = layoutInfo.totalItemsCount,
-            viewportEndOffset = layoutInfo.viewportEndOffset,
-            afterContentPadding = layoutInfo.afterContentPadding,
-            edgeWidthPx = edgeWidthPx,
-            reverseLayout = layoutInfo.reverseLayout,
-        )
-        drawHorizontalFadeMask(
-            fractions = fractions,
-            edgeWidthPx = edgeWidthPx,
-        )
+        onDrawWithContent {
+            drawContent()
+            val canBackward = listState.canScrollBackward
+            val canForward = listState.canScrollForward
+            if (!canBackward && !canForward) return@onDrawWithContent
+
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+            val fractions = computeLazyListFadeFractions(
+                canScrollBackward = canBackward,
+                canScrollForward = canForward,
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+                lastVisibleItemIndex = lastVisible?.index,
+                lastVisibleItemEndOffset = lastVisible?.let { it.offset + it.size },
+                totalItemsCount = layoutInfo.totalItemsCount,
+                viewportEndOffset = layoutInfo.viewportEndOffset,
+                afterContentPadding = layoutInfo.afterContentPadding,
+                edgeWidthPx = edgeWidthPx,
+                reverseLayout = layoutInfo.reverseLayout,
+            )
+            drawCachedHorizontalFadeMask(
+                brushCache = brushCache,
+                fractions = fractions,
+                edgeWidthPx = edgeWidthPx,
+            )
+        }
     }
 
 /**
@@ -84,20 +141,34 @@ fun Modifier.horizontalFadingEdge(
     edgeWidth: Dp = DefaultHorizontalFadeWidth,
     reverseScrolling: Boolean = false,
 ): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
+    .graphicsLayer {
+        val maxVal = scrollState.maxValue
+        compositingStrategy = if (maxVal > 0 && maxVal != Int.MAX_VALUE) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
+    .drawWithCache {
+        val brushCache = HorizontalFadeBrushCache()
         val edgeWidthPx = edgeWidth.toPx()
-        val fractions = computeScrollStateFadeFractions(
-            scrollValue = scrollState.value,
-            maxValue = scrollState.maxValue,
-            edgeWidthPx = edgeWidthPx,
-            reverseScrolling = reverseScrolling,
-        )
-        drawHorizontalFadeMask(
-            fractions = fractions,
-            edgeWidthPx = edgeWidthPx,
-        )
+        onDrawWithContent {
+            drawContent()
+            val maxVal = scrollState.maxValue
+            if (maxVal <= 0 || maxVal == Int.MAX_VALUE) return@onDrawWithContent
+
+            val fractions = computeScrollStateFadeFractions(
+                scrollValue = scrollState.value,
+                maxValue = maxVal,
+                edgeWidthPx = edgeWidthPx,
+                reverseScrolling = reverseScrolling,
+            )
+            drawCachedHorizontalFadeMask(
+                brushCache = brushCache,
+                fractions = fractions,
+                edgeWidthPx = edgeWidthPx,
+            )
+        }
     }
 
 /**
@@ -108,19 +179,32 @@ fun Modifier.horizontalFadingEdge(
     endFadeFraction: Float,
     edgeWidth: Dp = DefaultHorizontalFadeWidth,
 ): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
-        drawHorizontalFadeMask(
-            fractions = HorizontalFadeFractions(
-                startFraction = startFadeFraction.coerceIn(0f, 1f),
-                endFraction = endFadeFraction.coerceIn(0f, 1f),
-            ),
-            edgeWidthPx = edgeWidth.toPx(),
+    .graphicsLayer {
+        compositingStrategy = if (startFadeFraction > 0f || endFadeFraction > 0f) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
+    .drawWithCache {
+        val brushCache = HorizontalFadeBrushCache()
+        val edgeWidthPx = edgeWidth.toPx()
+        val clampedFractions = HorizontalFadeFractions(
+            startFraction = startFadeFraction.coerceIn(0f, 1f),
+            endFraction = endFadeFraction.coerceIn(0f, 1f),
         )
+        onDrawWithContent {
+            drawContent()
+            drawCachedHorizontalFadeMask(
+                brushCache = brushCache,
+                fractions = clampedFractions,
+                edgeWidthPx = edgeWidthPx,
+            )
+        }
     }
 
-private fun ContentDrawScope.drawHorizontalFadeMask(
+private fun ContentDrawScope.drawCachedHorizontalFadeMask(
+    brushCache: HorizontalFadeBrushCache,
     fractions: HorizontalFadeFractions,
     edgeWidthPx: Float,
 ) {
@@ -134,19 +218,15 @@ private fun ContentDrawScope.drawHorizontalFadeMask(
     } else {
         fractions.startFraction
     }
-    val stops = buildHorizontalFadeColorStops(
-        leftFadeFraction = leftFraction,
-        rightFadeFraction = rightFraction,
+    val brush = brushCache.getOrBuildBrush(
+        leftFraction = leftFraction,
+        rightFraction = rightFraction,
         edgeWidthPx = edgeWidthPx,
         viewportWidthPx = size.width,
     ) ?: return
 
     drawRect(
-        brush = Brush.horizontalGradient(
-            colorStops = stops,
-            startX = 0f,
-            endX = size.width,
-        ),
+        brush = brush,
         blendMode = BlendMode.DstIn,
     )
 }
@@ -303,7 +383,7 @@ private fun HorizontalFadingEdgeShowcase() {
                     .fillMaxWidth()
                     .horizontalFadingEdge(listState = startState),
             ) {
-                items(chips) { label ->
+                items(chips, key = { it }, contentType = { "preview_chip" }) { label ->
                     FilterChip(
                         selected = label.startsWith("All"),
                         onClick = {},
@@ -332,7 +412,7 @@ private fun HorizontalFadingEdgeShowcase() {
                     .fillMaxWidth()
                     .horizontalFadingEdge(listState = midState),
             ) {
-                items(chips) { label ->
+                items(chips, key = { it }, contentType = { "preview_chip" }) { label ->
                     FilterChip(
                         selected = label.startsWith("Lunch"),
                         onClick = {},

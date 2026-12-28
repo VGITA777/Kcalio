@@ -115,11 +115,13 @@ import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionFormatter
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
 import com.kcalio.app.ui.components.horizontalFadingEdge
@@ -165,6 +167,8 @@ fun DiaryScreen(
         fatG: Double,
         grams: Double,
         notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
     ) -> Unit,
     onCreateCustomFood: (
         name: String,
@@ -175,7 +179,7 @@ fun DiaryScreen(
         fatPer100g: Double,
         defaultServingLabel: String,
         defaultServingGrams: Double,
-    ) -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onUpdateCustomFood: (
         id: Long,
         name: String,
@@ -186,14 +190,40 @@ fun DiaryScreen(
         fatPer100g: Double,
         defaultServingLabel: String,
         defaultServingGrams: Double,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onLogCustomFood: (
+        customFoodId: Long,
+        mealSlot: MealSlot,
+        grams: Double,
+        notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
     ) -> Unit,
-    onLogCustomFood: (customFoodId: Long, mealSlot: MealSlot, grams: Double, notes: String) -> Unit,
     onToggleCustomFoodFavorite: (id: Long, isFavorite: Boolean) -> Unit,
     onSoftDeleteCustomFood: (id: Long) -> Unit,
     onHardDeleteCustomFood: (id: Long) -> Unit,
     onSoftDeleteFoodLog: (logId: Long) -> Unit,
     onUndoSoftDeleteFoodLog: (logId: Long) -> Unit,
     onConsumeSnackbarEvent: (eventId: Long) -> Unit,
+    onCreateCustomFoodWithPortions: ((
+        name: String,
+        brand: String,
+        kcalPer100g: Double,
+        proteinPer100g: Double,
+        carbsPer100g: Double,
+        fatPer100g: Double,
+        portions: List<FoodPortion>,
+    ) -> Unit)? = null,
+    onUpdateCustomFoodWithPortions: ((
+        id: Long,
+        name: String,
+        brand: String,
+        kcalPer100g: Double,
+        proteinPer100g: Double,
+        carbsPer100g: Double,
+        fatPer100g: Double,
+        portions: List<FoodPortion>,
+    ) -> Unit)? = null,
     onOpenCatalog: (targetDateIso: String, mealSlot: MealSlot?) -> Unit = { _, _ -> },
     onOpenAiEstimator: (targetDateIso: String, mealSlot: MealSlot?) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit = {},
@@ -556,7 +586,10 @@ fun DiaryScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         if (uiState.summary.entryCount > 0) {
-                            item(key = "meal_filter_strip") {
+                            item(
+                                key = "meal_filter_strip",
+                                contentType = "meal_filter_strip",
+                            ) {
                                 MealFilterStrip(
                                     sections = uiState.mealSlotSections,
                                     totalEntryCount = uiState.summary.entryCount,
@@ -585,6 +618,7 @@ fun DiaryScreen(
                         items(
                             items = visibleMealSections,
                             key = { it.mealSlot.name },
+                            contentType = { "meal_slot_group" },
                         ) { section ->
                             val isExpanded = selectedMealFilter != null ||
                                 section.mealSlot.name !in collapsedSlotNames
@@ -647,7 +681,10 @@ fun DiaryScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    item(key = "date_switcher") {
+                    item(
+                        key = "date_switcher",
+                        contentType = "date_switcher",
+                    ) {
                         DiaryWeekStrip(
                             selectedDate = uiState.selectedDate,
                             todayDate = todayDate,
@@ -658,7 +695,10 @@ fun DiaryScreen(
                         )
                     }
 
-                    item(key = "daily_summary") {
+                    item(
+                        key = "daily_summary",
+                        contentType = "daily_summary",
+                    ) {
                         DailyHeroSummary(
                             summary = uiState.summary,
                             activeGoal = uiState.activeGoal,
@@ -667,7 +707,10 @@ fun DiaryScreen(
                         )
                     }
 
-                    item(key = "weight_and_copy_strip") {
+                    item(
+                        key = "weight_and_copy_strip",
+                        contentType = "weight_and_copy_strip",
+                    ) {
                         CompactUtilityRow(
                             selectedDateWeight = uiState.selectedDateWeight,
                             latestWeightAsOfDate = uiState.latestWeightAsOfDate,
@@ -680,7 +723,10 @@ fun DiaryScreen(
                     }
 
                     if (uiState.summary.entryCount > 0) {
-                        item(key = "meal_filter_strip") {
+                        item(
+                            key = "meal_filter_strip",
+                            contentType = "meal_filter_strip",
+                        ) {
                             MealFilterStrip(
                                 sections = uiState.mealSlotSections,
                                 totalEntryCount = uiState.summary.entryCount,
@@ -717,6 +763,7 @@ fun DiaryScreen(
                     items(
                         items = visibleMealSections,
                         key = { it.mealSlot.name },
+                        contentType = { "meal_slot_group" },
                     ) { section ->
                         val isExpanded = selectedMealFilter != null ||
                             section.mealSlot.name !in collapsedSlotNames
@@ -761,8 +808,8 @@ fun DiaryScreen(
             QuickAddSheet(
                 initialMealSlot = sheetMealSlot,
                 onDismiss = { activeSheet = ActiveDiarySheet.NONE },
-                onSubmit = { slot, name, kcal, protein, carbs, fat, grams, notes ->
-                    onLogQuickAdd(slot, name, kcal, protein, carbs, fat, grams, notes)
+                onSubmit = { slot, name, kcal, protein, carbs, fat, grams, notes, portionQty, portionUnit ->
+                    onLogQuickAdd(slot, name, kcal, protein, carbs, fat, grams, notes, portionQty, portionUnit)
                     activeSheet = ActiveDiarySheet.NONE
                 },
             )
@@ -793,8 +840,8 @@ fun DiaryScreen(
                     if (selectedCustomFoodId == id) selectedCustomFoodId = null
                     onHardDeleteCustomFood(id)
                 },
-                onLogFood = { foodId, slot, grams, notes ->
-                    onLogCustomFood(foodId, slot, grams, notes)
+                onLogFood = { foodId, slot, grams, notes, portionQty, portionUnit ->
+                    onLogCustomFood(foodId, slot, grams, notes, portionQty, portionUnit)
                     activeSheet = ActiveDiarySheet.NONE
                 },
                 onDismiss = { activeSheet = ActiveDiarySheet.NONE },
@@ -808,30 +855,60 @@ fun DiaryScreen(
             CustomFoodSheet(
                 editingFood = editingFood,
                 onDismiss = { activeSheet = ActiveDiarySheet.LOG_CUSTOM_FOOD },
-                onSave = { editingId, name, brand, kcal, protein, carbs, fat, servingLabel, servingGrams ->
+                onSave = { editingId, name, brand, kcal, protein, carbs, fat, portions ->
+                    val defaultPortion = portions.minByOrNull { it.sortOrder }
+                    val defaultLabel = defaultPortion?.let {
+                        PortionFormatter.formatQuantityWithUnit(it.defaultQuantity, it.unitLabel)
+                    } ?: "100g"
+                    val defaultGrams = defaultPortion?.defaultTotalGrams ?: 100.0
                     if (editingId == null) {
-                        onCreateCustomFood(
-                            name,
-                            brand,
-                            kcal,
-                            protein,
-                            carbs,
-                            fat,
-                            servingLabel,
-                            servingGrams,
-                        )
+                        if (onCreateCustomFoodWithPortions != null) {
+                            onCreateCustomFoodWithPortions(
+                                name,
+                                brand,
+                                kcal,
+                                protein,
+                                carbs,
+                                fat,
+                                portions,
+                            )
+                        } else {
+                            onCreateCustomFood(
+                                name,
+                                brand,
+                                kcal,
+                                protein,
+                                carbs,
+                                fat,
+                                defaultLabel,
+                                defaultGrams,
+                            )
+                        }
                     } else {
-                        onUpdateCustomFood(
-                            editingId,
-                            name,
-                            brand,
-                            kcal,
-                            protein,
-                            carbs,
-                            fat,
-                            servingLabel,
-                            servingGrams,
-                        )
+                        if (onUpdateCustomFoodWithPortions != null) {
+                            onUpdateCustomFoodWithPortions(
+                                editingId,
+                                name,
+                                brand,
+                                kcal,
+                                protein,
+                                carbs,
+                                fat,
+                                portions,
+                            )
+                        } else {
+                            onUpdateCustomFood(
+                                editingId,
+                                name,
+                                brand,
+                                kcal,
+                                protein,
+                                carbs,
+                                fat,
+                                defaultLabel,
+                                defaultGrams,
+                            )
+                        }
                     }
                     editingCustomFoodId = null
                     activeSheet = ActiveDiarySheet.LOG_CUSTOM_FOOD
@@ -1124,7 +1201,10 @@ private fun MealFilterStrip(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item(key = "filter_all") {
+            item(
+                key = "filter_all",
+                contentType = "meal_filter_chip",
+            ) {
                 FilterChip(
                     selected = selectedFilter == null,
                     onClick = { onSelectFilter(null) },
@@ -1142,6 +1222,7 @@ private fun MealFilterStrip(
             items(
                 items = sections,
                 key = { "filter_${it.mealSlot.name}" },
+                contentType = { "meal_filter_chip" },
             ) { section ->
                 val count = section.entries.size
                 FilterChip(
@@ -1987,9 +2068,14 @@ private fun FoodLogSegmentedRow(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    if (entry.grams > 0.0) {
+                    val portionLabel = PortionFormatter.formatDiaryPortion(
+                        grams = entry.grams,
+                        portionQuantity = entry.portionQuantity,
+                        portionUnit = entry.portionUnit,
+                    )
+                    if (portionLabel != null) {
                         Text(
-                            text = "${formatInputNumber(entry.grams)}g",
+                            text = portionLabel,
                             style = DataNumeralSmallStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2172,6 +2258,8 @@ private fun sampleDiaryUiState(isToday: Boolean = true, empty: Boolean = false):
             carbsG = 42.0,
             fatG = 8.0,
             aiSource = AiSource.MANUAL,
+            portionQuantity = 1.0,
+            portionUnit = "bowl",
         ),
         FoodLogEntry(
             id = 2L,
@@ -2184,6 +2272,8 @@ private fun sampleDiaryUiState(isToday: Boolean = true, empty: Boolean = false):
             carbsG = 10.0,
             fatG = 5.5,
             aiSource = AiSource.MANUAL,
+            portionQuantity = 1.0,
+            portionUnit = "cup",
         ),
     )
     val lunchEntries = listOf(
@@ -2414,10 +2504,10 @@ private fun DiaryScreenPreviewHarness(uiState: DiaryUiState) {
         onNextDay = {},
         onGoToToday = {},
         onUpdateCustomFoodSearchQuery = {},
-        onLogQuickAdd = { _, _, _, _, _, _, _, _ -> },
+        onLogQuickAdd = { _, _, _, _, _, _, _, _, _, _ -> },
         onCreateCustomFood = { _, _, _, _, _, _, _, _ -> },
         onUpdateCustomFood = { _, _, _, _, _, _, _, _, _ -> },
-        onLogCustomFood = { _, _, _, _ -> },
+        onLogCustomFood = { _, _, _, _, _, _ -> },
         onToggleCustomFoodFavorite = { _, _ -> },
         onSoftDeleteCustomFood = {},
         onHardDeleteCustomFood = {},

@@ -95,19 +95,6 @@ fun AppNavDisplay(
                             onGoToToday = diaryViewModel::goToToday,
                             onUpdateCustomFoodSearchQuery = diaryViewModel::updateCustomFoodSearchQuery,
                             onLogQuickAdd = diaryViewModel::logQuickAdd,
-                            onCreateCustomFood = { name, brand, kcal, protein, carbs, fat, servingLabel, servingGrams ->
-                                diaryViewModel.createCustomFood(
-                                    name = name,
-                                    brand = brand,
-                                    kcalPer100g = kcal,
-                                    proteinPer100g = protein,
-                                    carbsPer100g = carbs,
-                                    fatPer100g = fat,
-                                    defaultServingLabel = servingLabel,
-                                    defaultServingGrams = servingGrams,
-                                )
-                            },
-                            onUpdateCustomFood = diaryViewModel::updateCustomFood,
                             onLogCustomFood = diaryViewModel::logCustomFood,
                             onToggleCustomFoodFavorite = diaryViewModel::toggleCustomFoodFavorite,
                             onSoftDeleteCustomFood = diaryViewModel::softDeleteCustomFood,
@@ -115,6 +102,18 @@ fun AppNavDisplay(
                             onSoftDeleteFoodLog = diaryViewModel::softDeleteFoodLog,
                             onUndoSoftDeleteFoodLog = diaryViewModel::undoSoftDeleteFoodLog,
                             onConsumeSnackbarEvent = diaryViewModel::consumeSnackbarEvent,
+                            onCreateCustomFoodWithPortions = { name, brand, kcal, protein, carbs, fat, portions ->
+                                diaryViewModel.createCustomFood(
+                                    name = name,
+                                    brand = brand,
+                                    kcalPer100g = kcal,
+                                    proteinPer100g = protein,
+                                    carbsPer100g = carbs,
+                                    fatPer100g = fat,
+                                    portions = portions,
+                                )
+                            },
+                            onUpdateCustomFoodWithPortions = diaryViewModel::updateCustomFood,
                             onOpenCatalog = { dateIso, mealSlot ->
                                 backStack.pushDistinct(
                                     Route.Catalog(
@@ -162,7 +161,7 @@ fun AppNavDisplay(
                             onSelectItem = catalogViewModel::selectItem,
                             onToggleFavorite = catalogViewModel::toggleFavorite,
                             onLogFood = catalogViewModel::logFood,
-                            onCreateCustomFood = { name, brand, kcal, protein, carbs, fat, servingLabel, servingGrams ->
+                            onCreateCustomFood = { name, brand, kcal, protein, carbs, fat, portions ->
                                 catalogViewModel.createCustomFood(
                                     name = name,
                                     brand = brand,
@@ -170,8 +169,7 @@ fun AppNavDisplay(
                                     proteinPer100g = protein,
                                     carbsPer100g = carbs,
                                     fatPer100g = fat,
-                                    defaultServingLabel = servingLabel,
-                                    defaultServingGrams = servingGrams,
+                                    portions = portions,
                                 )
                             },
                             onUpdateCustomFood = catalogViewModel::updateCustomFood,
@@ -235,6 +233,7 @@ fun AppNavDisplay(
                             onEstimatorOpened = aiEstimatorViewModel::onEstimatorOpened,
                             onUseNanoFallback = aiEstimatorViewModel::useNanoFallbackAfterUnauthorized,
                             onEnterManually = { backStack.popSafely(route) },
+                            onUpdateItemPortion = aiEstimatorViewModel::updateItemPortion,
                         )
                     }
 
@@ -282,6 +281,8 @@ fun AppNavDisplay(
                             onDismissVaultMessage = settingsViewModel::dismissVaultMessage,
                             onSaveGoalPlan = settingsViewModel::saveGoalPlan,
                             onDismissGoalFeedback = settingsViewModel::dismissGoalFeedback,
+                            onSelectThemeMode = settingsViewModel::setThemeMode,
+                            onSelectColorPalette = settingsViewModel::setColorPalette,
                         )
                     }
                 },

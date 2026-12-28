@@ -13,11 +13,15 @@ import com.kcalio.app.domain.model.CatalogFilter
 import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.FoodOriginType
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.UnifiedFoodItem
+import com.kcalio.app.domain.model.legacyServingToPortions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,7 +33,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -40,10 +43,42 @@ data class CatalogSnackbarEvent(
     val message: String,
 )
 
+data class CatalogDisplayRow(
+    val item: UnifiedFoodItem,
+    val key: String,
+    val kcalText: String,
+    val unitText: String,
+    val subtitleText: String?,
+    val proteinText: String,
+    val carbsText: String,
+    val fatText: String,
+    val isCustom: Boolean,
+)
+
+internal fun UnifiedFoodItem.toDisplayRow(): CatalogDisplayRow {
+    val readout = formatCatalogRowReadout(this)
+    val subtitle = formatCatalogRowSubtitle(this)
+    val servingScale = (defaultServingGrams.takeIf { it > 0.0 } ?: 100.0) / 100.0
+    return CatalogDisplayRow(
+        item = this,
+        key = "${sourceType.name}_$id",
+        kcalText = readout.kcalText,
+        unitText = readout.unitText,
+        subtitleText = subtitle,
+        proteinText = formatCompactMacroGrams(proteinPer100g * servingScale),
+        carbsText = formatCompactMacroGrams(carbsPer100g * servingScale),
+        fatText = formatCompactMacroGrams(fatPer100g * servingScale),
+        isCustom = sourceType == FoodOriginType.CUSTOM,
+    )
+}
+
 data class CatalogUiState(
     val query: String = "",
     val selectedFilter: CatalogFilter = CatalogFilter.ALL,
     val items: List<UnifiedFoodItem> = emptyList(),
+    val displayRows: List<CatalogDisplayRow> = items.map { it.toDisplayRow() },
+    val customRows: List<CatalogDisplayRow> = emptyList(),
+    val catalogRows: List<CatalogDisplayRow> = emptyList(),
     val customFoods: List<CustomFoodItem> = emptyList(),
     val selectedItem: UnifiedFoodItem? = null,
     val targetDate: LocalDate = LocalDate.now(),
@@ -76,7 +111,7 @@ class CatalogViewModel(
     )
     private val refreshTrigger = MutableStateFlow(0L)
     private val selectedItemState = MutableStateFlow<UnifiedFoodItem?>(null)
-    private val isSearchingFlow = MutableStateFlow(false)
+    private var portionHydrationJob: Job? = null
     private val snackbarEvent = MutableStateFlow<CatalogSnackbarEvent?>(null)
     private val snackbarIdGenerator = AtomicLong(0L)
 
@@ -88,8 +123,41 @@ class CatalogViewModel(
 
     private data class SearchPayload(
         val items: List<UnifiedFoodItem>,
+        val displayRows: List<CatalogDisplayRow>,
+        val customRows: List<CatalogDisplayRow>,
+        val catalogRows: List<CatalogDisplayRow>,
         val customFoods: List<CustomFoodItem>,
     )
+
+    private fun buildSearchPayload(
+        query: String,
+        filter: CatalogFilter,
+        items: List<UnifiedFoodItem>,
+        customFoods: List<CustomFoodItem>,
+    ): SearchPayload {
+        val displayRows = ArrayList<CatalogDisplayRow>(items.size)
+        val shouldSplit = filter == CatalogFilter.ALL && query.isBlank()
+        val customRows = if (shouldSplit) ArrayList<CatalogDisplayRow>() else emptyList()
+        val catalogRows = if (shouldSplit) ArrayList<CatalogDisplayRow>() else emptyList()
+        for (i in items.indices) {
+            val row = items[i].toDisplayRow()
+            displayRows.add(row)
+            if (shouldSplit) {
+                if (row.isCustom) {
+                    (customRows as ArrayList<CatalogDisplayRow>).add(row)
+                } else {
+                    (catalogRows as ArrayList<CatalogDisplayRow>).add(row)
+                }
+            }
+        }
+        return SearchPayload(
+            items = items,
+            displayRows = displayRows,
+            customRows = customRows,
+            catalogRows = catalogRows,
+            customFoods = customFoods,
+        )
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val searchResultsFlow: Flow<SearchPayload> = combine(
@@ -101,25 +169,24 @@ class CatalogViewModel(
     ) { query, filter, customFoods, _, _ ->
         Triple(query, filter, customFoods)
     }
-        .onEach { isSearchingFlow.value = true }
         .mapLatest { (query, filter, customFoods) ->
-            try {
-                val results = foodCatalogRepository.searchFoods(
-                    query = query,
-                    filter = filter,
-                    limit = DEFAULT_SEARCH_LIMIT,
-                )
-                SearchPayload(items = results, customFoods = customFoods)
-            } finally {
-                isSearchingFlow.value = false
-            }
+            val results = foodCatalogRepository.searchFoods(
+                query = query,
+                filter = filter,
+                limit = DEFAULT_SEARCH_LIMIT,
+            )
+            buildSearchPayload(
+                query = query,
+                filter = filter,
+                items = results,
+                customFoods = customFoods,
+            )
         }
 
     private data class UiMeta(
         val query: String,
         val filter: CatalogFilter,
         val selectedItem: UnifiedFoodItem?,
-        val isSearching: Boolean,
         val snackbar: CatalogSnackbarEvent?,
     )
 
@@ -127,16 +194,53 @@ class CatalogViewModel(
         queryFlow,
         filterFlow,
         selectedItemState,
-        isSearchingFlow,
         snackbarEvent,
-    ) { query, filter, selectedItem, isSearching, snackbar ->
+    ) { query, filter, selectedItem, snackbar ->
         UiMeta(
             query = query,
             filter = filter,
             selectedItem = selectedItem,
-            isSearching = isSearching,
             snackbar = snackbar,
         )
+    }
+
+    private val initialUiState: CatalogUiState = run {
+        val initialQuery = queryFlow.value
+        val initialFilter = filterFlow.value
+        val cachedItems = if (initialQuery.isBlank() && initialFilter == CatalogFilter.ALL) {
+            foodCatalogRepository.getCachedDefaultBrowse()
+        } else {
+            null
+        }
+        if (cachedItems != null) {
+            val payload = buildSearchPayload(
+                query = initialQuery,
+                filter = initialFilter,
+                items = cachedItems,
+                customFoods = emptyList(),
+            )
+            CatalogUiState(
+                query = initialQuery,
+                selectedFilter = initialFilter,
+                items = payload.items,
+                displayRows = payload.displayRows,
+                customRows = payload.customRows,
+                catalogRows = payload.catalogRows,
+                targetDate = targetDate,
+                targetDateIso = targetDate.toString(),
+                defaultMealSlot = defaultMealSlot,
+                isLoading = false,
+            )
+        } else {
+            CatalogUiState(
+                query = initialQuery,
+                selectedFilter = initialFilter,
+                targetDate = targetDate,
+                targetDateIso = targetDate.toString(),
+                defaultMealSlot = defaultMealSlot,
+                isLoading = true,
+            )
+        }
     }
 
     val uiState: StateFlow<CatalogUiState> = combine(
@@ -144,30 +248,51 @@ class CatalogViewModel(
         uiMetaFlow,
     ) { payload, meta ->
         val syncedSelection = meta.selectedItem?.let { current ->
-            payload.items.firstOrNull {
+            val matchedFromSearch = payload.items.firstOrNull {
                 it.sourceType == current.sourceType && it.id == current.id
-            } ?: when (current.sourceType) {
+            }
+            when (current.sourceType) {
                 FoodOriginType.CUSTOM -> {
-                    val active = payload.customFoods.firstOrNull { it.id == current.id }
-                    active?.let {
-                        UnifiedFoodItem(
-                            sourceType = FoodOriginType.CUSTOM,
-                            id = it.id,
-                            name = it.name,
-                            brand = it.brand,
-                            kcalPer100g = it.kcalPer100g,
-                            proteinPer100g = it.proteinPer100g,
-                            carbsPer100g = it.carbsPer100g,
-                            fatPer100g = it.fatPer100g,
-                            defaultServingLabel = it.defaultServingLabel,
-                            defaultServingGrams = it.defaultServingGrams,
-                            isFavorite = it.isFavorite,
-                            lastLoggedAt = current.lastLoggedAt,
-                        )
+                    val matchedCustom = payload.customFoods.firstOrNull { it.id == current.id }
+                    when {
+                        matchedCustom != null -> {
+                            (matchedFromSearch ?: current).copy(
+                                name = matchedCustom.name,
+                                brand = matchedCustom.brand,
+                                kcalPer100g = matchedCustom.kcalPer100g,
+                                proteinPer100g = matchedCustom.proteinPer100g,
+                                carbsPer100g = matchedCustom.carbsPer100g,
+                                fatPer100g = matchedCustom.fatPer100g,
+                                portions = matchedCustom.portions,
+                                isFavorite = matchedCustom.isFavorite,
+                            )
+                        }
+
+                        matchedFromSearch != null -> {
+                            val mergedPortions = if (current.portions.size > matchedFromSearch.portions.size) {
+                                current.portions
+                            } else {
+                                matchedFromSearch.portions
+                            }
+                            matchedFromSearch.copy(portions = mergedPortions)
+                        }
+
+                        else -> null
                     }
                 }
 
-                FoodOriginType.CATALOG -> current
+                FoodOriginType.CATALOG -> {
+                    if (matchedFromSearch != null) {
+                        val mergedPortions = if (current.portions.size > matchedFromSearch.portions.size) {
+                            current.portions
+                        } else {
+                            matchedFromSearch.portions
+                        }
+                        matchedFromSearch.copy(portions = mergedPortions)
+                    } else {
+                        current
+                    }
+                }
             }
         }
 
@@ -175,26 +300,22 @@ class CatalogViewModel(
             query = meta.query,
             selectedFilter = meta.filter,
             items = payload.items,
+            displayRows = payload.displayRows,
+            customRows = payload.customRows,
+            catalogRows = payload.catalogRows,
             customFoods = payload.customFoods,
             selectedItem = syncedSelection,
             targetDate = targetDate,
             targetDateIso = targetDate.toString(),
             defaultMealSlot = defaultMealSlot,
             isLoading = false,
-            isSearching = meta.isSearching,
+            isSearching = false,
             snackbarEvent = meta.snackbar,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = CatalogUiState(
-            query = queryFlow.value,
-            selectedFilter = filterFlow.value,
-            targetDate = targetDate,
-            targetDateIso = targetDate.toString(),
-            defaultMealSlot = defaultMealSlot,
-            isLoading = true,
-        ),
+        initialValue = initialUiState,
     )
 
     fun updateQuery(query: String) {
@@ -206,7 +327,30 @@ class CatalogViewModel(
     }
 
     fun selectItem(item: UnifiedFoodItem?) {
+        portionHydrationJob?.cancel()
         selectedItemState.value = item
+        if (item == null) return
+        portionHydrationJob = viewModelScope.launch {
+            try {
+                val fullPortions = foodCatalogRepository.getPortionsForFood(
+                    sourceType = item.sourceType,
+                    foodId = item.id,
+                )
+                if (fullPortions.isNotEmpty()) {
+                    val current = selectedItemState.value
+                    if (current != null &&
+                        current.sourceType == item.sourceType &&
+                        current.id == item.id
+                    ) {
+                        selectedItemState.value = current.copy(portions = fullPortions)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep default portion from search item if full portion hydration fails.
+            }
+        }
     }
 
     fun toggleFavorite(item: UnifiedFoodItem) {
@@ -241,13 +385,18 @@ class CatalogViewModel(
 
     fun logFood(
         item: UnifiedFoodItem,
-        mealSlot: MealSlot,
+        quantity: Double,
+        unit: String,
         grams: Double,
+        mealSlot: MealSlot,
         notes: String = "",
     ) {
         viewModelScope.launch {
             try {
                 val trimmedNotes = notes.trim()
+                val isGram = PortionUnitNormalizer.isGramUnit(unit)
+                val portionQuantity = if (isGram) null else quantity
+                val portionUnit = if (isGram) null else PortionUnitNormalizer.normalizeUnitLabel(unit)
                 when (item.sourceType) {
                     FoodOriginType.CATALOG -> diaryRepository.logCatalogFood(
                         date = targetDate,
@@ -263,10 +412,11 @@ class CatalogViewModel(
                             proteinPer100g = item.proteinPer100g,
                             carbsPer100g = item.carbsPer100g,
                             fatPer100g = item.fatPer100g,
-                            defaultServingLabel = item.defaultServingLabel,
-                            defaultServingGrams = item.defaultServingGrams,
+                            portions = item.portions,
                             isFavorite = item.isFavorite,
                         ),
+                        portionQuantity = portionQuantity,
+                        portionUnit = portionUnit,
                     )
 
                     FoodOriginType.CUSTOM -> diaryRepository.logCustomFood(
@@ -275,6 +425,8 @@ class CatalogViewModel(
                         customFoodId = item.id,
                         grams = grams,
                         notes = trimmedNotes,
+                        portionQuantity = portionQuantity,
+                        portionUnit = portionUnit,
                     )
                 }
                 refreshTrigger.value += 1L
@@ -287,6 +439,23 @@ class CatalogViewModel(
         }
     }
 
+    @Deprecated("Use logFood with quantity and unit parameters")
+    fun logFood(
+        item: UnifiedFoodItem,
+        mealSlot: MealSlot,
+        grams: Double,
+        notes: String = "",
+    ) {
+        logFood(
+            item = item,
+            quantity = grams,
+            unit = "g",
+            grams = grams,
+            mealSlot = mealSlot,
+            notes = notes,
+        )
+    }
+
     fun createCustomFood(
         name: String,
         brand: String = "",
@@ -294,8 +463,7 @@ class CatalogViewModel(
         proteinPer100g: Double,
         carbsPer100g: Double,
         fatPer100g: Double,
-        defaultServingLabel: String = "100g",
-        defaultServingGrams: Double = 100.0,
+        portions: List<FoodPortion> = emptyList(),
         isFavorite: Boolean = false,
     ) {
         viewModelScope.launch {
@@ -308,8 +476,7 @@ class CatalogViewModel(
                     proteinPer100g = proteinPer100g,
                     carbsPer100g = carbsPer100g,
                     fatPer100g = fatPer100g,
-                    defaultServingLabel = defaultServingLabel.trim().ifEmpty { "100g" },
-                    defaultServingGrams = defaultServingGrams,
+                    portions = portions,
                     isFavorite = isFavorite,
                 )
                 refreshTrigger.value += 1L
@@ -322,6 +489,30 @@ class CatalogViewModel(
         }
     }
 
+    @Deprecated("Use createCustomFood with portions: List<FoodPortion>")
+    fun createCustomFood(
+        name: String,
+        brand: String = "",
+        kcalPer100g: Double,
+        proteinPer100g: Double,
+        carbsPer100g: Double,
+        fatPer100g: Double,
+        defaultServingLabel: String,
+        defaultServingGrams: Double,
+        isFavorite: Boolean = false,
+    ) {
+        createCustomFood(
+            name = name,
+            brand = brand,
+            kcalPer100g = kcalPer100g,
+            proteinPer100g = proteinPer100g,
+            carbsPer100g = carbsPer100g,
+            fatPer100g = fatPer100g,
+            portions = legacyServingToPortions(defaultServingLabel, defaultServingGrams),
+            isFavorite = isFavorite,
+        )
+    }
+
     fun updateCustomFood(
         id: Long,
         name: String,
@@ -330,8 +521,7 @@ class CatalogViewModel(
         proteinPer100g: Double,
         carbsPer100g: Double,
         fatPer100g: Double,
-        defaultServingLabel: String = "100g",
-        defaultServingGrams: Double = 100.0,
+        portions: List<FoodPortion> = emptyList(),
     ) {
         viewModelScope.launch {
             try {
@@ -344,8 +534,7 @@ class CatalogViewModel(
                     proteinPer100g = proteinPer100g,
                     carbsPer100g = carbsPer100g,
                     fatPer100g = fatPer100g,
-                    defaultServingLabel = defaultServingLabel.trim().ifEmpty { "100g" },
-                    defaultServingGrams = defaultServingGrams,
+                    portions = portions,
                 )
                 refreshTrigger.value += 1L
                 emitSnackbar("Updated $trimmedName")
@@ -355,6 +544,30 @@ class CatalogViewModel(
                 emitSnackbar(e.message ?: "Could not update custom food")
             }
         }
+    }
+
+    @Deprecated("Use updateCustomFood with portions: List<FoodPortion>")
+    fun updateCustomFood(
+        id: Long,
+        name: String,
+        brand: String = "",
+        kcalPer100g: Double,
+        proteinPer100g: Double,
+        carbsPer100g: Double,
+        fatPer100g: Double,
+        defaultServingLabel: String,
+        defaultServingGrams: Double,
+    ) {
+        updateCustomFood(
+            id = id,
+            name = name,
+            brand = brand,
+            kcalPer100g = kcalPer100g,
+            proteinPer100g = proteinPer100g,
+            carbsPer100g = carbsPer100g,
+            fatPer100g = fatPer100g,
+            portions = legacyServingToPortions(defaultServingLabel, defaultServingGrams),
+        )
     }
 
     fun softDeleteCustomFood(id: Long) {

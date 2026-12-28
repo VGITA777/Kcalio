@@ -1,5 +1,6 @@
 package com.kcalio.app.ui.ai
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -82,6 +83,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
@@ -100,8 +102,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
 
+private val EstimatorDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+
 private fun formatEstimatorDate(date: LocalDate): String =
-    date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+    date.format(EstimatorDateFormatter)
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -134,6 +139,7 @@ fun AiEstimatorScreen(
     onEstimatorOpened: () -> Unit = {},
     onUseNanoFallback: () -> Unit = {},
     onEnterManually: () -> Unit = onNavigateBack,
+    onUpdateItemPortion: (String, Double, String, Double) -> Unit = { _, _, _, _ -> },
 ) {
     val context = LocalContext.current
     val promptFieldState = rememberTextFieldState(initialText = uiState.promptText)
@@ -450,6 +456,7 @@ fun AiEstimatorScreen(
             onConfirm = onConfirmAndLog,
             onDismiss = onDismissReviewSheet,
             fallbackReason = uiState.fallbackReason,
+            onUpdatePortion = onUpdateItemPortion,
         )
     }
 }
@@ -1154,10 +1161,20 @@ private fun rotateBitmapIfNeeded(bitmap: Bitmap, orientation: Int): Bitmap {
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
-@Preview(name = "AI Estimator Compact Light", widthDp = 412, showBackground = true)
+@Preview(name = "Phone Light", device = Devices.PHONE, showBackground = true)
+@Preview(name = "Phone Dark", device = Devices.PHONE, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Foldable Light", device = Devices.FOLDABLE, showBackground = true)
+@Preview(name = "Foldable Dark", device = Devices.FOLDABLE, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Tablet Light", device = Devices.TABLET, showBackground = true)
+@Preview(name = "Tablet Dark", device = Devices.TABLET, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Desktop Light", device = Devices.DESKTOP, showBackground = true)
+@Preview(name = "Desktop Dark", device = Devices.DESKTOP, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+private annotation class EstimatorFormFactorPreviews
+
+@EstimatorFormFactorPreviews
 @Composable
-private fun AiEstimatorScreenLightPreview() {
-    KcalioTheme(darkTheme = false, dynamicColor = false) {
+private fun AiEstimatorScreenFormFactorPreview() {
+    KcalioTheme(dynamicColor = false) {
         AiEstimatorScreen(
             uiState = AiEstimatorUiState(
                 targetDate = LocalDate.of(2026, 12, 28),

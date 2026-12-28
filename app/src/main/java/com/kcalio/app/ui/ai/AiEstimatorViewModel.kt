@@ -574,6 +574,10 @@ class AiEstimatorViewModel(
         updateReviewItem(localId) { it.withUpdatedGrams(grams) }
     }
 
+    fun updateItemPortion(localId: String, quantity: Double, unit: String, grams: Double) {
+        updateReviewItem(localId) { it.withUpdatedPortion(quantity, unit, grams) }
+    }
+
     fun updateItemNutrition(
         localId: String,
         kcal: Double,

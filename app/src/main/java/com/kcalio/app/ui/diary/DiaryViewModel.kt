@@ -16,14 +16,17 @@ import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
 import com.kcalio.app.domain.model.GoalValidationError
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
+import com.kcalio.app.domain.model.legacyServingToPortions
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import kotlinx.coroutines.CancellationException
@@ -341,8 +344,11 @@ class DiaryViewModel(
         fatG: Double,
         grams: Double = 0.0,
         notes: String = "",
+        portionQuantity: Double? = null,
+        portionUnit: String? = null,
     ) {
         val targetDate = LocalDate.parse(selectedDateIso.value)
+        val (normalizedQty, normalizedUnit) = normalizeOptionalPortion(portionQuantity, portionUnit)
         viewModelScope.launch {
             try {
                 val trimmedName = foodName.trim()
@@ -356,6 +362,8 @@ class DiaryViewModel(
                     fatG = fatG,
                     grams = grams,
                     notes = notes.trim(),
+                    portionQuantity = normalizedQty,
+                    portionUnit = normalizedUnit,
                 )
                 emitSnackbar("Added $trimmedName to ${mealSlot.displayName}")
             } catch (ce: CancellationException) {
@@ -373,8 +381,7 @@ class DiaryViewModel(
         proteinPer100g: Double,
         carbsPer100g: Double,
         fatPer100g: Double,
-        defaultServingLabel: String = "100g",
-        defaultServingGrams: Double = 100.0,
+        portions: List<FoodPortion> = emptyList(),
         isFavorite: Boolean = false,
     ) {
         viewModelScope.launch {
@@ -387,8 +394,7 @@ class DiaryViewModel(
                     proteinPer100g = proteinPer100g,
                     carbsPer100g = carbsPer100g,
                     fatPer100g = fatPer100g,
-                    defaultServingLabel = defaultServingLabel.trim().ifEmpty { "100g" },
-                    defaultServingGrams = defaultServingGrams,
+                    portions = portions,
                     isFavorite = isFavorite,
                 )
                 emitSnackbar("Saved custom food $trimmedName")
@@ -400,13 +406,43 @@ class DiaryViewModel(
         }
     }
 
+    @Deprecated("Use createCustomFood with portions: List<FoodPortion>")
+    fun createCustomFood(
+        name: String,
+        brand: String = "",
+        kcalPer100g: Double,
+        proteinPer100g: Double,
+        carbsPer100g: Double,
+        fatPer100g: Double,
+        defaultServingLabel: String,
+        defaultServingGrams: Double,
+        isFavorite: Boolean = false,
+    ) {
+        createCustomFood(
+            name = name,
+            brand = brand,
+            kcalPer100g = kcalPer100g,
+            proteinPer100g = proteinPer100g,
+            carbsPer100g = carbsPer100g,
+            fatPer100g = fatPer100g,
+            portions = legacyServingToPortions(
+                defaultServingLabel = defaultServingLabel.trim().ifEmpty { "100g" },
+                defaultServingGrams = defaultServingGrams,
+            ),
+            isFavorite = isFavorite,
+        )
+    }
+
     fun logCustomFood(
         customFoodId: Long,
         mealSlot: MealSlot,
         grams: Double,
         notes: String = "",
+        portionQuantity: Double? = null,
+        portionUnit: String? = null,
     ) {
         val targetDate = LocalDate.parse(selectedDateIso.value)
+        val (normalizedQty, normalizedUnit) = normalizeOptionalPortion(portionQuantity, portionUnit)
         viewModelScope.launch {
             try {
                 diaryRepository.logCustomFood(
@@ -415,6 +451,8 @@ class DiaryViewModel(
                     customFoodId = customFoodId,
                     grams = grams,
                     notes = notes.trim(),
+                    portionQuantity = normalizedQty,
+                    portionUnit = normalizedUnit,
                 )
                 emitSnackbar("Logged to ${mealSlot.displayName}")
             } catch (ce: CancellationException) {
@@ -433,8 +471,7 @@ class DiaryViewModel(
         proteinPer100g: Double,
         carbsPer100g: Double,
         fatPer100g: Double,
-        defaultServingLabel: String = "100g",
-        defaultServingGrams: Double = 100.0,
+        portions: List<FoodPortion> = emptyList(),
     ) {
         viewModelScope.launch {
             try {
@@ -447,8 +484,7 @@ class DiaryViewModel(
                     proteinPer100g = proteinPer100g,
                     carbsPer100g = carbsPer100g,
                     fatPer100g = fatPer100g,
-                    defaultServingLabel = defaultServingLabel.trim().ifEmpty { "100g" },
-                    defaultServingGrams = defaultServingGrams,
+                    portions = portions,
                 )
                 emitSnackbar("Updated $trimmedName")
             } catch (ce: CancellationException) {
@@ -457,6 +493,33 @@ class DiaryViewModel(
                 emitSnackbar(e.message ?: "Could not update custom food")
             }
         }
+    }
+
+    @Deprecated("Use updateCustomFood with portions: List<FoodPortion>")
+    fun updateCustomFood(
+        id: Long,
+        name: String,
+        brand: String = "",
+        kcalPer100g: Double,
+        proteinPer100g: Double,
+        carbsPer100g: Double,
+        fatPer100g: Double,
+        defaultServingLabel: String,
+        defaultServingGrams: Double,
+    ) {
+        updateCustomFood(
+            id = id,
+            name = name,
+            brand = brand,
+            kcalPer100g = kcalPer100g,
+            proteinPer100g = proteinPer100g,
+            carbsPer100g = carbsPer100g,
+            fatPer100g = fatPer100g,
+            portions = legacyServingToPortions(
+                defaultServingLabel = defaultServingLabel.trim().ifEmpty { "100g" },
+                defaultServingGrams = defaultServingGrams,
+            ),
+        )
     }
 
     fun softDeleteCustomFood(id: Long) {
@@ -582,6 +645,16 @@ class DiaryViewModel(
         if (snackbarEvent.value?.id == eventId) {
             snackbarEvent.value = null
         }
+    }
+
+    private fun normalizeOptionalPortion(
+        portionQuantity: Double?,
+        portionUnit: String?,
+    ): Pair<Double?, String?> {
+        if (portionUnit != null && PortionUnitNormalizer.isGramUnit(portionUnit)) {
+            return null to null
+        }
+        return portionQuantity to portionUnit?.trim()
     }
 
     private fun emitSnackbar(message: String, undoLogId: Long? = null) {

@@ -1,5 +1,6 @@
 package com.kcalio.app.ui.ai
 
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,9 +11,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +34,7 @@ import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +69,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
@@ -72,8 +77,14 @@ import com.kcalio.app.domain.model.AiFallbackReason
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogMatchSnapshot
 import com.kcalio.app.domain.model.ConfidenceLevel
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionFormatter
+import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.ReviewMealItem
+import com.kcalio.app.domain.model.StandardPortionUnit
+import com.kcalio.app.ui.components.FoodPortionSelectorTray
+import com.kcalio.app.ui.components.UnitFieldTrigger
 import com.kcalio.app.ui.diary.MealSlotSelector
 import com.kcalio.app.ui.diary.formatInputNumber
 import com.kcalio.app.ui.diary.parseNonNegativeDecimal
@@ -82,26 +93,160 @@ import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val ReviewDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+
 private fun formatReviewDate(date: LocalDate): String =
-    date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+    date.format(ReviewDateFormatter)
+
+private fun resolveInitialPortion(initialItem: ReviewMealItem): Pair<Double, String> {
+    val normalizedUnit = initialItem.servingUnit
+        ?.let { PortionUnitNormalizer.normalizeUnitLabel(it) }
+        ?.takeIf { it.isNotEmpty() && !PortionUnitNormalizer.isGramUnit(it) }
+    val qty = initialItem.servingQuantity?.takeIf { it.isFinite() && it > 0.0 }
+    return if (normalizedUnit != null && qty != null) {
+        qty to normalizedUnit
+    } else {
+        initialItem.estimatedGrams to StandardPortionUnit.GRAM.singular
+    }
+}
+
+private fun resolveAvailablePortions(item: ReviewMealItem): List<FoodPortion> {
+    if (item.availablePortions.isNotEmpty()) {
+        val hasUnit = item.servingUnit == null ||
+            PortionUnitNormalizer.isGramUnit(item.servingUnit) ||
+            item.availablePortions.any { it.unitLabel.equals(item.servingUnit, ignoreCase = true) }
+        if (hasUnit) return item.availablePortions
+    }
+    val base = item.catalogMatch?.portions.orEmpty().toMutableList()
+    val unit = item.servingUnit?.let { PortionUnitNormalizer.normalizeUnitLabel(it) }
+    val qty = item.servingQuantity
+    if (unit != null &&
+        unit.isNotEmpty() &&
+        !PortionUnitNormalizer.isGramUnit(unit) &&
+        qty != null &&
+        qty > 0.0 &&
+        item.estimatedGrams > 0.0 &&
+        base.none { it.unitLabel.equals(unit, ignoreCase = true) }
+    ) {
+        val perUnit = item.estimatedGrams / qty
+        if (perUnit.isFinite() && perUnit >= 0.1) {
+            base.add(
+                0,
+                FoodPortion(
+                    unitLabel = unit,
+                    gramsPerUnit = perUnit,
+                    defaultQuantity = qty,
+                    sortOrder = 0,
+                ),
+            )
+        }
+    }
+    return PortionUnitNormalizer.buildAvailablePortions(base)
+}
+
+private fun resolveGramsPerUnit(
+    item: ReviewMealItem,
+    availablePortions: List<FoodPortion>,
+    unit: String,
+): Double {
+    val normalized = PortionUnitNormalizer.normalizeUnitLabel(unit)
+    if (PortionUnitNormalizer.isGramUnit(normalized)) return 1.0
+    availablePortions.firstOrNull { it.unitLabel.equals(normalized, ignoreCase = true) }?.let {
+        if (it.gramsPerUnit.isFinite() && it.gramsPerUnit > 0.0) return it.gramsPerUnit
+    }
+    if (normalized == StandardPortionUnit.OUNCE.singular) {
+        return StandardPortionUnit.OUNCE.fixedGrams ?: 28.3495
+    }
+    val itemUnit = item.servingUnit?.let { PortionUnitNormalizer.normalizeUnitLabel(it) }
+    val itemQty = item.servingQuantity
+    if (itemUnit != null &&
+        itemUnit.equals(normalized, ignoreCase = true) &&
+        itemQty != null &&
+        itemQty > 0.0 &&
+        item.estimatedGrams > 0.0
+    ) {
+        return item.estimatedGrams / itemQty
+    }
+    return 1.0
+}
+
+private data class ConvertedPortion(
+    val quantity: Double,
+    val formattedQuantity: String,
+    val grams: Double,
+)
+
+private fun smartConvertPortion(
+    currentQuantityText: String,
+    currentUnit: String,
+    targetPortion: FoodPortion,
+    item: ReviewMealItem,
+    availablePortions: List<FoodPortion>,
+): ConvertedPortion {
+    val currentQty = parsePositiveDecimal(currentQuantityText)
+    val currentGramsPerUnit = resolveGramsPerUnit(item, availablePortions, currentUnit)
+    val currentTotalGrams = if (currentQty != null) {
+        (currentQty * currentGramsPerUnit).coerceIn(0.01, 1_000_000_000.0)
+    } else {
+        item.estimatedGrams.coerceIn(0.01, 1_000_000_000.0)
+    }
+
+    val targetGramsPerUnit = targetPortion.gramsPerUnit.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+    val rawTargetQty = currentTotalGrams / targetGramsPerUnit
+
+    val (snappedQty, wasSnapped) = if (PortionUnitNormalizer.isGramUnit(targetPortion.unitLabel)) {
+        val nearestInt = rawTargetQty.roundToInt().toDouble()
+        if (nearestInt >= 1.0 && abs(rawTargetQty - nearestInt) <= 0.2) {
+            nearestInt to true
+        } else {
+            val rounded = ((rawTargetQty * 10.0).roundToInt() / 10.0).coerceAtLeast(0.1)
+            rounded to false
+        }
+    } else {
+        val nearestHalf = (rawTargetQty * 2.0).roundToInt() / 2.0
+        if (nearestHalf >= 0.5 && abs(rawTargetQty - nearestHalf) <= 0.03) {
+            nearestHalf to true
+        } else {
+            val rounded = ((rawTargetQty * 100.0).roundToInt() / 100.0).coerceAtLeast(0.01)
+            rounded to false
+        }
+    }
+
+    val finalGrams = if (wasSnapped) {
+        (snappedQty * targetGramsPerUnit).coerceIn(0.01, 1_000_000_000.0)
+    } else {
+        currentTotalGrams
+    }
+    return ConvertedPortion(
+        quantity = snappedQty,
+        formattedQuantity = PortionFormatter.formatQuantity(snappedQty),
+        grams = finalGrams,
+    )
+}
 
 private class ReviewItemDraft(
     initialItem: ReviewMealItem,
 ) {
+    private val initialPortion = resolveInitialPortion(initialItem)
     val nameState = TextFieldState(initialText = initialItem.name)
-    val gramsState = TextFieldState(initialText = formatInputNumber(initialItem.estimatedGrams))
+    val quantityState = TextFieldState(initialText = PortionFormatter.formatQuantity(initialPortion.first))
+    var selectedUnit by mutableStateOf(initialPortion.second)
     val kcalState = TextFieldState(initialText = formatInputNumber(initialItem.kcal))
     val proteinState = TextFieldState(initialText = formatInputNumber(initialItem.proteinG))
     val carbsState = TextFieldState(initialText = formatInputNumber(initialItem.carbsG))
     val fatState = TextFieldState(initialText = formatInputNumber(initialItem.fatG))
     val assumptionsState = TextFieldState(initialText = initialItem.assumptions)
 
-    // Guards against programmatic macro rescale updates re-entering snapshotFlow as user edits.
+    // Guards against programmatic updates re-entering snapshotFlow as user edits.
+    var expectedSyncedQuantity: String? = null
     var expectedSyncedKcal: String? = null
     var expectedSyncedProtein: String? = null
     var expectedSyncedCarbs: String? = null
@@ -136,6 +281,8 @@ fun AiReviewConfirmSheet(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     fallbackReason: AiFallbackReason? = null,
+    onUpdatePortion: (localId: String, quantity: Double, unit: String, grams: Double) -> Unit = { _, _, _, _ -> },
+    initialExpandedUnitItemId: String? = null,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -145,6 +292,7 @@ fun AiReviewConfirmSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         AiReviewConfirmSheetContent(
             targetDate = targetDate,
@@ -163,6 +311,7 @@ fun AiReviewConfirmSheet(
             onConfirm = onConfirm,
             onDismiss = onDismiss,
             fallbackReason = fallbackReason,
+            onUpdatePortion = onUpdatePortion,
         )
     }
 }
@@ -193,6 +342,8 @@ internal fun AiReviewConfirmSheetContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     fallbackReason: AiFallbackReason? = null,
+    onUpdatePortion: (localId: String, quantity: Double, unit: String, grams: Double) -> Unit = { _, _, _, _ -> },
+    initialExpandedUnitItemId: String? = null,
 ) {
     val itemIdsKey = items.map { it.localId }
     val draftsById = remember(itemIdsKey) {
@@ -205,173 +356,199 @@ internal fun AiReviewConfirmSheetContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+            .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 420.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = stringResource(R.string.ai_review_title),
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Text(
-                        text = stringResource(R.string.ai_review_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ai_review_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        Text(
+                            text = stringResource(R.string.ai_review_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "${totalIncludedKcal.roundToInt()} kcal",
+                            style = DataNumeralMediumStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = formatReviewDate(targetDate),
+                            style = DataNumeralSmallStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "${totalIncludedKcal.roundToInt()} kcal",
-                        style = DataNumeralMediumStyle,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = formatReviewDate(targetDate),
-                        style = DataNumeralSmallStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (fallbackReason != null) {
+                    AiFallbackNoticeBanner(fallbackReason = fallbackReason)
                 }
-            }
 
-            if (fallbackReason != null) {
-                AiFallbackNoticeBanner(fallbackReason = fallbackReason)
-            }
-
-            MealSlotSelector(
-                selectedSlot = selectedMealSlot,
-                onSelectSlot = {
-                    localValidationError = null
-                    onSelectMealSlot(it)
-                },
-            )
-
-            items.forEachIndexed { index, item ->
-                val draft = draftsById.getValue(item.localId)
-                ReviewMealItemCard(
-                    index = index,
-                    item = item,
-                    draft = draft,
-                    onAnyUserEdit = { localValidationError = null },
-                    onToggleIncluded = { included ->
+                MealSlotSelector(
+                    selectedSlot = selectedMealSlot,
+                    onSelectSlot = {
                         localValidationError = null
-                        onToggleIncluded(item.localId, included)
-                    },
-                    onUpdateName = { name -> onUpdateName(item.localId, name) },
-                    onUpdateGrams = { grams -> onUpdateGrams(item.localId, grams) },
-                    onUpdateNutrition = { kcal, protein, carbs, fat ->
-                        onUpdateNutrition(item.localId, kcal, protein, carbs, fat)
-                    },
-                    onUpdateAssumptions = { assumptions ->
-                        onUpdateAssumptions(item.localId, assumptions)
-                    },
-                    onUpdateConfidence = { confidence ->
-                        localValidationError = null
-                        onUpdateConfidence(item.localId, confidence)
-                    },
-                    onToggleSaveToMyFoods = { enabled ->
-                        localValidationError = null
-                        onToggleSaveToMyFoods(item.localId, enabled)
+                        onSelectMealSlot(it)
                     },
                 )
-            }
 
-            val displayError = localValidationError ?: confirmError
-            AnimatedVisibility(
-                visible = displayError != null,
-                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                    expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                    shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-            ) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = displayError.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-
-            val buttonHeight = ButtonDefaults.MediumContainerHeight
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    enabled = !isConfirming,
-                    shapes = ButtonDefaults.shapesFor(buttonHeight),
-                    contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(buttonHeight),
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = ButtonDefaults.textStyleFor(buttonHeight),
-                    )
-                }
-                Button(
-                    onClick = {
-                        val liveError = validateLiveReviewDrafts(items, draftsById)
-                        if (liveError != null) {
-                            localValidationError = liveError
-                        } else {
+                items.forEachIndexed { index, item ->
+                    val draft = draftsById.getValue(item.localId)
+                    ReviewMealItemCard(
+                        index = index,
+                        item = item,
+                        draft = draft,
+                        initialUnitMenuExpanded = item.localId == initialExpandedUnitItemId,
+                        onAnyUserEdit = { localValidationError = null },
+                        onToggleIncluded = { included ->
                             localValidationError = null
-                            onConfirm()
-                        }
-                    },
-                    enabled = !isConfirming,
-                    shapes = ButtonDefaults.shapesFor(buttonHeight),
-                    contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
-                    modifier = Modifier
-                        .weight(1.3f)
-                        .height(buttonHeight),
-                ) {
-                    if (isConfirming) {
-                        LoadingIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    Text(
-                        text = stringResource(R.string.ai_review_confirm_cta),
-                        style = ButtonDefaults.textStyleFor(buttonHeight),
-                        maxLines = 1,
-                        softWrap = false,
+                            onToggleIncluded(item.localId, included)
+                        },
+                        onUpdateName = { name -> onUpdateName(item.localId, name) },
+                        onUpdatePortion = { quantity, unit, grams ->
+                            onUpdatePortion(item.localId, quantity, unit, grams)
+                        },
+                        onUpdateNutrition = { kcal, protein, carbs, fat ->
+                            onUpdateNutrition(item.localId, kcal, protein, carbs, fat)
+                        },
+                        onUpdateAssumptions = { assumptions ->
+                            onUpdateAssumptions(item.localId, assumptions)
+                        },
+                        onUpdateConfidence = { confidence ->
+                            localValidationError = null
+                            onUpdateConfidence(item.localId, confidence)
+                        },
+                        onToggleSaveToMyFoods = { enabled ->
+                            localValidationError = null
+                            onToggleSaveToMyFoods(item.localId, enabled)
+                        },
                     )
                 }
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
+                val displayError = localValidationError ?: confirmError
+                AnimatedVisibility(
+                    visible = displayError != null,
+                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = displayError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                val buttonHeight = ButtonDefaults.MediumContainerHeight
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isConfirming,
+                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(buttonHeight),
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            val liveError = validateLiveReviewDrafts(items, draftsById)
+                            if (liveError != null) {
+                                localValidationError = liveError
+                            } else {
+                                localValidationError = null
+                                onConfirm()
+                            }
+                        },
+                        enabled = !isConfirming,
+                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(buttonHeight),
+                    ) {
+                        if (isConfirming) {
+                            LoadingIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = stringResource(R.string.ai_review_confirm_cta),
+                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -385,13 +562,24 @@ private fun ReviewMealItemCard(
     onAnyUserEdit: () -> Unit,
     onToggleIncluded: (Boolean) -> Unit,
     onUpdateName: (String) -> Unit,
-    onUpdateGrams: (Double) -> Unit,
+    onUpdatePortion: (quantity: Double, unit: String, grams: Double) -> Unit,
     onUpdateNutrition: (kcal: Double, proteinG: Double, carbsG: Double, fatG: Double) -> Unit,
     onUpdateAssumptions: (String) -> Unit,
     onUpdateConfidence: (ConfidenceLevel) -> Unit,
     onToggleSaveToMyFoods: (Boolean) -> Unit,
+    initialUnitMenuExpanded: Boolean = false,
 ) {
+    val availablePortions = remember(item.localId, item.availablePortions, item.catalogMatch, item.servingUnit) {
+        resolveAvailablePortions(item)
+    }
     val latestItem by rememberUpdatedState(item)
+    val latestAvailablePortions by rememberUpdatedState(availablePortions)
+    val latestOnAnyUserEdit by rememberUpdatedState(onAnyUserEdit)
+    val latestOnUpdateName by rememberUpdatedState(onUpdateName)
+    val latestOnUpdatePortion by rememberUpdatedState(onUpdatePortion)
+    val latestOnUpdateNutrition by rememberUpdatedState(onUpdateNutrition)
+    val latestOnUpdateAssumptions by rememberUpdatedState(onUpdateAssumptions)
+    var unitMenuExpanded by rememberSaveable(item.localId) { mutableStateOf(initialUnitMenuExpanded) }
 
     // Sync rescaled macro numbers into TextFieldStates without flipping isModifiedFromCatalog.
     LaunchedEffect(item.kcal, item.proteinG, item.carbsG, item.fatG, item.isUnmodifiedCatalogMatch) {
@@ -421,127 +609,143 @@ private fun ReviewMealItemCard(
     }
 
     LaunchedEffect(draft) {
-        snapshotFlow { draft.nameState.text.toString() }
-            .drop(1)
-            .collect { rawName ->
-                onAnyUserEdit()
-                val trimmed = rawName.trim()
-                if (trimmed.isNotEmpty() && trimmed != latestItem.name) {
-                    onUpdateName(trimmed)
+        launch {
+            snapshotFlow { draft.nameState.text.toString() }
+                .drop(1)
+                .collect { rawName ->
+                    latestOnAnyUserEdit()
+                    val trimmed = rawName.trim()
+                    if (trimmed.isNotEmpty() && trimmed != latestItem.name) {
+                        latestOnUpdateName(trimmed)
+                    }
                 }
-            }
-    }
+        }
 
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.gramsState.text.toString() }
-            .drop(1)
-            .collect { rawGrams ->
-                onAnyUserEdit()
-                val parsed = parsePositiveDecimal(rawGrams)
-                if (parsed != null && parsed != latestItem.estimatedGrams) {
-                    onUpdateGrams(parsed)
+        launch {
+            snapshotFlow { draft.quantityState.text.toString() }
+                .drop(1)
+                .collect { rawQuantity ->
+                    if (rawQuantity == draft.expectedSyncedQuantity) {
+                        draft.expectedSyncedQuantity = null
+                        return@collect
+                    }
+                    draft.expectedSyncedQuantity = null
+                    latestOnAnyUserEdit()
+                    val parsedQty = parsePositiveDecimal(rawQuantity)
+                    if (parsedQty != null) {
+                        val currentUnit = draft.selectedUnit
+                        val gramsPerUnit = resolveGramsPerUnit(
+                            item = latestItem,
+                            availablePortions = latestAvailablePortions,
+                            unit = currentUnit,
+                        )
+                        val newGrams = parsedQty * gramsPerUnit
+                        if (newGrams.isFinite() && newGrams > 0.0 && newGrams <= 1_000_000_000.0) {
+                            latestOnUpdatePortion(parsedQty, currentUnit, newGrams)
+                        }
+                    }
                 }
-            }
-    }
+        }
 
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.kcalState.text.toString() }
-            .drop(1)
-            .collect { rawKcal ->
-                if (rawKcal == draft.expectedSyncedKcal) {
+        launch {
+            snapshotFlow { draft.kcalState.text.toString() }
+                .drop(1)
+                .collect { rawKcal ->
+                    if (rawKcal == draft.expectedSyncedKcal) {
+                        draft.expectedSyncedKcal = null
+                        return@collect
+                    }
                     draft.expectedSyncedKcal = null
-                    return@collect
+                    latestOnAnyUserEdit()
+                    val parsed = parseNonNegativeDecimal(rawKcal)
+                    if (parsed != null && parsed != latestItem.kcal) {
+                        latestOnUpdateNutrition(
+                            parsed,
+                            latestItem.proteinG,
+                            latestItem.carbsG,
+                            latestItem.fatG,
+                        )
+                    }
                 }
-                draft.expectedSyncedKcal = null
-                onAnyUserEdit()
-                val parsed = parseNonNegativeDecimal(rawKcal)
-                if (parsed != null && parsed != latestItem.kcal) {
-                    onUpdateNutrition(
-                        parsed,
-                        latestItem.proteinG,
-                        latestItem.carbsG,
-                        latestItem.fatG,
-                    )
-                }
-            }
-    }
+        }
 
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.proteinState.text.toString() }
-            .drop(1)
-            .collect { rawProtein ->
-                if (rawProtein == draft.expectedSyncedProtein) {
+        launch {
+            snapshotFlow { draft.proteinState.text.toString() }
+                .drop(1)
+                .collect { rawProtein ->
+                    if (rawProtein == draft.expectedSyncedProtein) {
+                        draft.expectedSyncedProtein = null
+                        return@collect
+                    }
                     draft.expectedSyncedProtein = null
-                    return@collect
+                    latestOnAnyUserEdit()
+                    val parsed = parseNonNegativeDecimal(rawProtein)
+                    if (parsed != null && parsed != latestItem.proteinG) {
+                        latestOnUpdateNutrition(
+                            latestItem.kcal,
+                            parsed,
+                            latestItem.carbsG,
+                            latestItem.fatG,
+                        )
+                    }
                 }
-                draft.expectedSyncedProtein = null
-                onAnyUserEdit()
-                val parsed = parseNonNegativeDecimal(rawProtein)
-                if (parsed != null && parsed != latestItem.proteinG) {
-                    onUpdateNutrition(
-                        latestItem.kcal,
-                        parsed,
-                        latestItem.carbsG,
-                        latestItem.fatG,
-                    )
-                }
-            }
-    }
+        }
 
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.carbsState.text.toString() }
-            .drop(1)
-            .collect { rawCarbs ->
-                if (rawCarbs == draft.expectedSyncedCarbs) {
+        launch {
+            snapshotFlow { draft.carbsState.text.toString() }
+                .drop(1)
+                .collect { rawCarbs ->
+                    if (rawCarbs == draft.expectedSyncedCarbs) {
+                        draft.expectedSyncedCarbs = null
+                        return@collect
+                    }
                     draft.expectedSyncedCarbs = null
-                    return@collect
+                    latestOnAnyUserEdit()
+                    val parsed = parseNonNegativeDecimal(rawCarbs)
+                    if (parsed != null && parsed != latestItem.carbsG) {
+                        latestOnUpdateNutrition(
+                            latestItem.kcal,
+                            latestItem.proteinG,
+                            parsed,
+                            latestItem.fatG,
+                        )
+                    }
                 }
-                draft.expectedSyncedCarbs = null
-                onAnyUserEdit()
-                val parsed = parseNonNegativeDecimal(rawCarbs)
-                if (parsed != null && parsed != latestItem.carbsG) {
-                    onUpdateNutrition(
-                        latestItem.kcal,
-                        latestItem.proteinG,
-                        parsed,
-                        latestItem.fatG,
-                    )
-                }
-            }
-    }
+        }
 
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.fatState.text.toString() }
-            .drop(1)
-            .collect { rawFat ->
-                if (rawFat == draft.expectedSyncedFat) {
+        launch {
+            snapshotFlow { draft.fatState.text.toString() }
+                .drop(1)
+                .collect { rawFat ->
+                    if (rawFat == draft.expectedSyncedFat) {
+                        draft.expectedSyncedFat = null
+                        return@collect
+                    }
                     draft.expectedSyncedFat = null
-                    return@collect
+                    latestOnAnyUserEdit()
+                    val parsed = parseNonNegativeDecimal(rawFat)
+                    if (parsed != null && parsed != latestItem.fatG) {
+                        latestOnUpdateNutrition(
+                            latestItem.kcal,
+                            latestItem.proteinG,
+                            latestItem.carbsG,
+                            parsed,
+                        )
+                    }
                 }
-                draft.expectedSyncedFat = null
-                onAnyUserEdit()
-                val parsed = parseNonNegativeDecimal(rawFat)
-                if (parsed != null && parsed != latestItem.fatG) {
-                    onUpdateNutrition(
-                        latestItem.kcal,
-                        latestItem.proteinG,
-                        latestItem.carbsG,
-                        parsed,
-                    )
-                }
-            }
-    }
+        }
 
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.assumptionsState.text.toString() }
-            .drop(1)
-            .collect { rawAssumptions ->
-                onAnyUserEdit()
-                val trimmed = rawAssumptions.trim()
-                if (trimmed != latestItem.assumptions) {
-                    onUpdateAssumptions(trimmed)
+        launch {
+            snapshotFlow { draft.assumptionsState.text.toString() }
+                .drop(1)
+                .collect { rawAssumptions ->
+                    latestOnAnyUserEdit()
+                    val trimmed = rawAssumptions.trim()
+                    if (trimmed != latestItem.assumptions) {
+                        latestOnUpdateAssumptions(trimmed)
+                    }
                 }
-            }
+        }
     }
 
     Surface(
@@ -589,15 +793,132 @@ private fun ReviewMealItemCard(
                 exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                     shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
             ) {
+                val liveQty = parsePositiveDecimal(draft.quantityState.text.toString())
+                val activeGramsPerUnit = resolveGramsPerUnit(item, availablePortions, draft.selectedUnit)
+                val liveGrams = liveQty?.let { it * activeGramsPerUnit }
+                val showGramsEquivalence = !PortionUnitNormalizer.isGramUnit(draft.selectedUnit) &&
+                    liveGrams != null &&
+                    liveGrams.isFinite() &&
+                    liveGrams > 0.0
+                val cardFieldColors = TextFieldDefaults.tonalColors().copy(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                )
+
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     TextField(
                         state = draft.nameState,
                         label = { Text("Food name") },
                         lineLimits = TextFieldLineLimits.SingleLine,
                         shape = TextFieldDefaults.roundedShape,
-                        colors = TextFieldDefaults.tonalColors(),
+                        colors = cardFieldColors,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Next,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val selectedPortionMatch = availablePortions.firstOrNull {
+                            it.unitLabel.equals(draft.selectedUnit, ignoreCase = true)
+                        }
+                        val unitSupportingDetail = if (selectedPortionMatch != null && !selectedPortionMatch.isUniversal) {
+                            "${PortionFormatter.formatQuantity(selectedPortionMatch.gramsPerUnit)}g"
+                        } else {
+                            null
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextField(
+                                state = draft.quantityState,
+                                label = { Text("Quantity") },
+                                textStyle = DataNumeralMediumStyle,
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                shape = TextFieldDefaults.roundedShape,
+                                colors = cardFieldColors,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+
+                            UnitFieldTrigger(
+                                selectedUnitLabel = draft.selectedUnit,
+                                supportingDetail = unitSupportingDetail,
+                                expanded = unitMenuExpanded,
+                                onClick = { unitMenuExpanded = !unitMenuExpanded },
+                                unexpandedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        FoodPortionSelectorTray(
+                            expanded = unitMenuExpanded,
+                            availablePortions = availablePortions,
+                            selectedUnitLabel = draft.selectedUnit,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            itemContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            onSelectPortion = { portion ->
+                                unitMenuExpanded = false
+                                val isSelected = portion.unitLabel.equals(
+                                    draft.selectedUnit,
+                                    ignoreCase = true,
+                                )
+                                if (!isSelected) {
+                                    val converted = smartConvertPortion(
+                                        currentQuantityText = draft.quantityState.text.toString(),
+                                        currentUnit = draft.selectedUnit,
+                                        targetPortion = portion,
+                                        item = latestItem,
+                                        availablePortions = availablePortions,
+                                    )
+                                    draft.selectedUnit = portion.unitLabel
+                                    if (draft.quantityState.text.toString() != converted.formattedQuantity) {
+                                        draft.expectedSyncedQuantity = converted.formattedQuantity
+                                        draft.quantityState.setTextAndPlaceCursorAtEnd(
+                                            converted.formattedQuantity,
+                                        )
+                                    }
+                                    onAnyUserEdit()
+                                    onUpdatePortion(
+                                        converted.quantity,
+                                        portion.unitLabel,
+                                        converted.grams,
+                                    )
+                                }
+                            },
+                        )
+
+                        AnimatedVisibility(
+                            visible = showGramsEquivalence,
+                            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                        ) {
+                            Text(
+                                text = "≈ ${PortionFormatter.formatQuantity(liveGrams ?: item.estimatedGrams)}g",
+                                style = DataNumeralSmallStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                    }
+
+                    TextField(
+                        state = draft.kcalState,
+                        label = { Text("Calories (kcal)") },
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        shape = TextFieldDefaults.roundedShape,
+                        colors = cardFieldColors,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
                             imeAction = ImeAction.Next,
                         ),
                         modifier = Modifier.fillMaxWidth(),
@@ -608,41 +929,11 @@ private fun ReviewMealItemCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TextField(
-                            state = draft.gramsState,
-                            label = { Text("Grams (g)") },
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            shape = TextFieldDefaults.roundedShape,
-                            colors = TextFieldDefaults.tonalColors(),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextField(
-                            state = draft.kcalState,
-                            label = { Text("Calories (kcal)") },
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            shape = TextFieldDefaults.roundedShape,
-                            colors = TextFieldDefaults.tonalColors(),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = ImeAction.Next,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TextField(
                             state = draft.proteinState,
                             label = { Text("Protein (g)") },
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
-                            colors = TextFieldDefaults.tonalColors(),
+                            colors = cardFieldColors,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Next,
@@ -654,7 +945,7 @@ private fun ReviewMealItemCard(
                             label = { Text("Carbs (g)") },
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
-                            colors = TextFieldDefaults.tonalColors(),
+                            colors = cardFieldColors,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Next,
@@ -666,7 +957,7 @@ private fun ReviewMealItemCard(
                             label = { Text("Fat (g)") },
                             lineLimits = TextFieldLineLimits.SingleLine,
                             shape = TextFieldDefaults.roundedShape,
-                            colors = TextFieldDefaults.tonalColors(),
+                            colors = cardFieldColors,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal,
                                 imeAction = ImeAction.Next,
@@ -685,7 +976,7 @@ private fun ReviewMealItemCard(
                         label = { Text("Assumptions / notes") },
                         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 2),
                         shape = TextFieldDefaults.roundedShape,
-                        colors = TextFieldDefaults.tonalColors(),
+                        colors = cardFieldColors,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences,
                             imeAction = ImeAction.Done,
@@ -700,7 +991,6 @@ private fun ReviewMealItemCard(
                         exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                             shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
                     ) {
-                        val liveGrams = parsePositiveDecimal(draft.gramsState.text.toString())
                         val canSaveLive = item.canSaveToMyFoods && (liveGrams == null || liveGrams >= 0.1)
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Surface(
@@ -924,8 +1214,8 @@ private fun validateLiveReviewDrafts(
         if (name.isEmpty()) {
             return "Every included item must have a food name."
         }
-        if (parsePositiveDecimal(draft.gramsState.text.toString()) == null) {
-            return "Enter valid portion grams (> 0) for '$name'."
+        if (parsePositiveDecimal(draft.quantityState.text.toString()) == null) {
+            return "Enter a valid portion quantity (> 0) for '$name'."
         }
         if (parseNonNegativeDecimal(draft.kcalState.text.toString()) == null) {
             return "Enter valid calories for '$name'."
@@ -940,9 +1230,93 @@ private fun validateLiveReviewDrafts(
     return null
 }
 
-@Preview(name = "AI Review Confirm Light", widthDp = 412, showBackground = true)
+@Preview(name = "Phone Light", device = Devices.PHONE, showBackground = true)
+@Preview(name = "Phone Dark", device = Devices.PHONE, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Foldable Light", device = Devices.FOLDABLE, showBackground = true)
+@Preview(name = "Foldable Dark", device = Devices.FOLDABLE, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Tablet Light", device = Devices.TABLET, showBackground = true)
+@Preview(name = "Tablet Dark", device = Devices.TABLET, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+@Preview(name = "Desktop Light", device = Devices.DESKTOP, showBackground = true)
+@Preview(name = "Desktop Dark", device = Devices.DESKTOP, uiMode = Configuration.UI_MODE_NIGHT_YES, showBackground = true)
+private annotation class ReviewFormFactorPreviews
+
+@ReviewFormFactorPreviews
 @Composable
-private fun AiReviewConfirmPreviewLight() {
+private fun AiReviewConfirmFormFactorPreview() {
+    val bananaPortions = listOf(
+        FoodPortion(id = 1L, unitLabel = "piece", gramsPerUnit = 118.0, defaultQuantity = 1.0, sortOrder = 0),
+        FoodPortion(id = 2L, unitLabel = "slice", gramsPerUnit = 10.0, defaultQuantity = 5.0, sortOrder = 1),
+    )
+    KcalioTheme(dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            AiReviewConfirmSheetContent(
+                targetDate = LocalDate.of(2026, 12, 28),
+                selectedMealSlot = MealSlot.LUNCH,
+                items = listOf(
+                    ReviewMealItem(
+                        localId = "1",
+                        name = "Banana, raw",
+                        estimatedGrams = 118.0,
+                        kcal = 105.0,
+                        proteinG = 1.3,
+                        carbsG = 27.0,
+                        fatG = 0.4,
+                        assumptions = "1 medium peeled banana",
+                        confidence = ConfidenceLevel.HIGH,
+                        originEngine = AiSource.CLOUD_BYOK,
+                        catalogMatch = CatalogMatchSnapshot(
+                            101L,
+                            "Banana, raw",
+                            89.0,
+                            1.1,
+                            22.8,
+                            0.3,
+                            portions = bananaPortions,
+                        ),
+                        servingQuantity = 1.0,
+                        servingUnit = "piece",
+                        availablePortions = PortionUnitNormalizer.buildAvailablePortions(bananaPortions),
+                    ),
+                    ReviewMealItem(
+                        localId = "2",
+                        name = "Protein oat latte",
+                        estimatedGrams = 320.0,
+                        kcal = 210.0,
+                        proteinG = 18.0,
+                        carbsG = 16.0,
+                        fatG = 6.5,
+                        assumptions = "12 oz unsweetened oat milk + 1/2 scoop whey",
+                        confidence = ConfidenceLevel.MEDIUM,
+                        originEngine = AiSource.CLOUD_BYOK,
+                        servingQuantity = 1.0,
+                        servingUnit = "cup",
+                    ),
+                ),
+                isConfirming = false,
+                confirmError = null,
+                onSelectMealSlot = {},
+                onToggleIncluded = { _, _ -> },
+                onUpdateName = { _, _ -> },
+                onUpdateGrams = { _, _ -> },
+                onUpdateNutrition = { _, _, _, _, _ -> },
+                onUpdateAssumptions = { _, _ -> },
+                onUpdateConfidence = { _, _ -> },
+                onToggleSaveToMyFoods = { _, _ -> },
+                onConfirm = {},
+                onDismiss = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "AI Review Unit Tray Open Light", widthDp = 412, heightDp = 1040, showBackground = true)
+@Composable
+private fun AiReviewConfirmUnitTrayOpenLightPreview() {
+    val bananaPortions = listOf(
+        FoodPortion(id = 1L, unitLabel = "piece", gramsPerUnit = 118.0, defaultQuantity = 1.0, sortOrder = 0),
+        FoodPortion(id = 2L, unitLabel = "slice", gramsPerUnit = 10.0, defaultQuantity = 5.0, sortOrder = 1),
+        FoodPortion(id = 3L, unitLabel = "cup, sliced", gramsPerUnit = 150.0, defaultQuantity = 1.0, sortOrder = 2),
+    )
     KcalioTheme(darkTheme = false, dynamicColor = false) {
         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
             AiReviewConfirmSheetContent(
@@ -960,19 +1334,18 @@ private fun AiReviewConfirmPreviewLight() {
                         assumptions = "1 medium peeled banana",
                         confidence = ConfidenceLevel.HIGH,
                         originEngine = AiSource.CLOUD_BYOK,
-                        catalogMatch = CatalogMatchSnapshot(101L, "Banana, raw", 89.0, 1.1, 22.8, 0.3),
-                    ),
-                    ReviewMealItem(
-                        localId = "2",
-                        name = "Protein oat latte",
-                        estimatedGrams = 320.0,
-                        kcal = 210.0,
-                        proteinG = 18.0,
-                        carbsG = 16.0,
-                        fatG = 6.5,
-                        assumptions = "12 oz unsweetened oat milk + 1/2 scoop whey",
-                        confidence = ConfidenceLevel.MEDIUM,
-                        originEngine = AiSource.CLOUD_BYOK,
+                        catalogMatch = CatalogMatchSnapshot(
+                            101L,
+                            "Banana, raw",
+                            89.0,
+                            1.1,
+                            22.8,
+                            0.3,
+                            portions = bananaPortions,
+                        ),
+                        servingQuantity = 1.0,
+                        servingUnit = "piece",
+                        availablePortions = PortionUnitNormalizer.buildAvailablePortions(bananaPortions),
                     ),
                 ),
                 isConfirming = false,
@@ -987,6 +1360,7 @@ private fun AiReviewConfirmPreviewLight() {
                 onToggleSaveToMyFoods = { _, _ -> },
                 onConfirm = {},
                 onDismiss = {},
+                initialExpandedUnitItemId = "1",
             )
         }
     }
@@ -1013,6 +1387,8 @@ private fun AiReviewConfirmNanoPreviewDark() {
                         assumptions = "Light olive oil vinaigrette",
                         confidence = ConfidenceLevel.MEDIUM,
                         originEngine = AiSource.ON_DEVICE_NANO,
+                        servingQuantity = 1.0,
+                        servingUnit = "bowl",
                     ),
                 ),
                 isConfirming = false,

@@ -1,37 +1,26 @@
 package com.kcalio.app.ui.diary
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.InputTransformation
-import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -68,6 +57,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,47 +66,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.CustomFoodItem
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
-import com.kcalio.app.ui.components.horizontalFadingEdge
-import com.kcalio.app.ui.theme.DataNumeralMediumStyle
+import com.kcalio.app.domain.model.PortionFormatter
+import com.kcalio.app.domain.model.PortionUnitNormalizer
+import com.kcalio.app.domain.model.StandardPortionUnit
+import com.kcalio.app.ui.components.FormFactorPreviews
+import com.kcalio.app.ui.components.PortionInputSection
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
-import com.kcalio.app.ui.theme.DataNumeralTitleStyle
-import com.kcalio.app.ui.theme.HeroKcalNumeralStyle
 import com.kcalio.app.ui.theme.KcalioTheme
-import com.kcalio.app.ui.theme.MacroColorRole
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val MAX_COLLAPSED_FOODS = 4
-
-internal sealed interface PortionPresetAction {
-    data class SetGrams(val grams: Double) : PortionPresetAction
-    data class AddGrams(val deltaGrams: Double) : PortionPresetAction
-}
-
-internal data class PortionPreset(
-    val id: String,
-    val label: String,
-    val action: PortionPresetAction,
-)
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -135,7 +111,14 @@ fun LogCustomFoodSheet(
     onToggleFavorite: (id: Long, isFavorite: Boolean) -> Unit,
     onSoftDeleteFood: (id: Long) -> Unit,
     onHardDeleteFood: (id: Long) -> Unit,
-    onLogFood: (customFoodId: Long, mealSlot: MealSlot, grams: Double, notes: String) -> Unit,
+    onLogFood: (
+        customFoodId: Long,
+        mealSlot: MealSlot,
+        grams: Double,
+        notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
+    ) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberBottomSheetState(
@@ -146,6 +129,7 @@ fun LogCustomFoodSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        contentWindowInsets = { WindowInsets(0) },
     ) {
         LogCustomFoodContent(
             initialMealSlot = initialMealSlot,
@@ -182,7 +166,14 @@ internal fun LogCustomFoodContent(
     onToggleFavorite: (id: Long, isFavorite: Boolean) -> Unit,
     onSoftDeleteFood: (id: Long) -> Unit,
     onHardDeleteFood: (id: Long) -> Unit,
-    onLogFood: (customFoodId: Long, mealSlot: MealSlot, grams: Double, notes: String) -> Unit,
+    onLogFood: (
+        customFoodId: Long,
+        mealSlot: MealSlot,
+        grams: Double,
+        notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
+    ) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -208,9 +199,13 @@ internal fun LogCustomFoodContent(
     }
 
     val searchState = rememberTextFieldState(initialText = searchQuery)
-    val gramsState = rememberTextFieldState(
-        initialText = selectedFood?.defaultServingGrams?.let(::formatInputNumber) ?: "100",
+    val initialDefaultPortion = selectedFood?.defaultPortion
+    val quantityState = rememberTextFieldState(
+        initialText = initialDefaultPortion?.let { formatInputNumber(it.defaultQuantity) } ?: "100",
     )
+    var selectedUnit by rememberSaveable {
+        mutableStateOf(initialDefaultPortion?.unitLabel ?: StandardPortionUnit.GRAM.singular)
+    }
     val notesState = rememberTextFieldState()
     var lastAppliedFoodId by rememberSaveable { mutableStateOf(selectedFood?.id) }
 
@@ -220,21 +215,77 @@ internal fun LogCustomFoodContent(
         }
     }
 
-    LaunchedEffect(selectedFood?.id) {
+    LaunchedEffect(selectedFood?.id, selectedFood?.portions) {
         val current = selectedFood ?: return@LaunchedEffect
         if (lastAppliedFoodId != current.id) {
             lastAppliedFoodId = current.id
-            gramsState.setTextAndPlaceCursorAtEnd(formatInputNumber(current.defaultServingGrams))
+            val defaultPortion = current.defaultPortion
+            if (defaultPortion != null) {
+                selectedUnit = defaultPortion.unitLabel
+                quantityState.setTextAndPlaceCursorAtEnd(formatInputNumber(defaultPortion.defaultQuantity))
+            } else {
+                selectedUnit = StandardPortionUnit.GRAM.singular
+                quantityState.setTextAndPlaceCursorAtEnd("100")
+            }
             validationError = null
             showDeleteActions = false
+        } else {
+            val normalizedSelected = PortionUnitNormalizer.normalizeUnitLabel(selectedUnit)
+            val isUniversal = PortionUnitNormalizer.isGramUnit(normalizedSelected) ||
+                normalizedSelected.equals(StandardPortionUnit.OUNCE.singular, ignoreCase = true)
+            val stillExists = current.portions.any {
+                PortionUnitNormalizer.normalizeUnitLabel(it.unitLabel)
+                    .equals(normalizedSelected, ignoreCase = true)
+            }
+            if (!isUniversal && !stillExists) {
+                val defaultPortion = current.defaultPortion
+                if (defaultPortion != null) {
+                    selectedUnit = defaultPortion.unitLabel
+                    quantityState.setTextAndPlaceCursorAtEnd(formatInputNumber(defaultPortion.defaultQuantity))
+                } else {
+                    selectedUnit = StandardPortionUnit.GRAM.singular
+                    quantityState.setTextAndPlaceCursorAtEnd("100")
+                }
+                validationError = null
+            }
         }
     }
 
-    val parsedGrams = parsePositiveDecimal(gramsState.text.toString())
-    val scaledKcal = if (selectedFood != null && parsedGrams != null) {
-        (selectedFood.kcalPer100g * (parsedGrams / 100.0)).roundToInt()
-    } else {
-        null
+    val availablePortions = remember(selectedFood?.portions) {
+        selectedFood?.let { PortionUnitNormalizer.buildAvailablePortions(it.portions) }.orEmpty()
+    }
+    val activePortion = remember(availablePortions, selectedUnit) {
+        val normalized = PortionUnitNormalizer.normalizeUnitLabel(selectedUnit)
+        availablePortions.firstOrNull { it.unitLabel.equals(normalized, ignoreCase = true) }
+            ?: availablePortions.firstOrNull { PortionUnitNormalizer.isGramUnit(it.unitLabel) }
+            ?: availablePortions.lastOrNull()
+    }
+    val parsedQuantity by remember(quantityState) {
+        computedStateOf { parsePositiveDecimal(quantityState.text.toString()) }
+    }
+    val computedGrams by remember(quantityState, activePortion) {
+        computedStateOf {
+            val qty = parsedQuantity
+            val portion = activePortion
+            if (qty != null && portion != null) {
+                (qty * portion.gramsPerUnit).takeIf {
+                    it.isFinite() && it > 0.0 && it <= 1_000_000_000.0
+                }
+            } else {
+                null
+            }
+        }
+    }
+    val scaledKcal by remember(selectedFood, quantityState, activePortion) {
+        computedStateOf {
+            val food = selectedFood
+            val grams = computedGrams
+            if (food != null && grams != null) {
+                (food.kcalPer100g * (grams / 100.0)).roundToInt()
+            } else {
+                null
+            }
+        }
     }
 
     val fieldColors = TextFieldDefaults.tonalColors().copy(
@@ -445,9 +496,16 @@ internal fun LogCustomFoodContent(
                                     onClick = {
                                         onSelectFoodId(item.id)
                                         lastAppliedFoodId = item.id
-                                        gramsState.setTextAndPlaceCursorAtEnd(
-                                            formatInputNumber(item.defaultServingGrams),
-                                        )
+                                        val portion = item.defaultPortion
+                                        if (portion != null) {
+                                            selectedUnit = portion.unitLabel
+                                            quantityState.setTextAndPlaceCursorAtEnd(
+                                                formatInputNumber(portion.defaultQuantity),
+                                            )
+                                        } else {
+                                            selectedUnit = StandardPortionUnit.GRAM.singular
+                                            quantityState.setTextAndPlaceCursorAtEnd("100")
+                                        }
                                         validationError = null
                                         showDeleteActions = false
                                     },
@@ -556,10 +614,9 @@ internal fun LogCustomFoodContent(
                     }
                 }
 
-                // Selected food portion editor + live hero nutrition card
+                // Selected food portion editor + live hero nutrition card (via PortionInputSection)
                 if (selectedFood != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // Selected food contextual header + Edit/Delete controls (single instance, zero row clutter)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -689,137 +746,25 @@ internal fun LogCustomFoodContent(
                             }
                         }
 
-                        // Hero live portion nutrition card
-                        PortionHeroPreviewCard(
-                            food = selectedFood,
-                            grams = parsedGrams,
-                        )
-
-                        // Amount field with crisp "g" pill badge
-                        TextField(
-                            state = gramsState,
-                            label = { Text("Amount") },
-                            textStyle = DataNumeralTitleStyle,
-                            inputTransformation = CustomPortionDecimalTransformation(),
-                            trailingIcon = {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (validationError != null) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    modifier = Modifier.padding(end = 8.dp),
-                                ) {
-                                    Text(
-                                        text = "g",
-                                        style = DataNumeralSmallStyle,
-                                        color = if (validationError != null) {
-                                            MaterialTheme.colorScheme.onErrorContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
+                        PortionInputSection(
+                            foodName = selectedFood.name,
+                            kcalPer100g = selectedFood.kcalPer100g,
+                            proteinPer100g = selectedFood.proteinPer100g,
+                            carbsPer100g = selectedFood.carbsPer100g,
+                            fatPer100g = selectedFood.fatPer100g,
+                            portions = selectedFood.portions,
+                            quantityState = quantityState,
+                            selectedUnit = activePortion?.unitLabel ?: selectedUnit,
+                            onSelectUnit = { newUnit, convertedQuantityText ->
+                                selectedUnit = newUnit
+                                quantityState.setTextAndPlaceCursorAtEnd(convertedQuantityText)
+                                validationError = null
                             },
-                            isError = validationError != null,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            shape = TextFieldDefaults.roundedShape,
-                            colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Decimal,
-                                imeAction = if (showNoteField) ImeAction.Next else ImeAction.Done,
-                            ),
+                            validationError = validationError,
+                            onClearError = { validationError = null },
+                            imeAction = if (showNoteField) ImeAction.Next else ImeAction.Done,
                             modifier = Modifier.fillMaxWidth(),
                         )
-
-                        AnimatedVisibility(
-                            visible = validationError != null,
-                            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                        ) {
-                            Text(
-                                text = validationError.orEmpty(),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                        }
-
-                        // Horizontal scroll-faded quick portion presets (single row, no awkward wrap)
-                        val presets = remember(selectedFood) { buildPortionPresets(selectedFood) }
-                        val presetListState = rememberLazyListState()
-                        val presetHeight = ButtonDefaults.ExtraSmallContainerHeight
-
-                        LazyRow(
-                            state = presetListState,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalFadingEdge(listState = presetListState),
-                        ) {
-                            items(
-                                items = presets,
-                                key = { it.id },
-                            ) { preset ->
-                                val isActiveExact = when (val action = preset.action) {
-                                    is PortionPresetAction.SetGrams ->
-                                        parsedGrams != null && abs(parsedGrams - action.grams) < 0.05
-                                    is PortionPresetAction.AddGrams -> false
-                                }
-                                if (isActiveExact) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            applyPortionPreset(
-                                                preset = preset,
-                                                gramsStateText = gramsState.text.toString(),
-                                                onSetText = {
-                                                    gramsState.setTextAndPlaceCursorAtEnd(it)
-                                                    validationError = null
-                                                },
-                                            )
-                                        },
-                                        shape = ButtonDefaults.squareShape,
-                                        contentPadding = ButtonDefaults.contentPaddingFor(presetHeight),
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                    ) {
-                                        Text(
-                                            text = preset.label,
-                                            style = DataNumeralSmallStyle,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = {
-                                            applyPortionPreset(
-                                                preset = preset,
-                                                gramsStateText = gramsState.text.toString(),
-                                                onSetText = {
-                                                    gramsState.setTextAndPlaceCursorAtEnd(it)
-                                                    validationError = null
-                                                },
-                                            )
-                                        },
-                                        shape = ButtonDefaults.squareShape,
-                                        contentPadding = ButtonDefaults.contentPaddingFor(presetHeight),
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                    ) {
-                                        Text(
-                                            text = preset.label,
-                                            style = DataNumeralSmallStyle,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
                         // Compact optional note toggle / input
                         if (!showNoteField && notesState.text.isEmpty()) {
@@ -904,16 +849,21 @@ internal fun LogCustomFoodContent(
                         }
                         Button(
                             onClick = {
-                                val grams = parsePositiveDecimal(gramsState.text.toString())
-                                if (grams == null) {
-                                    validationError = "Enter a portion greater than 0 g."
+                                val qty = parsedQuantity
+                                val grams = computedGrams
+                                if (qty == null || grams == null || grams <= 0.0) {
+                                    validationError = "Enter a valid portion greater than 0."
                                 } else {
                                     validationError = null
+                                    val loggedUnit = activePortion?.unitLabel ?: selectedUnit
+                                    val isGram = PortionUnitNormalizer.isGramUnit(loggedUnit)
                                     onLogFood(
                                         selectedFood.id,
                                         selectedSlot,
                                         grams,
                                         notesState.text.toString().trim(),
+                                        if (isGram) null else qty,
+                                        if (isGram) null else PortionUnitNormalizer.normalizeUnitLabel(loggedUnit),
                                     )
                                 }
                             },
@@ -925,7 +875,7 @@ internal fun LogCustomFoodContent(
                         ) {
                             Text(
                                 text = if (scaledKcal != null) {
-                                    "Log · ${formatWholeKcalCount(scaledKcal)} kcal"
+                                    "Log · ${formatWholeKcalCount(scaledKcal!!)} kcal"
                                 } else {
                                     "Log food"
                                 },
@@ -941,206 +891,6 @@ internal fun LogCustomFoodContent(
             Spacer(modifier = Modifier.navigationBarsPadding().height(12.dp))
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun PortionHeroPreviewCard(
-    food: CustomFoodItem,
-    grams: Double?,
-    modifier: Modifier = Modifier,
-) {
-    val macroColors = KcalioTheme.macroColors
-    Surface(
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        if (grams == null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_nutrition),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = "Enter an amount above 0 g to calculate calories and macros.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            val scale = grams / 100.0
-            val targetKcal = (food.kcalPer100g * scale).roundToInt().coerceAtLeast(0)
-            val animatedKcal by animateIntAsState(
-                targetValue = targetKcal,
-                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
-                label = "custom_food_scaled_kcal",
-            )
-            val scaledProtein = food.proteinPer100g * scale
-            val scaledCarbs = food.carbsPer100g * scale
-            val scaledFat = food.fatPer100g * scale
-            val ratioBadge = formatServingRatioBadge(grams = grams, defaultServingGrams = food.defaultServingGrams)
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = formatWholeKcalCount(animatedKcal.coerceAtLeast(0)),
-                            style = HeroKcalNumeralStyle.copy(
-                                fontSize = 36.sp,
-                                lineHeight = 42.sp,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.alignByBaseline(),
-                        )
-                        Text(
-                            text = "kcal",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.alignByBaseline(),
-                        )
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                    ) {
-                        Text(
-                            text = ratioBadge,
-                            style = DataNumeralSmallStyle,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PortionMacroCapsule(
-                        label = "Protein",
-                        grams = scaledProtein,
-                        role = macroColors.protein,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                    PortionMacroCapsule(
-                        label = "Carbs",
-                        grams = scaledCarbs,
-                        role = macroColors.carbs,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                    PortionMacroCapsule(
-                        label = "Fat",
-                        grams = scaledFat,
-                        role = macroColors.fat,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PortionMacroCapsule(
-    label: String,
-    grams: Double,
-    role: MacroColorRole,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = modifier.semantics(mergeDescendants = true) {},
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(role.color)
-                        .semantics { hideFromAccessibility() },
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-            Text(
-                text = "${formatMacro(grams)}g",
-                style = DataNumeralMediumStyle,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-private class CustomPortionDecimalTransformation : InputTransformation {
-    override fun TextFieldBuffer.transformInput() {
-        val current = asCharSequence()
-        var separators = 0
-        val valid = current.length <= 7 && current.all { ch ->
-            when {
-                ch.isDigit() -> true
-                ch == '.' || ch == ',' -> {
-                    separators += 1
-                    separators <= 1
-                }
-                else -> false
-            }
-        }
-        if (!valid) {
-            revertAllChanges()
-        }
-    }
-}
-
-private fun applyPortionPreset(
-    preset: PortionPreset,
-    gramsStateText: String,
-    onSetText: (String) -> Unit,
-) {
-    val nextGrams = when (val action = preset.action) {
-        is PortionPresetAction.SetGrams -> action.grams
-        is PortionPresetAction.AddGrams -> (parseNonNegativeDecimal(gramsStateText) ?: 0.0) + action.deltaGrams
-    }
-    onSetText(formatInputNumber(nextGrams))
 }
 
 internal fun formatServingChipLabel(label: String, grams: Double): String {
@@ -1170,10 +920,15 @@ internal fun formatFoodSupportingLine(item: CustomFoodItem): String {
             "${servingGrams}g serving"
         else -> "$servingLabel (${servingGrams}g)"
     }
+    val extraUnitsPart = if (item.portions.size > 1) {
+        "+${item.portions.size - 1} more"
+    } else {
+        null
+    }
     val brandPrefix = item.brand.trim().takeIf { brand ->
         brand.isNotEmpty() && !item.name.contains(brand, ignoreCase = true)
     }
-    return listOfNotNull(brandPrefix, base, servingPart).joinToString(" · ")
+    return listOfNotNull(brandPrefix, base, servingPart, extraUnitsPart).joinToString(" · ")
 }
 
 internal fun formatServingRatioBadge(grams: Double, defaultServingGrams: Double): String {
@@ -1191,47 +946,6 @@ internal fun formatServingRatioBadge(grams: Double, defaultServingGrams: Double)
     } else {
         gramsText
     }
-}
-
-internal fun buildPortionPresets(item: CustomFoodItem): List<PortionPreset> {
-    val presets = mutableListOf<PortionPreset>()
-    val serving = item.defaultServingGrams.takeIf { it > 0.0 } ?: 100.0
-    val seenExactGrams = mutableListOf<Double>()
-
-    fun addExactIfNew(id: String, label: String, grams: Double) {
-        if (grams <= 0.0) return
-        if (seenExactGrams.any { abs(it - grams) < 0.05 }) return
-        seenExactGrams.add(grams)
-        presets.add(PortionPreset(id = id, label = label, action = PortionPresetAction.SetGrams(grams)))
-    }
-
-    addExactIfNew(
-        id = "serving_1x",
-        label = formatServingChipLabel(item.defaultServingLabel, serving),
-        grams = serving,
-    )
-    if (serving >= 10.0) {
-        val half = serving * 0.5
-        addExactIfNew(
-            id = "serving_half",
-            label = "½× · ${formatInputNumber(half)}g",
-            grams = half,
-        )
-    }
-    val twice = serving * 2.0
-    addExactIfNew(
-        id = "serving_2x",
-        label = "2× · ${formatInputNumber(twice)}g",
-        grams = twice,
-    )
-    addExactIfNew(
-        id = "grams_100",
-        label = "100g",
-        grams = 100.0,
-    )
-    presets.add(PortionPreset(id = "add_50", label = "+50g", action = PortionPresetAction.AddGrams(50.0)))
-    presets.add(PortionPreset(id = "add_100", label = "+100g", action = PortionPresetAction.AddGrams(100.0)))
-    return presets
 }
 
 internal fun selectVisibleCustomFoods(
@@ -1265,8 +979,10 @@ private fun sampleCustomFoods(): List<CustomFoodItem> = listOf(
         proteinPer100g = 3.3,
         carbsPer100g = 13.3,
         fatPer100g = 16.7,
-        defaultServingLabel = "1 serving",
-        defaultServingGrams = 15.0,
+        portions = listOf(
+            FoodPortion(unitLabel = "serving", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 0),
+            FoodPortion(unitLabel = "tbsp", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 1),
+        ),
         isFavorite = true,
     ),
     CustomFoodItem(
@@ -1277,8 +993,10 @@ private fun sampleCustomFoods(): List<CustomFoodItem> = listOf(
         proteinPer100g = 3.2,
         carbsPer100g = 21.8,
         fatPer100g = 6.8,
-        defaultServingLabel = "1 bowl",
-        defaultServingGrams = 220.0,
+        portions = listOf(
+            FoodPortion(unitLabel = "bowl", gramsPerUnit = 220.0, defaultQuantity = 1.0, sortOrder = 0),
+            FoodPortion(unitLabel = "cup", gramsPerUnit = 155.0, defaultQuantity = 1.0, sortOrder = 1),
+        ),
         isFavorite = false,
     ),
     CustomFoodItem(
@@ -1288,8 +1006,10 @@ private fun sampleCustomFoods(): List<CustomFoodItem> = listOf(
         proteinPer100g = 12.5,
         carbsPer100g = 15.0,
         fatPer100g = 12.5,
-        defaultServingLabel = "4 pieces",
-        defaultServingGrams = 100.0,
+        portions = listOf(
+            FoodPortion(unitLabel = "piece", gramsPerUnit = 25.0, defaultQuantity = 4.0, sortOrder = 0),
+            FoodPortion(unitLabel = "pack", gramsPerUnit = 100.0, defaultQuantity = 1.0, sortOrder = 1),
+        ),
         isFavorite = false,
     ),
 )
@@ -1311,7 +1031,7 @@ private fun LogCustomFoodLightPreview() {
                 onToggleFavorite = { _, _ -> },
                 onSoftDeleteFood = {},
                 onHardDeleteFood = {},
-                onLogFood = { _, _, _, _ -> },
+                onLogFood = { _, _, _, _, _, _ -> },
                 onDismiss = {},
             )
         }
@@ -1335,7 +1055,31 @@ private fun LogCustomFoodDarkNarrowPreview() {
                 onToggleFavorite = { _, _ -> },
                 onSoftDeleteFood = {},
                 onHardDeleteFood = {},
-                onLogFood = { _, _, _, _ -> },
+                onLogFood = { _, _, _, _, _, _ -> },
+                onDismiss = {},
+            )
+        }
+    }
+}
+
+@FormFactorPreviews
+@Composable
+private fun LogCustomFoodFormFactorsPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            LogCustomFoodContent(
+                initialMealSlot = MealSlot.DINNER,
+                customFoods = sampleCustomFoods(),
+                searchQuery = "",
+                selectedFoodId = 3L,
+                onSelectFoodId = {},
+                onSearchQueryChange = {},
+                onCreateNewFood = {},
+                onEditFood = {},
+                onToggleFavorite = { _, _ -> },
+                onSoftDeleteFood = {},
+                onHardDeleteFood = {},
+                onLogFood = { _, _, _, _, _, _ -> },
                 onDismiss = {},
             )
         }
@@ -1359,7 +1103,7 @@ private fun LogCustomFoodEmptyLightPreview() {
                 onToggleFavorite = { _, _ -> },
                 onSoftDeleteFood = {},
                 onHardDeleteFood = {},
-                onLogFood = { _, _, _, _ -> },
+                onLogFood = { _, _, _, _, _, _ -> },
                 onDismiss = {},
             )
         }
