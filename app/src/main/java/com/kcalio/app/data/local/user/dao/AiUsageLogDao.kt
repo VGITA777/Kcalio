@@ -1,10 +1,19 @@
 package com.kcalio.app.data.local.user.dao
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import com.kcalio.app.data.local.user.entity.AiUsageLogEntity
+import kotlinx.coroutines.flow.Flow
+
+data class AiUsageStatsRow(
+    @ColumnInfo(name = "total_count")
+    val totalCount: Int,
+    @ColumnInfo(name = "success_count")
+    val successCount: Int,
+)
 
 @Dao
 interface AiUsageLogDao {
@@ -19,4 +28,13 @@ interface AiUsageLogDao {
         """
     )
     suspend fun countSuccessSince(engine: String, sinceEpochMs: Long): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) AS total_count, COALESCE(SUM(success), 0) AS success_count
+        FROM ai_usage_logs
+        WHERE engine = :engine
+        """
+    )
+    fun observeUsageStats(engine: String): Flow<AiUsageStatsRow>
 }
