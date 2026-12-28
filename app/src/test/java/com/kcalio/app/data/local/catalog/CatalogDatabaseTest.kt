@@ -42,7 +42,7 @@ class CatalogDatabaseTest {
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
-            assertEquals(1L, userVersion)
+            assertEquals(2L, userVersion)
 
             val journalMode = rawConn.prepare("PRAGMA journal_mode;").use { stmt ->
                 assertTrue(stmt.step())
@@ -80,7 +80,7 @@ class CatalogDatabaseTest {
                     stmt.getLong(0)
                 }
             }
-            assertEquals(1L, roomUserVersion)
+            assertEquals(2L, roomUserVersion)
 
             // Verify table and index inventory
             val tables = db.useReaderConnection { conn ->
@@ -91,6 +91,7 @@ class CatalogDatabaseTest {
                 }
             }
             assertTrue("Missing catalog_foods in $tables", "catalog_foods" in tables)
+            assertTrue("Missing catalog_food_portions in $tables", "catalog_food_portions" in tables)
             assertTrue("Missing catalog_foods_fts in $tables", "catalog_foods_fts" in tables)
             assertTrue("Missing room_master_table in $tables", "room_master_table" in tables)
 
@@ -102,6 +103,50 @@ class CatalogDatabaseTest {
                 }
             }
             assertTrue("Missing idx_catalog_foods_name in $indexes", "idx_catalog_foods_name" in indexes)
+            assertTrue(
+                "Missing idx_catalog_food_portions_food_sort in $indexes",
+                "idx_catalog_food_portions_food_sort" in indexes,
+            )
+
+            // Verify unique index & FK on catalog_food_portions
+            val portionIndexUnique = db.useReaderConnection { conn ->
+                conn.usePrepared("PRAGMA index_list('catalog_food_portions')") { stmt ->
+                    var foundUnique = false
+                    while (stmt.step()) {
+                        if (stmt.getText(1) == "idx_catalog_food_portions_food_sort") {
+                            assertEquals(1L, stmt.getLong(2))
+                            foundUnique = true
+                        }
+                    }
+                    foundUnique
+                }
+            }
+            assertTrue("Expected unique idx_catalog_food_portions_food_sort", portionIndexUnique)
+
+            val portionFkCount = db.useReaderConnection { conn ->
+                conn.usePrepared("PRAGMA foreign_key_list('catalog_food_portions')") { stmt ->
+                    var count = 0
+                    while (stmt.step()) {
+                        assertEquals("catalog_foods", stmt.getText(2))
+                        assertEquals("catalog_food_id", stmt.getText(3))
+                        assertEquals("id", stmt.getText(4))
+                        assertEquals("NO ACTION", stmt.getText(5).uppercase())
+                        assertEquals("CASCADE", stmt.getText(6).uppercase())
+                        count++
+                    }
+                    count
+                }
+            }
+            assertEquals(1, portionFkCount)
+
+            val fkViolations = db.useReaderConnection { conn ->
+                conn.usePrepared("PRAGMA foreign_key_check;") { stmt ->
+                    var count = 0
+                    while (stmt.step()) count++
+                    count
+                }
+            }
+            assertEquals(0, fkViolations)
 
             // Verify catalog_foods and catalog_foods_fts DDL options match Room 3.0.3 verbatim backtick syntax
             val baseTableSql = db.useReaderConnection { conn ->
@@ -125,7 +170,7 @@ class CatalogDatabaseTest {
             assertTrue("Missing backtick content in: $ftsCreateSql", ftsCreateSql.contains("content=`catalog_foods`"))
             assertTrue("Missing backtick content_rowid in: $ftsCreateSql", ftsCreateSql.contains("content_rowid=`id`"))
 
-            // Verify room_master_table identity_hash matches exported schema 1.json
+            // Verify room_master_table identity_hash matches exported schema 2.json
             val runtimeIdentityHash = db.useReaderConnection { conn ->
                 conn.usePrepared("SELECT identity_hash FROM room_master_table WHERE id = 42") { stmt ->
                     assertTrue("Missing row id=42 in room_master_table", stmt.step())
@@ -134,7 +179,7 @@ class CatalogDatabaseTest {
             }
             val schemaJson = resolveCatalogSchemaFile().readText()
             assertTrue(
-                "Runtime identity hash $runtimeIdentityHash missing from CatalogDatabase/1.json",
+                "Runtime identity hash $runtimeIdentityHash missing from CatalogDatabase/2.json",
                 schemaJson.contains("\"identityHash\": \"$runtimeIdentityHash\""),
             )
 
@@ -149,6 +194,14 @@ class CatalogDatabaseTest {
                 }
             }
             assertEquals("Expected zero §6.2 catalog_foods domain violations", 0L, violations)
+
+            val portionViolations = db.useReaderConnection { conn ->
+                conn.usePrepared(CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL) { stmt ->
+                    assertTrue(stmt.step())
+                    stmt.getLong(0)
+                }
+            }
+            assertEquals("Expected zero §6.2 catalog_food_portions domain violations", 0L, portionViolations)
         } finally {
             db.close()
         }
@@ -190,6 +243,14 @@ class CatalogDatabaseTest {
             val firstChicken = chickenMatches.first()
             assertEquals(firstChicken, dao.getById(firstChicken.id))
             assertTrue(dao.getByIds(chickenMatches.map { it.id }).size == chickenMatches.size)
+            val batchPortions = dao.getPortionsForFoods(chickenMatches.map { it.id })
+            if (firstChicken.defaultUnitLabel != null) {
+                val singlePortions = dao.getPortionsForFood(firstChicken.id)
+                assertTrue("Expected portion rows for ${firstChicken.name}", singlePortions.isNotEmpty())
+                assertEquals(firstChicken.defaultUnitLabel, singlePortions.first().unitLabel)
+                assertEquals(0, singlePortions.first().sortOrder)
+                assertTrue(batchPortions.any { it.catalogFoodId == firstChicken.id })
+            }
 
             val appleSanitized = Fts5QuerySanitizer.sanitize("apple")!!
             assertTrue("Expected apple matches in catalog.db", dao.searchFts(appleSanitized, limit = 20).isNotEmpty())
@@ -214,11 +275,35 @@ class CatalogDatabaseTest {
             val browsed = dao.browseAlphabetical(limit = 15)
             assertEquals(15, browsed.size)
 
+            // Verify browseCurated uses PRIMARY KEY range seek (no full-table temp B-Tree sort)
+            val curated = dao.browseCuratedFirst(limit = 60)
+            assertEquals(60, curated.size)
+            assertTrue("Expected curated Philippine rows first", curated.all { it.id >= 90_000_000L })
+            val planDetails = db.useReaderConnection { conn ->
+                conn.usePrepared(
+                    "EXPLAIN QUERY PLAN SELECT * FROM catalog_foods WHERE id >= 90000000 ORDER BY id ASC LIMIT 60",
+                ) { stmt ->
+                    buildList {
+                        while (stmt.step()) add(stmt.getText(3))
+                    }
+                }
+            }.joinToString(" | ")
+            assertFalse(
+                "browseCurated must not use TEMP B-TREE sort; got plan: $planDetails",
+                planDetails.contains("TEMP B-TREE", ignoreCase = true),
+            )
+            assertTrue(
+                "Expected PRIMARY KEY range search; got plan: $planDetails",
+                planDetails.contains("SEARCH", ignoreCase = true) &&
+                    planDetails.contains("INTEGER PRIMARY KEY", ignoreCase = true),
+            )
+
             // Writes on CatalogDatabase must fail with SQLITE_READONLY
             val writeStatements = listOf(
                 "DELETE FROM catalog_foods WHERE id = ${firstChicken.id}",
                 "UPDATE catalog_foods SET name = 'Tampered' WHERE id = ${firstChicken.id}",
-                "INSERT INTO catalog_foods(id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams) VALUES (99999999, 'Hack', '', 0.0, 0.0, 0.0, 0.0, '100g', 100.0)",
+                "INSERT INTO catalog_foods(id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g) VALUES (99999999, 'Hack', '', 0.0, 0.0, 0.0, 0.0)",
+                "INSERT INTO catalog_food_portions(id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order) VALUES (99999999, ${firstChicken.id}, 'piece', 100.0, 1.0, 99)",
             )
             writeStatements.forEach { sql ->
                 try {
@@ -254,7 +339,7 @@ class CatalogDatabaseTest {
             CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
                 dbFile = dbFile,
                 stampFile = stampFile,
-                expectedRevision = 2,
+                expectedRevision = 3,
             ),
         )
         assertFalse(dbFile.exists())
@@ -262,12 +347,12 @@ class CatalogDatabaseTest {
 
         // Recreate DB copy and write matching revision stamp -> preserved untouched
         dbFile.writeText("fresh-catalog-copy")
-        stampFile.writeText("2")
+        stampFile.writeText("3")
         assertFalse(
             CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
                 dbFile = dbFile,
                 stampFile = stampFile,
-                expectedRevision = 2,
+                expectedRevision = 3,
             ),
         )
         assertTrue(dbFile.exists())
@@ -278,7 +363,7 @@ class CatalogDatabaseTest {
             CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
                 dbFile = dbFile,
                 stampFile = stampFile,
-                expectedRevision = 3,
+                expectedRevision = 4,
             ),
         )
         assertFalse(dbFile.exists())
@@ -309,14 +394,14 @@ class CatalogDatabaseTest {
 
     private fun resolveCatalogSchemaFile(): File {
         return listOf(
-            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/1.json"),
-            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/1.json"),
+            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
         ).firstOrNull { it.isFile }
-            ?: error("Could not locate CatalogDatabase schema 1.json")
+            ?: error("Could not locate CatalogDatabase schema 2.json")
     }
 
     private companion object {
-        // Verbatim §6.2 catalog_foods domain checks (hardened with IS NOT 1 against 3VL NULL)
+        // Verbatim §6.2 catalog_foods & catalog_food_portions domain checks (hardened with IS NOT 1 against 3VL NULL)
         val CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL = """
             SELECT COUNT(*) FROM catalog_foods
             WHERE (
@@ -327,8 +412,20 @@ class CatalogDatabaseTest {
                 AND typeof(protein_per_100g) IN ('integer', 'real') AND protein_per_100g != 9e999 AND protein_per_100g != -9e999 AND protein_per_100g >= 0.0 AND protein_per_100g <= 1e9
                 AND typeof(carbs_per_100g) IN ('integer', 'real') AND carbs_per_100g != 9e999 AND carbs_per_100g != -9e999 AND carbs_per_100g >= 0.0 AND carbs_per_100g <= 1e9
                 AND typeof(fat_per_100g) IN ('integer', 'real') AND fat_per_100g != 9e999 AND fat_per_100g != -9e999 AND fat_per_100g >= 0.0 AND fat_per_100g <= 1e9
-                AND typeof(default_serving_label) = 'text' AND length(trim(default_serving_label, char(9, 10, 11, 12, 13, 32))) > 0
-                AND typeof(default_serving_grams) IN ('integer', 'real') AND default_serving_grams != 9e999 AND default_serving_grams != -9e999 AND default_serving_grams >= 0.1 AND default_serving_grams <= 1e9
+            ) IS NOT 1
+        """.trimIndent()
+
+        val CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL = """
+            SELECT COUNT(*) FROM catalog_food_portions
+            WHERE (
+                typeof(id) = 'integer' AND id > 0
+                AND typeof(catalog_food_id) = 'integer' AND catalog_food_id > 0
+                AND typeof(unit_label) = 'text'
+                AND length(trim(unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+                AND typeof(grams_per_unit) IN ('integer', 'real') AND grams_per_unit != 9e999 AND grams_per_unit != -9e999 AND grams_per_unit >= 0.1 AND grams_per_unit <= 1e9
+                AND typeof(default_quantity) IN ('integer', 'real') AND default_quantity != 9e999 AND default_quantity != -9e999 AND default_quantity > 0.0 AND default_quantity <= 1e9
+                AND typeof(sort_order) = 'integer' AND sort_order >= 0
             ) IS NOT 1
         """.trimIndent()
     }

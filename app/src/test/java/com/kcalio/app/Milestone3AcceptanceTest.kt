@@ -23,6 +23,7 @@ import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealByokOutcome
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
@@ -182,7 +183,7 @@ class Milestone3AcceptanceTest {
                                   "content": {
                                     "parts": [
                                       {
-                                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":118,\"kcal\":105,\"proteinG\":1.3,\"carbsG\":27,\"fatG\":0.4,\"assumptions\":\"1 medium peeled banana\",\"confidence\":\"HIGH\"},{\"name\":\"Apple\",\"estimatedGrams\":180,\"kcal\":95,\"proteinG\":0.5,\"carbsG\":25,\"fatG\":0.3,\"assumptions\":\"1 medium apple\",\"confidence\":\"HIGH\"},{\"name\":\"Spicy Tuna Roll\",\"estimatedGrams\":185,\"kcal\":290,\"proteinG\":16,\"carbsG\":36,\"fatG\":9,\"assumptions\":\"6-piece sushi roll with spicy mayo\",\"confidence\":\"MEDIUM\"},{\"name\":\"Miso Soup\",\"estimatedGrams\":240,\"kcal\":55,\"proteinG\":4,\"carbsG\":5,\"fatG\":2,\"assumptions\":\"Restaurant side cup\",\"confidence\":\"LOW\"}]}"
+                                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":118,\"kcal\":105,\"proteinG\":1.3,\"carbsG\":27,\"fatG\":0.4,\"assumptions\":\"1 medium peeled banana\",\"confidence\":\"HIGH\"},{\"name\":\"Apple\",\"estimatedGrams\":180,\"kcal\":95,\"proteinG\":0.5,\"carbsG\":25,\"fatG\":0.3,\"servingQuantity\":1,\"servingUnit\":\"piece\",\"assumptions\":\"1 medium apple\",\"confidence\":\"HIGH\"},{\"name\":\"Spicy Tuna Roll\",\"estimatedGrams\":185,\"kcal\":290,\"proteinG\":16,\"carbsG\":36,\"fatG\":9,\"servingQuantity\":6,\"servingUnit\":\"pieces\",\"assumptions\":\"6-piece sushi roll with spicy mayo\",\"confidence\":\"MEDIUM\"},{\"name\":\"Miso Soup\",\"estimatedGrams\":240,\"kcal\":55,\"proteinG\":4,\"carbsG\":5,\"fatG\":2,\"assumptions\":\"Restaurant side cup\",\"confidence\":\"LOW\"}]}"
                                       }
                                     ]
                                   }
@@ -322,18 +323,32 @@ class Milestone3AcceptanceTest {
             assertEquals(AiSource.CATALOG, persistedBanana.aiSource)
             assertEquals(bananaConfirmed.catalogMatch!!.catalogFoodId, persistedBanana.catalogFoodId)
             assertNull(persistedBanana.customFoodId)
+            if (bananaConfirmed.servingUnit != null &&
+                bananaConfirmed.servingQuantity != null &&
+                !PortionUnitNormalizer.isGramUnit(bananaConfirmed.servingUnit)
+            ) {
+                assertEquals(bananaConfirmed.servingQuantity!!, persistedBanana.portionQuantity!!, 1e-6)
+                assertEquals(bananaConfirmed.servingUnit, persistedBanana.portionUnit)
+            } else {
+                assertNull(persistedBanana.portionQuantity)
+                assertNull(persistedBanana.portionUnit)
+            }
 
             val persistedApple = persistedLogs.first { it.id == insertedIds[1] }
             assertEquals("Honeycrisp Apple w/ Cinnamon", persistedApple.foodName)
             assertEquals(AiSource.CLOUD_BYOK, persistedApple.aiSource)
             assertNull(persistedApple.catalogFoodId)
             assertNotNull(persistedApple.customFoodId)
+            assertEquals(1.0, persistedApple.portionQuantity!!, 1e-6)
+            assertEquals("piece", persistedApple.portionUnit)
 
             val persistedRoll = persistedLogs.first { it.id == insertedIds[2] }
             assertEquals("Spicy Tuna Roll", persistedRoll.foodName)
             assertEquals(AiSource.CLOUD_BYOK, persistedRoll.aiSource)
             assertNull(persistedRoll.catalogFoodId)
             assertNull(persistedRoll.customFoodId)
+            assertEquals(6.0, persistedRoll.portionQuantity!!, 1e-6)
+            assertEquals("piece", persistedRoll.portionUnit)
 
             // Verify custom_foods FTS5 sync for saved item
             val ftsMatchIds = userDb.customFoodDao()
@@ -341,12 +356,32 @@ class Milestone3AcceptanceTest {
                 .map { it.id }
             assertEquals(listOf(persistedApple.customFoodId!!), ftsMatchIds)
 
-            // Verify table counts and database-schema.md §6.3 SQL provenance query == 0 invalid rows
+            // Verify table counts and database-schema.md §6.3 SQL provenance & portion invariants == 0 invalid rows
             assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
             assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
             assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
             assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
+            val savedApplePortions = userDb.customFoodDao().getPortionsForFood(persistedApple.customFoodId!!)
+            val expectedPortionCount = 1L + (appleConfirmed.catalogMatch?.portions?.count {
+                val normalized = PortionUnitNormalizer.normalizeUnitLabel(it.unitLabel)
+                normalized.isNotBlank() &&
+                    !PortionUnitNormalizer.isGramUnit(normalized) &&
+                    !normalized.equals("piece", ignoreCase = true)
+            } ?: 0)
+            assertEquals(expectedPortionCount, userDb.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
+            val primaryApplePortion = savedApplePortions.first { it.sortOrder == 0 }
+            assertEquals("piece", primaryApplePortion.unitLabel)
+            assertEquals(180.0, primaryApplePortion.gramsPerUnit, 1e-6)
+            assertEquals(1.0, primaryApplePortion.defaultQuantity, 1e-6)
+            val expectedLogPortionCount = listOf(bananaConfirmed, appleConfirmed, rollConfirmed).count {
+                it.servingQuantity != null &&
+                    it.servingUnit != null &&
+                    !PortionUnitNormalizer.isGramUnit(it.servingUnit)
+            }.toLong()
+            assertTrue(expectedLogPortionCount >= 2L)
+            assertEquals(expectedLogPortionCount, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
             assertEquals(0L, userDb.countSection63ProvenanceViolations())
+            assertEquals(0L, userDb.countFoodLogPortionViolations())
             assertEquals(0L, userDb.countForeignKeyViolations())
 
             // 6. Execute a failing Cloud BYOK attempt and verify ai_usage_logs telemetry counters
@@ -547,6 +582,21 @@ class Milestone3AcceptanceTest {
                     )
                 ) IS NOT 1
             )
+        """.trimIndent()
+        return querySingleLong(sql)
+    }
+
+    private suspend fun UserDatabase.countFoodLogPortionViolations(): Long {
+        val sql = """
+            SELECT COUNT(*) FROM food_log_portions flp
+            LEFT JOIN food_logs fl ON fl.id = flp.food_log_id
+            WHERE fl.id IS NULL
+               OR typeof(flp.quantity) NOT IN ('integer', 'real')
+               OR flp.quantity <= 0.0
+               OR flp.quantity > 1e9
+               OR typeof(flp.unit_label) != 'text'
+               OR length(trim(flp.unit_label)) = 0
+               OR lower(trim(flp.unit_label)) = 'g'
         """.trimIndent()
         return querySingleLong(sql)
     }

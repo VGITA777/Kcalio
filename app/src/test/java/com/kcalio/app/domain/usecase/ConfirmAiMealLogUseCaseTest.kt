@@ -8,6 +8,7 @@ import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogMatchSnapshot
 import com.kcalio.app.domain.model.ConfidenceLevel
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.ReviewMealItem
 import kotlinx.coroutines.flow.first
@@ -155,10 +156,18 @@ class ConfirmAiMealLogUseCaseTest {
             assertEquals(10.4 * (100.0 / 80.0), customFood.proteinPer100g, 1e-9)
             assertEquals(54.4 * (100.0 / 80.0), customFood.carbsPer100g, 1e-9)
             assertEquals(5.6 * (100.0 / 80.0), customFood.fatPer100g, 1e-9)
-            assertEquals("1 serving", customFood.defaultServingLabel)
-            assertEquals(80.0, customFood.defaultServingGrams, 1e-9)
+            assertEquals("serving", customFood.defaultUnitLabel)
+            assertEquals(80.0, customFood.defaultGramsPerUnit!!, 1e-9)
+            assertEquals(1.0, customFood.defaultQuantity!!, 1e-9)
             assertEquals(false, customFood.isFavorite)
             assertNull(customFood.deletedAt)
+
+            val savedPortions = userDb.customFoodDao().getPortionsForFood(customFood.id)
+            assertEquals(1, savedPortions.size)
+            assertEquals("serving", savedPortions[0].unitLabel)
+            assertEquals(80.0, savedPortions[0].gramsPerUnit, 1e-9)
+            assertEquals(1.0, savedPortions[0].defaultQuantity, 1e-9)
+            assertEquals(0, savedPortions[0].sortOrder)
 
             // FTS5 sync trigger indexed the newly saved custom food
             val ftsResults = userDb.customFoodDao().searchFts(Fts5QuerySanitizer.sanitize("Protein Oats")!!)
@@ -178,8 +187,11 @@ class ConfirmAiMealLogUseCaseTest {
             assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
             assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
             assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
             assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
+            assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
+            assertEquals(0L, userDb.countFoodLogPortionViolations())
             assertEquals(0L, userDb.countForeignKeyViolations())
         } finally {
             userDb.close()
@@ -286,6 +298,158 @@ class ConfirmAiMealLogUseCaseTest {
             val ids = useCase(logDate, MealSlot.SNACKS, listOf(validPinch))
             assertEquals(1, ids.size)
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
+            assertEquals(0L, userDb.countFoodLogPortionViolations())
+        } finally {
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun persistsFoodLogPortionsAndCustomFoodPortions_andFallsBackWhenGramsPerUnitBelowMin() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val useCase = ConfirmAiMealLogUseCase(userDb, nowEpochMs = { ++clockMs })
+        val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs })
+        val logDate = LocalDate.of(2026, 11, 7)
+
+        try {
+            // 1. Unmodified catalog match with non-gram portion -> persists food_log_portions
+            val catalogWithPortion = ReviewMealItem(
+                localId = "cat-portion",
+                included = true,
+                name = "Jollibee Chickenjoy",
+                estimatedGrams = 240.0,
+                kcal = 576.0,
+                proteinG = 45.6,
+                carbsG = 21.6,
+                fatG = 33.6,
+                originEngine = AiSource.CLOUD_BYOK,
+                catalogMatch = CatalogMatchSnapshot(
+                    catalogFoodId = 90000001L,
+                    originalName = "Jollibee Chickenjoy",
+                    kcalPer100g = 240.0,
+                    proteinPer100g = 19.0,
+                    carbsPer100g = 9.0,
+                    fatPer100g = 14.0,
+                    portions = listOf(
+                        FoodPortion(unitLabel = "piece", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0)
+                    ),
+                ),
+                servingQuantity = 2.0,
+                servingUnit = "pieces",
+            )
+
+            // 2. Modified catalog match saved to My Foods with non-gram unit + extra catalog portions
+            val savedWithExtraPortions = ReviewMealItem(
+                localId = "saved-portion",
+                included = true,
+                name = "Garlic Fried Rice",
+                estimatedGrams = 320.0,
+                kcal = 480.0,
+                proteinG = 9.0,
+                carbsG = 90.0,
+                fatG = 8.0,
+                originEngine = AiSource.ON_DEVICE_NANO,
+                catalogMatch = CatalogMatchSnapshot(
+                    catalogFoodId = 90000002L,
+                    originalName = "White Rice, steamed",
+                    kcalPer100g = 130.0,
+                    proteinPer100g = 2.7,
+                    carbsPer100g = 28.2,
+                    fatPer100g = 0.3,
+                    portions = listOf(
+                        FoodPortion(unitLabel = "cup", gramsPerUnit = 160.0, defaultQuantity = 1.0, sortOrder = 0),
+                        FoodPortion(unitLabel = "bowl", gramsPerUnit = 280.0, defaultQuantity = 1.0, sortOrder = 1),
+                    ),
+                ),
+                isModifiedFromCatalog = true,
+                saveToMyFoods = true,
+                servingQuantity = 2.0,
+                servingUnit = "cup",
+            )
+
+            // 3. saveToMyFoods = true where gramsPerUnit = 1.0 / 20.0 = 0.05 < 0.1
+            //    -> food_log_portions still records (20.0, "drop"), while custom_food_portions
+            //       falls back cleanly to ("serving", 1.0g, defaultQuantity = 1.0)
+            val subMinPerUnitSaved = ReviewMealItem(
+                localId = "sub-min-per-unit",
+                included = true,
+                name = "Chili Oil Drops",
+                estimatedGrams = 1.0,
+                kcal = 9.0,
+                proteinG = 0.0,
+                carbsG = 0.0,
+                fatG = 1.0,
+                originEngine = AiSource.CLOUD_BYOK,
+                saveToMyFoods = true,
+                servingQuantity = 20.0,
+                servingUnit = "drops",
+            )
+
+            // 4. Gram unit on unlinked item -> omits food_log_portions
+            val gramOnlyItem = ReviewMealItem(
+                localId = "gram-only",
+                included = true,
+                name = "Steamed Broccoli",
+                estimatedGrams = 120.0,
+                kcal = 42.0,
+                proteinG = 3.4,
+                carbsG = 8.4,
+                fatG = 0.5,
+                originEngine = AiSource.CLOUD_BYOK,
+                servingQuantity = 120.0,
+                servingUnit = "g",
+            )
+
+            val insertedIds = useCase(
+                date = logDate,
+                mealSlot = MealSlot.DINNER,
+                items = listOf(catalogWithPortion, savedWithExtraPortions, subMinPerUnitSaved, gramOnlyItem),
+            )
+            assertEquals(4, insertedIds.size)
+
+            val logs = diaryRepo.observeLogsForDate(logDate.toString()).first()
+            assertEquals(4, logs.size)
+
+            // Check food_log_portions for item 1
+            val log1 = logs.first { it.id == insertedIds[0] }
+            assertEquals(2.0, log1.portionQuantity!!, 1e-9)
+            assertEquals("piece", log1.portionUnit)
+
+            // Check food_log_portions + custom_food_portions for item 2
+            val log2 = logs.first { it.id == insertedIds[1] }
+            assertEquals(2.0, log2.portionQuantity!!, 1e-9)
+            assertEquals("cup", log2.portionUnit)
+            val savedCustom2Portions = userDb.customFoodDao().getPortionsForFood(log2.customFoodId!!)
+            assertEquals(2, savedCustom2Portions.size)
+            assertEquals("cup", savedCustom2Portions[0].unitLabel)
+            assertEquals(160.0, savedCustom2Portions[0].gramsPerUnit, 1e-9)
+            assertEquals(2.0, savedCustom2Portions[0].defaultQuantity, 1e-9)
+            assertEquals(0, savedCustom2Portions[0].sortOrder)
+            assertEquals("bowl", savedCustom2Portions[1].unitLabel)
+            assertEquals(280.0, savedCustom2Portions[1].gramsPerUnit, 1e-9)
+            assertEquals(1, savedCustom2Portions[1].sortOrder)
+
+            // Check food_log_portions + custom_food_portions < 0.1 fallback for item 3
+            val log3 = logs.first { it.id == insertedIds[2] }
+            assertEquals(20.0, log3.portionQuantity!!, 1e-9)
+            assertEquals("drop", log3.portionUnit)
+            val savedCustom3Portions = userDb.customFoodDao().getPortionsForFood(log3.customFoodId!!)
+            assertEquals(1, savedCustom3Portions.size)
+            assertEquals("serving", savedCustom3Portions[0].unitLabel)
+            assertEquals(1.0, savedCustom3Portions[0].gramsPerUnit, 1e-9)
+            assertEquals(1.0, savedCustom3Portions[0].defaultQuantity, 1e-9)
+            assertEquals(0, savedCustom3Portions[0].sortOrder)
+
+            // Check gram-only item 4 omits food_log_portions
+            val log4 = logs.first { it.id == insertedIds[3] }
+            assertNull(log4.portionQuantity)
+            assertNull(log4.portionUnit)
+
+            assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+            assertEquals(0L, userDb.countFoodLogProvenanceViolations())
+            assertEquals(0L, userDb.countFoodLogPortionViolations())
+            assertEquals(0L, userDb.countForeignKeyViolations())
         } finally {
             userDb.close()
         }
@@ -331,6 +495,25 @@ class ConfirmAiMealLogUseCaseTest {
                     )
                 ) IS NOT 1
             )
+        """.trimIndent()
+        return querySingleLong(sql)
+    }
+
+    private suspend fun UserDatabase.countFoodLogPortionViolations(): Long {
+        val sql = """
+            SELECT COUNT(*) FROM food_log_portions flp
+            LEFT JOIN food_logs fl ON fl.id = flp.food_log_id
+            WHERE (
+                fl.id IS NOT NULL
+                AND typeof(flp.quantity) IN ('integer', 'real')
+                AND flp.quantity != 9e999
+                AND flp.quantity != -9e999
+                AND flp.quantity > 0.0
+                AND flp.quantity <= 1e9
+                AND typeof(flp.unit_label) = 'text'
+                AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+            ) IS NOT 1
         """.trimIndent()
         return querySingleLong(sql)
     }

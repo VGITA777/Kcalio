@@ -10,6 +10,7 @@ import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -90,9 +91,28 @@ class DiaryViewModelMilestone2Test {
                 proteinPer100g = 18.0,
                 carbsPer100g = 25.0,
                 fatPer100g = 5.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "piece", gramsPerUnit = 75.0, defaultQuantity = 2.0, sortOrder = 0),
+                ),
             )
-            diaryRepo.logCatalogFood(yesterday, MealSlot.BREAKFAST, 10L, 80.0, notes = "Warm")
-            diaryRepo.logCustomFood(yesterday, MealSlot.LUNCH, customId, 150.0, notes = "Syrup")
+            diaryRepo.logCatalogFood(
+                yesterday,
+                MealSlot.BREAKFAST,
+                10L,
+                80.0,
+                notes = "Warm",
+                portionQuantity = 1.0,
+                portionUnit = "cup",
+            )
+            diaryRepo.logCustomFood(
+                yesterday,
+                MealSlot.LUNCH,
+                customId,
+                150.0,
+                notes = "Syrup",
+                portionQuantity = 2.0,
+                portionUnit = "piece",
+            )
             diaryRepo.logQuickAdd(yesterday, MealSlot.SNACKS, "Espresso", 10.0, 0.5, 1.5, 0.2)
             val deletedYesterdayId = diaryRepo.logCatalogFood(yesterday, MealSlot.DINNER, 11L, 100.0)
             diaryRepo.softDeleteLog(deletedYesterdayId)
@@ -112,8 +132,12 @@ class DiaryViewModelMilestone2Test {
 
             val copiedEntries = copiedState.mealSlotSections.flatMap { it.entries }
             assertEquals(3, copiedEntries.size)
-            assertTrue(copiedEntries.any { it.aiSource == AiSource.CATALOG && it.catalogFoodId == 10L })
-            assertTrue(copiedEntries.any { it.customFoodId == customId })
+            val copiedCatalog = copiedEntries.first { it.aiSource == AiSource.CATALOG && it.catalogFoodId == 10L }
+            assertEquals(1.0, copiedCatalog.portionQuantity!!, 1e-6)
+            assertEquals("cup", copiedCatalog.portionUnit)
+            val copiedCustom = copiedEntries.first { it.customFoodId == customId }
+            assertEquals(2.0, copiedCustom.portionQuantity!!, 1e-6)
+            assertEquals("piece", copiedCustom.portionUnit)
             assertTrue(copiedEntries.any { it.foodName == "Espresso" && it.catalogFoodId == null && it.customFoodId == null })
 
             // Yesterday's entries remain untouched
@@ -301,16 +325,27 @@ class DiaryViewModelMilestone2Test {
                     `protein_per_100g` REAL NOT NULL,
                     `carbs_per_100g` REAL NOT NULL,
                     `fat_per_100g` REAL NOT NULL,
-                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
-                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
                     PRIMARY KEY(`id`)
                 );
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
+                    `id` INTEGER NOT NULL,
+                    `catalog_food_id` INTEGER NOT NULL,
+                    `unit_label` TEXT NOT NULL,
+                    `grams_per_unit` REAL NOT NULL,
+                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                );
+                """.trimIndent(),
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
                 "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
                 "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
-                "PRAGMA user_version = 1;",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '62a03fa7535be933c2c1fdf5ecc17ded');",
+                "PRAGMA user_version = 2;",
             )
             ddlStatements.forEach { sql ->
                 conn.prepare(sql).use { it.step() }
@@ -318,9 +353,15 @@ class DiaryViewModelMilestone2Test {
 
             val insertSql = """
                 INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
             """.trimIndent()
+            val insertPortionSql = """
+                INSERT INTO catalog_food_portions(
+                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
+                ) VALUES (?, ?, ?, ?, 1.0, 0);
+            """.trimIndent()
+            var nextPortionId = 1L
             foods.forEach { food ->
                 conn.prepare(insertSql).use { stmt ->
                     stmt.bindLong(1, food.id)
@@ -330,9 +371,16 @@ class DiaryViewModelMilestone2Test {
                     stmt.bindDouble(5, food.proteinPer100g)
                     stmt.bindDouble(6, food.carbsPer100g)
                     stmt.bindDouble(7, food.fatPer100g)
-                    stmt.bindText(8, food.defaultServingLabel)
-                    stmt.bindDouble(9, food.defaultServingGrams)
                     stmt.step()
+                }
+                if (food.defaultServingGrams > 0.0 && !food.defaultServingLabel.equals("100g", ignoreCase = true)) {
+                    conn.prepare(insertPortionSql).use { stmt ->
+                        stmt.bindLong(1, nextPortionId++)
+                        stmt.bindLong(2, food.id)
+                        stmt.bindText(3, food.defaultServingLabel)
+                        stmt.bindDouble(4, food.defaultServingGrams)
+                        stmt.step()
+                    }
                 }
             }
 

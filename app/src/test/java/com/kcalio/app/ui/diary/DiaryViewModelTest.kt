@@ -11,6 +11,7 @@ import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
@@ -173,8 +174,20 @@ class DiaryViewModelTest {
                 proteinPer100g = 11.0,
                 carbsPer100g = 4.0,
                 fatPer100g = 0.2,
-                defaultServingLabel = "150g tub",
-                defaultServingGrams = 150.0,
+                portions = listOf(
+                    FoodPortion(
+                        unitLabel = "tub",
+                        gramsPerUnit = 150.0,
+                        defaultQuantity = 1.0,
+                        sortOrder = 0,
+                    ),
+                    FoodPortion(
+                        unitLabel = "tbsp",
+                        gramsPerUnit = 15.0,
+                        defaultQuantity = 2.0,
+                        sortOrder = 1,
+                    ),
+                ),
             )
             vm.createCustomFood(
                 name = "Almond Butter",
@@ -187,6 +200,9 @@ class DiaryViewModelTest {
 
             val createdState = vm.awaitState { it.customFoods.size == 2 }
             val skyr = createdState.customFoods.first { it.name == "Skyr Plain" }
+            assertEquals(2, skyr.portions.size)
+            assertEquals("tub", skyr.portions[0].unitLabel)
+            assertEquals(150.0, skyr.defaultServingGrams, 1e-6)
 
             // Favorite toggle moves Almond Butter ahead of Skyr Plain
             val almond = createdState.customFoods.first { it.name == "Almond Butter" }
@@ -204,8 +220,14 @@ class DiaryViewModelTest {
             }
             assertEquals(1, searchState.customFoodSearchResults.size)
 
-            // Log 200g of Skyr Plain into SNACKS (2x 100g values)
-            vm.logCustomFood(customFoodId = skyr.id, mealSlot = MealSlot.SNACKS, grams = 200.0)
+            // Log 200g of Skyr Plain into SNACKS with non-gram portion (2x 100g values)
+            vm.logCustomFood(
+                customFoodId = skyr.id,
+                mealSlot = MealSlot.SNACKS,
+                grams = 200.0,
+                portionQuantity = 1.33,
+                portionUnit = "tubs",
+            )
             val loggedState = vm.awaitState {
                 it.summary.entryCount == 1 &&
                     it.mealSlotSections.first { s -> s.mealSlot == MealSlot.SNACKS }.entries.size == 1
@@ -217,10 +239,12 @@ class DiaryViewModelTest {
             assertEquals("Skyr Plain", loggedEntry.foodName)
             assertEquals(126.0, loggedEntry.kcal, 1e-6)
             assertEquals(22.0, loggedEntry.proteinG, 1e-6)
+            assertEquals(1.33, loggedEntry.portionQuantity!!, 1e-6)
+            assertEquals("tub", loggedEntry.portionUnit)
             assertEquals(AiSource.MANUAL, loggedEntry.aiSource)
             assertEquals(skyr.id, loggedEntry.customFoodId)
 
-            // Edit custom food -> customFoods updates, logged entry snapshot remains unchanged
+            // Edit custom food -> customFoods updates, logged entry & portion snapshot remain unchanged
             vm.updateCustomFood(
                 id = skyr.id,
                 name = "Chocolate Fudge",
@@ -229,10 +253,20 @@ class DiaryViewModelTest {
                 proteinPer100g = 4.0,
                 carbsPer100g = 60.0,
                 fatPer100g = 18.0,
+                portions = listOf(
+                    FoodPortion(
+                        unitLabel = "square",
+                        gramsPerUnit = 30.0,
+                        defaultQuantity = 1.0,
+                        sortOrder = 0,
+                    ),
+                ),
             )
             val editedState = vm.awaitState {
                 it.customFoods.any { f -> f.id == skyr.id && f.name == "Chocolate Fudge" }
             }
+            val editedSkyr = editedState.customFoods.first { it.id == skyr.id }
+            assertEquals(listOf("square"), editedSkyr.portions.map { it.unitLabel })
             val afterEditEntry = editedState.mealSlotSections
                 .first { it.mealSlot == MealSlot.SNACKS }
                 .entries
@@ -240,6 +274,8 @@ class DiaryViewModelTest {
             assertEquals("Skyr Plain", afterEditEntry.foodName)
             assertEquals(126.0, afterEditEntry.kcal, 1e-6)
             assertEquals(22.0, afterEditEntry.proteinG, 1e-6)
+            assertEquals(1.33, afterEditEntry.portionQuantity!!, 1e-6)
+            assertEquals("tub", afterEditEntry.portionUnit)
 
             // Soft-delete custom food -> removed from customFoods, logged entry intact
             vm.softDeleteCustomFood(skyr.id)
@@ -250,6 +286,7 @@ class DiaryViewModelTest {
                 .single()
             assertEquals("Skyr Plain", afterSoftDeleteEntry.foodName)
             assertEquals(126.0, afterSoftDeleteEntry.kcal, 1e-6)
+            assertEquals("tub", afterSoftDeleteEntry.portionUnit)
 
             // Hard-delete custom food -> link cleared via CASCADE, logged entry snapshot intact
             vm.hardDeleteCustomFood(skyr.id)
@@ -264,6 +301,8 @@ class DiaryViewModelTest {
             assertEquals("Skyr Plain", afterHardDeleteEntry.foodName)
             assertEquals(126.0, afterHardDeleteEntry.kcal, 1e-6)
             assertEquals(22.0, afterHardDeleteEntry.proteinG, 1e-6)
+            assertEquals(1.33, afterHardDeleteEntry.portionQuantity!!, 1e-6)
+            assertEquals("tub", afterHardDeleteEntry.portionUnit)
             assertEquals(126.0, hardDeletedState.summary.totalKcal, 1e-6)
             vm.viewModelScope.cancel()
         } finally {
@@ -423,6 +462,86 @@ class DiaryViewModelTest {
             vm.viewModelScope.cancel()
         } finally {
             prefsScope.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun quickAddAndCustomFoodPortions_weightlessAndGramNormalization_persistedCorrectly() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val harness = createHarness(db)
+        try {
+            val vm = DiaryViewModel(
+                savedStateHandle = SavedStateHandle(),
+                diaryRepository = harness.diaryRepo,
+                customFoodRepository = harness.customFoodRepo,
+                goalRepository = harness.goalRepo,
+                todayProvider = { fixedToday },
+            )
+            vm.awaitState { !it.isLoading }
+
+            // 1. Weightless non-gram Quick Add (2 slices, grams = 0.0)
+            vm.logQuickAdd(
+                mealSlot = MealSlot.BREAKFAST,
+                foodName = "Sourdough Toast",
+                kcal = 220.0,
+                proteinG = 8.0,
+                carbsG = 42.0,
+                fatG = 1.5,
+                grams = 0.0,
+                portionQuantity = 2.0,
+                portionUnit = "slices",
+            )
+            // 2. Quick Add with gram unit -> normalized to null/null
+            vm.logQuickAdd(
+                mealSlot = MealSlot.LUNCH,
+                foodName = "Chicken Salad",
+                kcal = 350.0,
+                proteinG = 30.0,
+                carbsG = 12.0,
+                fatG = 18.0,
+                grams = 250.0,
+                portionQuantity = 250.0,
+                portionUnit = "g",
+            )
+            // 3. Custom food logged in grams -> normalized to null/null
+            vm.createCustomFood(
+                name = "Granola",
+                kcalPer100g = 450.0,
+                proteinPer100g = 10.0,
+                carbsPer100g = 65.0,
+                fatPer100g = 15.0,
+                portions = listOf(FoodPortion(unitLabel = "cup", gramsPerUnit = 80.0, defaultQuantity = 1.0, sortOrder = 0)),
+            )
+            val withFood = vm.awaitState { it.customFoods.size == 1 }
+            val granolaId = withFood.customFoods.single().id
+            vm.logCustomFood(
+                customFoodId = granolaId,
+                mealSlot = MealSlot.SNACKS,
+                grams = 60.0,
+                portionQuantity = 60.0,
+                portionUnit = "g",
+            )
+
+            val logged = vm.awaitState { it.summary.entryCount == 3 }
+            val bySlot = logged.mealSlotSections.associateBy { it.mealSlot }
+            val toast = bySlot.getValue(MealSlot.BREAKFAST).entries.single()
+            assertEquals(0.0, toast.grams, 1e-6)
+            assertEquals(2.0, toast.portionQuantity!!, 1e-6)
+            assertEquals("slice", toast.portionUnit)
+
+            val salad = bySlot.getValue(MealSlot.LUNCH).entries.single()
+            assertEquals(250.0, salad.grams, 1e-6)
+            assertNull(salad.portionQuantity)
+            assertNull(salad.portionUnit)
+
+            val granola = bySlot.getValue(MealSlot.SNACKS).entries.single()
+            assertEquals(60.0, granola.grams, 1e-6)
+            assertNull(granola.portionQuantity)
+            assertNull(granola.portionUnit)
+
+            vm.viewModelScope.cancel()
+        } finally {
             db.close()
         }
     }

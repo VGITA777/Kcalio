@@ -202,6 +202,8 @@ class GeminiNanoClientTest {
                         fatG = 6.5,
                         assumptions = "Skinless, grilled",
                         confidence = "HIGH",
+                        servingQuantity = 1.0,
+                        servingUnit = "  piece  ",
                     ),
                 ),
             )
@@ -219,8 +221,11 @@ class GeminiNanoClientTest {
             val success = structuredOutcome as NanoEstimateResult.Success
             assertTrue(success.usedStructuredOutput)
             assertEquals(1, success.result.items.size)
-            assertEquals("Grilled Chicken Breast", success.result.items.single().name)
-            assertEquals(ConfidenceLevel.HIGH, success.result.items.single().confidence)
+            val structuredItem = success.result.items.single()
+            assertEquals("Grilled Chicken Breast", structuredItem.name)
+            assertEquals(ConfidenceLevel.HIGH, structuredItem.confidence)
+            assertEquals(1.0, structuredItem.servingQuantity!!, 1e-6)
+            assertEquals("piece", structuredItem.servingUnit)
             assertEquals(1, gateway.structuredCalls.get())
             assertEquals(0, gateway.textCalls.get())
 
@@ -233,14 +238,17 @@ class GeminiNanoClientTest {
             gateway.textResponse = """
                 Here is your nutrition estimate:
                 ```json
-                {"items":[{"name":"Oatmeal","estimatedGrams":240,"kcal":160,"proteinG":6,"carbsG":27,"fatG":3.2,"assumptions":"Cooked with water","confidence":"MEDIUM"}]}
+                {"items":[{"name":"Oatmeal","estimatedGrams":240,"kcal":160,"proteinG":6,"carbsG":27,"fatG":3.2,"servingQuantity":1,"servingUnit":"bowl","assumptions":"Cooked with water","confidence":"MEDIUM"}]}
                 ```
             """.trimIndent()
             val fallbackOutcome = client.estimateMeal(prompt = "Bowl of oatmeal")
             assertTrue(fallbackOutcome is NanoEstimateResult.Success)
             val fallbackSuccess = fallbackOutcome as NanoEstimateResult.Success
             assertFalse(fallbackSuccess.usedStructuredOutput)
-            assertEquals("Oatmeal", fallbackSuccess.result.items.single().name)
+            val fallbackItem = fallbackSuccess.result.items.single()
+            assertEquals("Oatmeal", fallbackItem.name)
+            assertEquals(1.0, fallbackItem.servingQuantity!!, 1e-6)
+            assertEquals("bowl", fallbackItem.servingUnit)
             assertEquals(1, gateway.textCalls.get())
 
             // 3. Non-fallback GenAiException (e.g., REQUEST_TOO_LARGE) returns Failure without calling text fallback
@@ -283,13 +291,16 @@ class GeminiNanoClientTest {
             assertEquals("Tofu Bowl {Extra Firm}", success.result.items.single().name)
             assertEquals(ConfidenceLevel.LOW, success.result.items.single().confidence)
 
-            // 2. Rejects invalid grams (0.0), negative macro, blank name, and huge > 1e9 values
+            // 2. Rejects invalid grams (0.0), negative macro, blank name, huge > 1e9 values, and invalid servingQuantity/servingUnit
             val invalidPayloads = listOf(
                 """{"items":[]}""",
                 """{"items":[{"name":"   ","estimatedGrams":100,"kcal":100,"proteinG":5,"carbsG":10,"fatG":2}]}""",
                 """{"items":[{"name":"Apple","estimatedGrams":0,"kcal":95,"proteinG":0.5,"carbsG":25,"fatG":0.3}]}""",
                 """{"items":[{"name":"Apple","estimatedGrams":100,"kcal":-5,"proteinG":0.5,"carbsG":25,"fatG":0.3}]}""",
                 """{"items":[{"name":"Apple","estimatedGrams":2e9,"kcal":95,"proteinG":0.5,"carbsG":25,"fatG":0.3}]}""",
+                """{"items":[{"name":"Apple","estimatedGrams":150,"kcal":80,"proteinG":0.4,"carbsG":21,"fatG":0.2,"servingQuantity":0,"servingUnit":"piece"}]}""",
+                """{"items":[{"name":"Apple","estimatedGrams":150,"kcal":80,"proteinG":0.4,"carbsG":21,"fatG":0.2,"servingQuantity":2e9,"servingUnit":"piece"}]}""",
+                """{"items":[{"name":"Apple","estimatedGrams":150,"kcal":80,"proteinG":0.4,"carbsG":21,"fatG":0.2,"servingQuantity":1,"servingUnit":"piece\u0000"}]}""",
                 "No JSON at all here",
             )
             for (payload in invalidPayloads) {

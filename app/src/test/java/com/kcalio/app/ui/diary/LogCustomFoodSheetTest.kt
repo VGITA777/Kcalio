@@ -1,8 +1,10 @@
 package com.kcalio.app.ui.diary
 
 import com.kcalio.app.domain.model.CustomFoodItem
+import com.kcalio.app.domain.model.FoodPortion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,7 +20,7 @@ class LogCustomFoodSheetTest {
     }
 
     @Test
-    fun formatFoodSupportingLine_staysConciseAndClean() {
+    fun formatFoodSupportingLine_staysConciseAndShowsMultiUnitIndicator() {
         val sauce = CustomFoodItem(
             id = 1L,
             name = "Chili Garlic Sauce",
@@ -26,8 +28,9 @@ class LogCustomFoodSheetTest {
             proteinPer100g = 3.3,
             carbsPer100g = 13.3,
             fatPer100g = 16.7,
-            defaultServingLabel = "1 serving",
-            defaultServingGrams = 15.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "serving", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
         )
         assertEquals("200 kcal / 100g · 15g serving", formatFoodSupportingLine(sauce))
 
@@ -36,8 +39,9 @@ class LogCustomFoodSheetTest {
             name = "Fried Rice",
             brand = "Chowking",
             kcalPer100g = 164.0,
-            defaultServingLabel = "1 bowl",
-            defaultServingGrams = 220.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "bowl", gramsPerUnit = 220.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
         )
         assertEquals("Chowking · 164 kcal / 100g · 1 bowl (220g)", formatFoodSupportingLine(friedRice))
 
@@ -45,13 +49,21 @@ class LogCustomFoodSheetTest {
         val namedWithBrand = friedRice.copy(name = "Chowking Chinese Style Fried Rice")
         assertEquals("164 kcal / 100g · 1 bowl (220g)", formatFoodSupportingLine(namedWithBrand))
 
+        // Shows extra unit count when multiple portions exist
+        val multiUnit = namedWithBrand.copy(
+            portions = listOf(
+                FoodPortion(unitLabel = "bowl", gramsPerUnit = 220.0, defaultQuantity = 1.0, sortOrder = 0),
+                FoodPortion(unitLabel = "cup", gramsPerUnit = 155.0, defaultQuantity = 1.0, sortOrder = 1),
+            ),
+        )
+        assertEquals("164 kcal / 100g · 1 bowl (220g) · +1 more", formatFoodSupportingLine(multiUnit))
+
         val plain100g = sauce.copy(
             id = 3L,
             name = "Oats",
             brand = "",
             kcalPer100g = 380.0,
-            defaultServingLabel = "100g",
-            defaultServingGrams = 100.0,
+            portions = emptyList(),
         )
         assertEquals("380 kcal / 100g", formatFoodSupportingLine(plain100g))
     }
@@ -63,32 +75,6 @@ class LogCustomFoodSheetTest {
         assertEquals("30g · 2×", formatServingRatioBadge(30.0, 15.0))
         assertEquals("45g · 3×", formatServingRatioBadge(45.0, 15.0))
         assertEquals("23g", formatServingRatioBadge(23.0, 15.0))
-    }
-
-    @Test
-    fun buildPortionPresets_deduplicatesAndGeneratesUsefulDefaults() {
-        val sauce = CustomFoodItem(
-            id = 1L,
-            name = "Chili Garlic Sauce",
-            kcalPer100g = 200.0,
-            proteinPer100g = 3.3,
-            carbsPer100g = 13.3,
-            fatPer100g = 16.7,
-            defaultServingLabel = "1 serving",
-            defaultServingGrams = 15.0,
-        )
-        val presets = buildPortionPresets(sauce)
-        assertEquals(
-            listOf("1 serving · 15g", "½× · 7.5g", "2× · 30g", "100g", "+50g", "+100g"),
-            presets.map { it.label },
-        )
-
-        // When default serving is already 100g, "100g" is not duplicated
-        val oats = sauce.copy(defaultServingLabel = "100g", defaultServingGrams = 100.0)
-        val oatsPresets = buildPortionPresets(oats)
-        assertEquals(1, oatsPresets.count { it.action == PortionPresetAction.SetGrams(100.0) })
-        assertTrue(oatsPresets.any { it.label == "½× · 50g" })
-        assertTrue(oatsPresets.any { it.label == "2× · 200g" })
     }
 
     @Test
@@ -129,5 +115,108 @@ class LogCustomFoodSheetTest {
         )
         assertEquals(8, expanded.size)
         assertFalse(expanded.isEmpty())
+    }
+
+    @Test
+    fun customFoodSheet_perServingNormalizationAndMultiUnitValidation() {
+        // 2 slices = 60g serving with 150 kcal -> 250 kcal / 100g
+        val result = buildValidatedCustomFoodSavePayload(
+            name = "Artisan Bread",
+            brand = "Bakery",
+            entryMode = CustomFoodEntryMode.PER_SERVING,
+            kcalRaw = "150",
+            proteinRaw = "6",
+            carbsRaw = "30",
+            fatRaw = "1.5",
+            rawPrimaryUnit = "slices",
+            defaultQtyRaw = "2",
+            gramsPerUnitRaw = "30",
+            additionalPortions = listOf(
+                AdditionalPortionDraft(unitLabel = "whole", defaultQuantity = 1.0, gramsPerUnit = 480.0),
+            ),
+        )
+        assertTrue(result is CustomFoodSaveValidationResult.Success)
+        val success = result as CustomFoodSaveValidationResult.Success
+        assertEquals(250.0, success.kcalPer100g, 1e-6)
+        assertEquals(10.0, success.proteinPer100g, 1e-6)
+        assertEquals(50.0, success.carbsPer100g, 1e-6)
+        assertEquals(2.5, success.fatPer100g, 1e-6)
+        assertEquals(2, success.portions.size)
+        assertEquals("slice", success.portions[0].unitLabel)
+        assertEquals(2.0, success.portions[0].defaultQuantity, 1e-6)
+        assertEquals(30.0, success.portions[0].gramsPerUnit, 1e-6)
+        assertEquals(0, success.portions[0].sortOrder)
+        assertEquals("whole", success.portions[1].unitLabel)
+        assertEquals(480.0, success.portions[1].gramsPerUnit, 1e-6)
+        assertEquals(1, success.portions[1].sortOrder)
+
+        // Primary unit 'g' omits gram row from portions while preserving additional non-gram units
+        val gramPrimaryResult = buildValidatedCustomFoodSavePayload(
+            name = "Granola",
+            brand = "",
+            entryMode = CustomFoodEntryMode.PER_100G,
+            kcalRaw = "450",
+            proteinRaw = "10",
+            carbsRaw = "65",
+            fatRaw = "15",
+            rawPrimaryUnit = "g",
+            defaultQtyRaw = "100",
+            gramsPerUnitRaw = "1",
+            additionalPortions = listOf(
+                AdditionalPortionDraft(unitLabel = "cup", defaultQuantity = 1.0, gramsPerUnit = 80.0),
+            ),
+        ) as CustomFoodSaveValidationResult.Success
+        assertEquals(1, gramPrimaryResult.portions.size)
+        assertEquals("cup", gramPrimaryResult.portions.single().unitLabel)
+        assertEquals(0, gramPrimaryResult.portions.single().sortOrder)
+
+        // Additional unit rejects 'g' and duplicates
+        assertTrue(
+            validateAdditionalPortionDraft("g", "1", "10", "slice", emptyList())
+                is AdditionalPortionValidationResult.Error,
+        )
+        assertTrue(
+            validateAdditionalPortionDraft("slices", "1", "30", "slice", emptyList())
+                is AdditionalPortionValidationResult.Error,
+        )
+    }
+
+    @Test
+    fun quickAddSheet_weightlessPortionAndWeightAutoFill() {
+        assertEquals(150.0, computeQuickAddAutoGrams("150", "g")!!, 1e-6)
+        assertEquals(56.699, computeQuickAddAutoGrams("2", "oz")!!, 1e-3)
+        assertNull(computeQuickAddAutoGrams("2", "slice"))
+
+        // Weightless non-gram portion (2 slices, grams left blank -> 0.0)
+        val weightless = resolveQuickAddSubmission(
+            foodNameRaw = "Sourdough Toast",
+            kcalRaw = "220",
+            proteinRaw = "8",
+            carbsRaw = "42",
+            fatRaw = "1.5",
+            gramsRaw = "",
+            portionQtyRaw = "2",
+            portionUnitRaw = "slices",
+            notesRaw = "",
+        ) as QuickAddValidationResult.Success
+        assertEquals(0.0, weightless.grams, 1e-6)
+        assertEquals(2.0, weightless.portionQuantity!!, 1e-6)
+        assertEquals("slice", weightless.portionUnit)
+
+        // 'g' unit normalizes portionQuantity & portionUnit to null and fills grams
+        val gramEntry = resolveQuickAddSubmission(
+            foodNameRaw = "Chicken Breast",
+            kcalRaw = "250",
+            proteinRaw = "46",
+            carbsRaw = "0",
+            fatRaw = "5.5",
+            gramsRaw = "",
+            portionQtyRaw = "150",
+            portionUnitRaw = "g",
+            notesRaw = "",
+        ) as QuickAddValidationResult.Success
+        assertEquals(150.0, gramEntry.grams, 1e-6)
+        assertNull(gramEntry.portionQuantity)
+        assertNull(gramEntry.portionUnit)
     }
 }

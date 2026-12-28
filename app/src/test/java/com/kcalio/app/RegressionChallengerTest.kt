@@ -14,6 +14,7 @@ import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.ActivityLevel
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
 import com.kcalio.app.domain.model.GoalDirection
@@ -263,8 +264,9 @@ class RegressionChallengerTest {
                 proteinPer100g = 0.0,
                 carbsPer100g = 0.0,
                 fatPer100g = 0.0,
-                defaultServingLabel = "drop",
-                defaultServingGrams = 0.1,
+                portions = listOf(
+                    FoodPortion(unitLabel = "drop", gramsPerUnit = 0.1, defaultQuantity = 1.0, sortOrder = 0),
+                ),
             )
             val maxFoodId = customFoodRepo.createCustomFood(
                 name = "Dense Energy",
@@ -273,8 +275,9 @@ class RegressionChallengerTest {
                 proteinPer100g = 1_000_000_000.0,
                 carbsPer100g = 1_000_000_000.0,
                 fatPer100g = 1_000_000_000.0,
-                defaultServingLabel = "max",
-                defaultServingGrams = 1_000_000_000.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "max", gramsPerUnit = 1_000_000_000.0, defaultQuantity = 1.0, sortOrder = 0),
+                ),
             )
             assertTrue(zeroFoodId > 0L)
             assertTrue(maxFoodId > 0L)
@@ -318,22 +321,29 @@ class RegressionChallengerTest {
                 }
             }
 
-            // defaultServingGrams boundary: 0.09, 0.0, -1.0, >1e9, NaN, Infinity rejected
+            // portion gramsPerUnit boundary: 0.09, 0.0, -1.0, >1e9, NaN, Infinity rejected
             listOf(0.09, 0.099999, 0.0, -1.0, 1_000_000_000.1, Double.NaN, Double.POSITIVE_INFINITY)
                 .forEach { badServing ->
-                    assertThrowsIAE("servingGrams=$badServing") {
+                    assertThrowsIAE("gramsPerUnit=$badServing") {
                         customFoodRepo.createCustomFood(
                             name = "Bad Serving",
                             kcalPer100g = 10.0,
                             proteinPer100g = 1.0,
                             carbsPer100g = 1.0,
                             fatPer100g = 0.0,
-                            defaultServingGrams = badServing,
+                            portions = listOf(
+                                FoodPortion(
+                                    unitLabel = "serving",
+                                    gramsPerUnit = badServing,
+                                    defaultQuantity = 1.0,
+                                    sortOrder = 0,
+                                ),
+                            ),
                         )
                     }
                 }
 
-            // Whitespace-only & NUL-containing names/labels rejected
+            // Whitespace-only & NUL-containing names/labels rejected, plus 'g' & duplicate portion unit labels
             listOf("", " ", "\t\n\r ", "Bad\u0000Name").forEach { badName ->
                 assertThrowsIAE("name='$badName'") {
                     customFoodRepo.createCustomFood(
@@ -356,14 +366,31 @@ class RegressionChallengerTest {
                     )
                 }
             }
-            assertThrowsIAE("blank servingLabel") {
+            listOf("\t\n\r ", "g", "grams", "Bad\u0000Unit").forEach { badUnit ->
+                assertThrowsIAE("portion unitLabel='$badUnit'") {
+                    customFoodRepo.createCustomFood(
+                        name = "Valid",
+                        kcalPer100g = 10.0,
+                        proteinPer100g = 1.0,
+                        carbsPer100g = 1.0,
+                        fatPer100g = 0.0,
+                        portions = listOf(
+                            FoodPortion(unitLabel = badUnit, gramsPerUnit = 10.0, defaultQuantity = 1.0, sortOrder = 0),
+                        ),
+                    )
+                }
+            }
+            assertThrowsIAE("duplicate portion units") {
                 customFoodRepo.createCustomFood(
                     name = "Valid",
                     kcalPer100g = 10.0,
                     proteinPer100g = 1.0,
                     carbsPer100g = 1.0,
                     fatPer100g = 0.0,
-                    defaultServingLabel = "\t\n\r ",
+                    portions = listOf(
+                        FoodPortion(unitLabel = "slice", gramsPerUnit = 30.0, defaultQuantity = 1.0, sortOrder = 0),
+                        FoodPortion(unitLabel = "slices", gramsPerUnit = 30.0, defaultQuantity = 2.0, sortOrder = 1),
+                    ),
                 )
             }
             assertThrowsIAE("NUL brand") {
@@ -800,10 +827,29 @@ class RegressionChallengerTest {
                 proteinPer100g = 12.0,
                 carbsPer100g = 60.0,
                 fatPer100g = 14.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "cup", gramsPerUnit = 100.0, defaultQuantity = 1.0, sortOrder = 0),
+                ),
             )
 
-            val log1Id = diaryRepo.logCustomFood(day1, MealSlot.BREAKFAST, originalId, 50.0, "Morning bowl")
-            val log2Id = diaryRepo.logCustomFood(day2, MealSlot.SNACKS, originalId, 125.0, "Afternoon crunch")
+            val log1Id = diaryRepo.logCustomFood(
+                day1,
+                MealSlot.BREAKFAST,
+                originalId,
+                50.0,
+                "Morning bowl",
+                portionQuantity = 0.5,
+                portionUnit = "cup",
+            )
+            val log2Id = diaryRepo.logCustomFood(
+                day2,
+                MealSlot.SNACKS,
+                originalId,
+                125.0,
+                "Afternoon crunch",
+                portionQuantity = 1.25,
+                portionUnit = "cups",
+            )
 
             suspend fun assertBothSnapshots(expectedLinkId: Long?) {
                 val day1Entry = diaryRepo.observeLogsForDate(day1.toString()).first().single()
@@ -814,6 +860,8 @@ class RegressionChallengerTest {
                 assertEquals(6.0, day1Entry.proteinG, 1e-9)
                 assertEquals(30.0, day1Entry.carbsG, 1e-9)
                 assertEquals(7.0, day1Entry.fatG, 1e-9)
+                assertEquals(0.5, day1Entry.portionQuantity!!, 1e-9)
+                assertEquals("cup", day1Entry.portionUnit)
                 assertEquals(AiSource.MANUAL, day1Entry.aiSource)
                 assertEquals(expectedLinkId, day1Entry.customFoodId)
 
@@ -825,13 +873,15 @@ class RegressionChallengerTest {
                 assertEquals(15.0, day2Entry.proteinG, 1e-9)
                 assertEquals(75.0, day2Entry.carbsG, 1e-9)
                 assertEquals(17.5, day2Entry.fatG, 1e-9)
+                assertEquals(1.25, day2Entry.portionQuantity!!, 1e-9)
+                assertEquals("cup", day2Entry.portionUnit)
                 assertEquals(AiSource.MANUAL, day2Entry.aiSource)
                 assertEquals(expectedLinkId, day2Entry.customFoodId)
             }
 
             assertBothSnapshots(expectedLinkId = originalId)
 
-            // Edit -> both logs unchanged
+            // Edit (including replacing portions) -> both logs & portion snapshots unchanged
             customFoodRepo.updateCustomFood(
                 id = originalId,
                 name = "Completely Different Food",
@@ -840,6 +890,9 @@ class RegressionChallengerTest {
                 proteinPer100g = 0.0,
                 carbsPer100g = 0.0,
                 fatPer100g = 100.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "bar", gramsPerUnit = 40.0, defaultQuantity = 1.0, sortOrder = 0),
+                ),
             )
             assertBothSnapshots(expectedLinkId = originalId)
 
@@ -1142,11 +1195,25 @@ class RegressionChallengerTest {
                 FROM food_logs fl
                 LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
                 LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+                LEFT JOIN food_log_portions flp ON flp.food_log_id = fl.id
                 WHERE (
                     typeof(fl.grams) IN ('integer', 'real')
                     AND fl.grams != 9e999
                     AND fl.grams != -9e999
                     AND fl.grams <= 1e9
+                    AND (
+                        flp.food_log_id IS NULL
+                        OR (
+                            typeof(flp.quantity) IN ('integer', 'real')
+                            AND flp.quantity != 9e999
+                            AND flp.quantity != -9e999
+                            AND flp.quantity > 0.0
+                            AND flp.quantity <= 1e9
+                            AND typeof(flp.unit_label) = 'text'
+                            AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                            AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+                        )
+                    )
                     AND (
                         (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams >= 0.0)
                         OR (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)

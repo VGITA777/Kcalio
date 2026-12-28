@@ -13,6 +13,7 @@ import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
@@ -135,11 +136,26 @@ class WalSafeSqliteBackupManagerTest {
             MutationCase("user_version = 0", "user_version") { conn ->
                 conn.execSQL("PRAGMA user_version = 0;")
             },
+            MutationCase("user_version = 1", "user_version") { conn ->
+                conn.execSQL("PRAGMA user_version = 1;")
+            },
             MutationCase("user_version = 99", "user_version") { conn ->
                 conn.execSQL("PRAGMA user_version = 99;")
             },
             MutationCase("missing required table weight_logs", "Missing required table") { conn ->
                 conn.execSQL("DROP TABLE `weight_logs`;")
+            },
+            MutationCase("missing required table custom_food_portions", "Missing required table") { conn ->
+                conn.execSQL("DROP TABLE `custom_food_portions`;")
+            },
+            MutationCase("missing required table food_log_portions", "Missing required table") { conn ->
+                conn.execSQL("DROP TABLE `food_log_portions`;")
+            },
+            MutationCase("non-unique idx_custom_food_portions_food_sort", "idx_custom_food_portions_food_sort") { conn ->
+                conn.execSQL("DROP INDEX `idx_custom_food_portions_food_sort`;")
+                conn.execSQL(
+                    "CREATE INDEX `idx_custom_food_portions_food_sort` ON `custom_food_portions` (`custom_food_id`, `sort_order`);",
+                )
             },
             MutationCase("missing column on catalog_favorites") { conn ->
                 conn.execSQL("DROP TABLE `catalog_favorites`;")
@@ -219,6 +235,9 @@ class WalSafeSqliteBackupManagerTest {
             MutationCase("sqlite_sequence INT64_MAX", "sqlite_sequence") { conn ->
                 conn.execSQL("UPDATE sqlite_sequence SET seq = 9223372036854775807 WHERE name = 'food_logs';")
             },
+            MutationCase("sqlite_sequence INT64_MAX on custom_food_portions", "sqlite_sequence") { conn ->
+                conn.execSQL("UPDATE sqlite_sequence SET seq = 9223372036854775807 WHERE name = 'custom_food_portions';")
+            },
             MutationCase("sqlite_sequence stale seq < MAX(id)", "sqlite_sequence") { conn ->
                 conn.execSQL("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'food_logs';")
             },
@@ -277,6 +296,36 @@ class WalSafeSqliteBackupManagerTest {
                         `effective_date_iso`, `target_weight_change_kg`, `timeframe_weeks`
                     ) VALUES ('2026-12-26', 3.0, 6);
                     """.trimIndent(),
+                )
+            },
+            MutationCase("§6.2 domain violation: custom_food_portions unit_label = g", "custom_food_portions") { conn ->
+                conn.execSQL(
+                    """
+                    INSERT INTO `custom_food_portions`(
+                        `custom_food_id`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`
+                    ) VALUES (1, 'g', 100.0, 1.0, 99);
+                    """.trimIndent(),
+                )
+            },
+            MutationCase("§6.2 domain violation: custom_food_portions grams_per_unit < 0.1", "custom_food_portions") { conn ->
+                conn.execSQL(
+                    """
+                    INSERT INTO `custom_food_portions`(
+                        `custom_food_id`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`
+                    ) VALUES (1, 'pinch', 0.05, 1.0, 99);
+                    """.trimIndent(),
+                )
+            },
+            MutationCase("§6.2 domain violation: food_log_portions unit_label = g", "food_log_portions") { conn ->
+                conn.execSQL("DELETE FROM `food_log_portions` WHERE `food_log_id` = 1;")
+                conn.execSQL(
+                    "INSERT INTO `food_log_portions`(`food_log_id`, `quantity`, `unit_label`) VALUES (1, 200.0, 'g');",
+                )
+            },
+            MutationCase("§6.2 domain violation: food_log_portions quantity <= 0", "food_log_portions") { conn ->
+                conn.execSQL("DELETE FROM `food_log_portions` WHERE `food_log_id` = 1;")
+                conn.execSQL(
+                    "INSERT INTO `food_log_portions`(`food_log_id`, `quantity`, `unit_label`) VALUES (1, 0.0, 'cup');",
                 )
             },
         )
@@ -358,6 +407,8 @@ class WalSafeSqliteBackupManagerTest {
             val logsAfterRestore = RoomDiaryRepository(reopened).observeLogsForDate("2026-12-10").first()
             assertEquals(1, logsAfterRestore.size)
             assertEquals("Restored Quinoa Bowl", logsAfterRestore.single().foodName)
+            assertEquals(2.0, logsAfterRestore.single().portionQuantity!!, 1e-9)
+            assertEquals("cup", logsAfterRestore.single().portionUnit)
             assertFalse(logsAfterRestore.any { it.foodName == "Stale WAL Burger" })
 
             // Verify FTS5 integrity check with rank = 1 and search still work after restore
@@ -367,7 +418,9 @@ class WalSafeSqliteBackupManagerTest {
                 }
             }
             val customRepo = RoomCustomFoodRepository(reopened)
-            assertEquals(1, customRepo.searchCustomFoods("Restored Quinoa").size)
+            val restoredCustom = customRepo.searchCustomFoods("Restored Quinoa")
+            assertEquals(1, restoredCustom.size)
+            assertEquals(listOf("cup", "tbsp"), restoredCustom.single().portions.map { it.unitLabel })
             // Ensure shmFile reference used cleanly
             assertTrue(shmFile.parentFile == dbDir)
         } finally {
@@ -498,6 +551,70 @@ class WalSafeSqliteBackupManagerTest {
         }
     }
 
+    @Test
+    fun validRestore_preservesWeightlessQuickAddPortionsAndMultiUnitCustomFoods() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_portion_parity")
+        val cacheDir = tempFolder.newFolder("cache_portion_parity")
+        val liveDbFile = File(dbDir, "user.db")
+        val holder = TestDbHolder(liveDbFile)
+        val manager = createManager(liveDbFile, cacheDir, holder)
+
+        try {
+            val db = holder.getOrCreate()
+            var clock = 1_735_300_000_000L
+            val diaryRepo = RoomDiaryRepository(db, nowEpochMs = { ++clock })
+            val customRepo = RoomCustomFoodRepository(db, nowEpochMs = { ++clock })
+            val logDate = LocalDate.of(2026, 12, 18)
+
+            customRepo.createCustomFood(
+                name = "Artisan Sourdough",
+                brand = "Bakery",
+                kcalPer100g = 250.0,
+                proteinPer100g = 8.5,
+                carbsPer100g = 49.0,
+                fatPer100g = 1.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "slice", gramsPerUnit = 45.0, defaultQuantity = 2.0, sortOrder = 0),
+                    FoodPortion(unitLabel = "loaf", gramsPerUnit = 720.0, defaultQuantity = 1.0, sortOrder = 1),
+                ),
+            )
+            diaryRepo.logQuickAdd(
+                date = logDate,
+                mealSlot = MealSlot.BREAKFAST,
+                foodName = "Toast",
+                kcal = 180.0,
+                proteinG = 6.0,
+                carbsG = 34.0,
+                fatG = 1.5,
+                grams = 0.0,
+                portionQuantity = 2.0,
+                portionUnit = "slices",
+            )
+
+            val backupBytes = ByteArrayOutputStream().also { out ->
+                assertEquals(BackupResult.Success, manager.exportSqliteBackupToStream(out))
+            }.toByteArray()
+
+            // Wipe live data then restore
+            db.clearAllTables()
+            assertEquals(RestoreResult.Success, manager.restoreSqliteBackupFromStream(ByteArrayInputStream(backupBytes)))
+
+            val restoredDb = holder.getOrCreate()
+            val restoredLogs = RoomDiaryRepository(restoredDb).observeLogsForDate(logDate.toString()).first()
+            assertEquals(1, restoredLogs.size)
+            val toast = restoredLogs.single()
+            assertEquals(0.0, toast.grams, 1e-9)
+            assertEquals(2.0, toast.portionQuantity!!, 1e-9)
+            assertEquals("slice", toast.portionUnit)
+
+            val restoredFood = RoomCustomFoodRepository(restoredDb).searchCustomFoods("Sourdough").single()
+            assertEquals(listOf("slice", "loaf"), restoredFood.portions.map { it.unitLabel })
+            assertEquals(listOf(45.0, 720.0), restoredFood.portions.map { it.gramsPerUnit })
+        } finally {
+            holder.close()
+        }
+    }
+
     private suspend fun buildValidBackupBytes(): ByteArray {
         val dir = tempFolder.newFolder()
         val cacheDir = tempFolder.newFolder()
@@ -534,12 +651,18 @@ class WalSafeSqliteBackupManagerTest {
             proteinPer100g = 8.0,
             carbsPer100g = 22.0,
             fatPer100g = 3.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "cup", gramsPerUnit = 100.0, defaultQuantity = 1.0, sortOrder = 0),
+                FoodPortion(unitLabel = "tbsp", gramsPerUnit = 12.5, defaultQuantity = 2.0, sortOrder = 1),
+            ),
         )
         diaryRepo.logCustomFood(
             date = logDate,
             mealSlot = MealSlot.BREAKFAST,
             customFoodId = customId,
             grams = 200.0,
+            portionQuantity = 2.0,
+            portionUnit = "cup",
         )
         goalRepo.saveGoalPlan(
             GoalPlan(

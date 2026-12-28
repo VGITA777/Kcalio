@@ -26,6 +26,7 @@ import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
+import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
@@ -33,6 +34,8 @@ import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.ThemeMode
+import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -585,6 +588,8 @@ class SettingsViewModelTest {
             harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
             harness.userPreferencesStore.setCustomModel("gemini-2.5-pro")
             harness.userPreferencesStore.setGoogleSearchGroundingEnabled(true)
+            harness.userPreferencesStore.setThemeMode(ThemeMode.DARK)
+            harness.userPreferencesStore.setColorPalette(AppColorPalette.COASTAL_SLATE)
             harness.usageRepository.recordUsage(AiSource.CLOUD_BYOK, success = true)
             val plan = (CalculateGoalPlanUseCase()(
                 GoalCalculationInput.ManualGoalInput(
@@ -618,6 +623,22 @@ class SettingsViewModelTest {
             assertTrue(firstLoaded.isCustomModelOptionSelected)
             assertEquals("gemini-2.5-pro", firstLoaded.customModelDraft)
             assertEquals(1, firstLoaded.cloudByokUsage.totalCount)
+            assertEquals(
+                ThemePreferences(mode = ThemeMode.DARK, palette = AppColorPalette.COASTAL_SLATE),
+                firstLoaded.themePreferences,
+            )
+
+            // Updating theme mode and palette persists and immediately updates uiState
+            vm.setThemeMode(ThemeMode.LIGHT)
+            vm.setColorPalette(AppColorPalette.BOTANICAL_SAGE)
+            val afterThemeChange = vm.awaitState {
+                it.themePreferences == ThemePreferences(
+                    mode = ThemeMode.LIGHT,
+                    palette = AppColorPalette.BOTANICAL_SAGE,
+                )
+            }
+            assertEquals(ThemeMode.LIGHT, afterThemeChange.themePreferences.mode)
+            assertEquals(AppColorPalette.BOTANICAL_SAGE, afterThemeChange.themePreferences.palette)
 
             // Applying custom model directly from hydrated state without editing draft succeeds cleanly
             vm.applyCustomModel()

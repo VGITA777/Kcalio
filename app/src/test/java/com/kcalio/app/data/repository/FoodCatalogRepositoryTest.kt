@@ -7,6 +7,7 @@ import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.domain.model.CatalogFilter
 import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.FoodOriginType
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -323,6 +324,88 @@ class FoodCatalogRepositoryTest {
         }
     }
 
+    @Test
+    fun getPortionsForFood_andBrowseDefaultPortionHydration_workAcrossCatalogAndCustomFoods() = runBlocking {
+        val catalogFile = createSeededCatalogDb(
+            listOf(
+                SeedCatalogFood(
+                    id = 301L,
+                    name = "Jollibee Chickenjoy",
+                    brand = "Jollibee",
+                    kcalPer100g = 240.0,
+                    proteinPer100g = 18.0,
+                    carbsPer100g = 9.0,
+                    fatPer100g = 14.0,
+                    portions = listOf(
+                        FoodPortion(unitLabel = "piece", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0),
+                        FoodPortion(unitLabel = "bucket", gramsPerUnit = 960.0, defaultQuantity = 1.0, sortOrder = 1),
+                    ),
+                ),
+                SeedCatalogFood(
+                    id = 302L,
+                    name = "Plain Sugar",
+                    brand = "Pantry",
+                    kcalPer100g = 387.0,
+                    proteinPer100g = 0.0,
+                    carbsPer100g = 100.0,
+                    fatPer100g = 0.0,
+                    portions = emptyList(),
+                ),
+            )
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val customRepo = RoomCustomFoodRepository(userDb, nowEpochMs = { ++clockMs })
+        val repo = RoomFoodCatalogRepository(catalogDb, userDb, nowEpochMs = { ++clockMs })
+
+        try {
+            val customId = customRepo.createCustomFood(
+                name = "Homemade Pandesal",
+                brand = "Bakery",
+                kcalPer100g = 280.0,
+                proteinPer100g = 9.0,
+                carbsPer100g = 52.0,
+                fatPer100g = 4.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "piece", gramsPerUnit = 35.0, defaultQuantity = 2.0, sortOrder = 0),
+                    FoodPortion(unitLabel = "pack", gramsPerUnit = 350.0, defaultQuantity = 1.0, sortOrder = 1),
+                ),
+            )
+
+            // Search rows hydrate 0-or-1 default portion (sort_order = 0)
+            val chickenResults = repo.searchFoods("Chickenjoy", filter = CatalogFilter.ALL)
+            assertEquals(1, chickenResults.size)
+            assertEquals(1, chickenResults.single().portions.size)
+            assertEquals("piece", chickenResults.single().portions.single().unitLabel)
+            assertEquals("1 piece", chickenResults.single().defaultServingLabel)
+            assertEquals(120.0, chickenResults.single().defaultServingGrams, 1e-9)
+
+            // Food with 0 portions falls back to 100g default
+            val sugarResults = repo.searchFoods("Sugar", filter = CatalogFilter.ALL)
+            assertEquals(1, sugarResults.size)
+            assertTrue(sugarResults.single().portions.isEmpty())
+            assertEquals("100g", sugarResults.single().defaultServingLabel)
+            assertEquals(100.0, sugarResults.single().defaultServingGrams, 1e-9)
+
+            // Full portion lists loaded via getPortionsForFood and getCatalogFoodById
+            val catalogPortions = repo.getPortionsForFood(FoodOriginType.CATALOG, 301L)
+            assertEquals(listOf("piece", "bucket"), catalogPortions.map { it.unitLabel })
+            assertEquals(listOf(0, 1), catalogPortions.map { it.sortOrder })
+
+            val fullCatalogItem = repo.getCatalogFoodById(301L)
+            assertNotNull(fullCatalogItem)
+            assertEquals(listOf("piece", "bucket"), fullCatalogItem!!.portions.map { it.unitLabel })
+
+            val customPortions = repo.getPortionsForFood(FoodOriginType.CUSTOM, customId)
+            assertEquals(listOf("piece", "pack"), customPortions.map { it.unitLabel })
+            assertEquals(listOf(2.0, 1.0), customPortions.map { it.defaultQuantity })
+        } finally {
+            userDb.close()
+            catalogDb.close()
+        }
+    }
+
     private data class SeedCatalogFood(
         val id: Long,
         val name: String,
@@ -331,13 +414,25 @@ class FoodCatalogRepositoryTest {
         val proteinPer100g: Double,
         val carbsPer100g: Double,
         val fatPer100g: Double,
-        val defaultServingLabel: String = "100g",
-        val defaultServingGrams: Double = 100.0,
+        val portions: List<FoodPortion> = emptyList(),
     )
+
+    private fun resolveCatalogV2IdentityHash(): String {
+        val schemaFile = listOf(
+            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+        ).firstOrNull { it.isFile }
+        if (schemaFile != null) {
+            val match = Regex("\"identityHash\"\\s*:\\s*\"([a-fA-F0-9]+)\"").find(schemaFile.readText())
+            if (match != null) return match.groupValues[1]
+        }
+        return "62a03fa7535be933c2c1fdf5ecc17ded"
+    }
 
     private fun createSeededCatalogDb(foods: List<SeedCatalogFood>): File {
         val dbFile = File(tempFolder.newFolder(), "test_catalog.db")
         val conn = BundledSQLiteDriver().open(dbFile.absolutePath)
+        val identityHash = resolveCatalogV2IdentityHash()
         try {
             val ddlStatements = listOf(
                 "PRAGMA journal_mode = DELETE;",
@@ -350,16 +445,27 @@ class FoodCatalogRepositoryTest {
                     `protein_per_100g` REAL NOT NULL,
                     `carbs_per_100g` REAL NOT NULL,
                     `fat_per_100g` REAL NOT NULL,
-                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
-                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
                     PRIMARY KEY(`id`)
                 );
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
+                    `id` INTEGER NOT NULL,
+                    `catalog_food_id` INTEGER NOT NULL,
+                    `unit_label` TEXT NOT NULL,
+                    `grams_per_unit` REAL NOT NULL,
+                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                );
+                """.trimIndent(),
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
                 "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
                 "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
-                "PRAGMA user_version = 1;",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identityHash');",
+                "PRAGMA user_version = 2;",
             )
             ddlStatements.forEach { sql ->
                 conn.prepare(sql).use { it.step() }
@@ -367,9 +473,15 @@ class FoodCatalogRepositoryTest {
 
             val insertSql = """
                 INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
             """.trimIndent()
+            val insertPortionSql = """
+                INSERT INTO catalog_food_portions(
+                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?);
+            """.trimIndent()
+            var nextPortionId = 1L
             foods.forEach { food ->
                 conn.prepare(insertSql).use { stmt ->
                     stmt.bindLong(1, food.id)
@@ -379,9 +491,18 @@ class FoodCatalogRepositoryTest {
                     stmt.bindDouble(5, food.proteinPer100g)
                     stmt.bindDouble(6, food.carbsPer100g)
                     stmt.bindDouble(7, food.fatPer100g)
-                    stmt.bindText(8, food.defaultServingLabel)
-                    stmt.bindDouble(9, food.defaultServingGrams)
                     stmt.step()
+                }
+                food.portions.forEach { portion ->
+                    conn.prepare(insertPortionSql).use { stmt ->
+                        stmt.bindLong(1, nextPortionId++)
+                        stmt.bindLong(2, food.id)
+                        stmt.bindText(3, portion.unitLabel)
+                        stmt.bindDouble(4, portion.gramsPerUnit)
+                        stmt.bindDouble(5, portion.defaultQuantity)
+                        stmt.bindLong(6, portion.sortOrder.toLong())
+                        stmt.step()
+                    }
                 }
             }
 

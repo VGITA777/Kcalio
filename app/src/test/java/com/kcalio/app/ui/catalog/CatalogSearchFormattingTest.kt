@@ -1,8 +1,13 @@
 package com.kcalio.app.ui.catalog
 
 import com.kcalio.app.domain.model.FoodOriginType
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.UnifiedFoodItem
+import com.kcalio.app.ui.components.computeTotalGramsForPortion
+import com.kcalio.app.ui.components.convertQuantityForPortionSwitch
+import com.kcalio.app.ui.components.snapConvertedQuantity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CatalogSearchFormattingTest {
@@ -18,18 +23,16 @@ class CatalogSearchFormattingTest {
             proteinPer100g = 20.5,
             carbsPer100g = 10.2,
             fatPer100g = 16.2,
-            defaultServingLabel = "1 pc",
-            defaultServingGrams = 120.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "piece", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
         )
         assertEquals(
-            CatalogRowReadout(kcalText = "322", unitText = "kcal · 1 pc"),
+            CatalogRowReadout(kcalText = "322", unitText = "kcal · 1 piece"),
             formatCatalogRowReadout(chickenjoy),
         )
 
-        val plain100g = chickenjoy.copy(
-            defaultServingLabel = "100g",
-            defaultServingGrams = 100.0,
-        )
+        val plain100g = chickenjoy.copy(portions = emptyList())
         assertEquals(
             CatalogRowReadout(kcalText = "268", unitText = "kcal / 100g"),
             formatCatalogRowReadout(plain100g),
@@ -37,8 +40,9 @@ class CatalogSearchFormattingTest {
 
         val genericServing = chickenjoy.copy(
             kcalPer100g = 200.0,
-            defaultServingLabel = "1 serving",
-            defaultServingGrams = 15.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "serving", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
         )
         assertEquals(
             CatalogRowReadout(kcalText = "30", unitText = "kcal · 15g"),
@@ -47,7 +51,7 @@ class CatalogSearchFormattingTest {
     }
 
     @Test
-    fun formatCatalogRowSubtitle_deduplicatesBrandAndFormatsServing() {
+    fun formatCatalogRowSubtitle_deduplicatesBrandAndFormatsServingChipWithKcalPer100g() {
         val jollibee = UnifiedFoodItem(
             sourceType = FoodOriginType.CATALOG,
             id = 90000001L,
@@ -57,19 +61,29 @@ class CatalogSearchFormattingTest {
             proteinPer100g = 20.5,
             carbsPer100g = 10.2,
             fatPer100g = 16.2,
-            defaultServingLabel = "1 pc",
-            defaultServingGrams = 120.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "piece", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
         )
         // Brand already present in title -> omitted from subtitle
-        assertEquals("1 pc (120g)", formatCatalogRowSubtitle(jollibee))
+        assertEquals("1 piece · 120g · 268 kcal/100g", formatCatalogRowSubtitle(jollibee))
 
         val adobo = jollibee.copy(
             name = "Pork Adobo",
             brand = "Filipino Home-Cooked",
-            defaultServingLabel = "1 cup",
-            defaultServingGrams = 160.0,
+            kcalPer100g = 248.0,
+            portions = listOf(
+                FoodPortion(unitLabel = "cup", gramsPerUnit = 160.0, defaultQuantity = 1.0, sortOrder = 0),
+            ),
         )
-        assertEquals("Filipino Home-Cooked · 1 cup (160g)", formatCatalogRowSubtitle(adobo))
+        assertEquals("Filipino Home-Cooked · 1 cup · 160g · 248 kcal/100g", formatCatalogRowSubtitle(adobo))
+
+        val plainUsda = jollibee.copy(
+            name = "Brown Rice, Cooked",
+            brand = "USDA",
+            portions = emptyList(),
+        )
+        assertEquals("USDA · Per 100g", formatCatalogRowSubtitle(plainUsda))
     }
 
     @Test
@@ -80,5 +94,30 @@ class CatalogSearchFormattingTest {
         assertEquals("6.1", formatCompactMacroGrams(6.1))
         assertEquals("25", formatCompactMacroGrams(24.6))
         assertEquals("65", formatCompactMacroGrams(64.8))
+    }
+
+    @Test
+    fun portionUnitConversion_snapsWithin003OfIntegerOrHalfStepAndComputesTotalGrams() {
+        assertEquals(1.0, snapConvertedQuantity(1.02), 1e-9)
+        assertEquals(1.5, snapConvertedQuantity(1.48), 1e-9)
+        assertEquals(0.5, snapConvertedQuantity(0.52), 1e-9)
+        assertEquals(1.25, snapConvertedQuantity(1.25), 1e-9)
+        // Small values below 0.5 must NOT snap down to 0.0
+        assertEquals(0.01, snapConvertedQuantity(0.01), 1e-9)
+
+        val piece = FoodPortion(unitLabel = "piece", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0)
+        val gram = FoodPortion(unitLabel = "g", gramsPerUnit = 1.0, defaultQuantity = 100.0, sortOrder = 1, isUniversal = true)
+        val oz = FoodPortion(unitLabel = "oz", gramsPerUnit = 28.3495, defaultQuantity = 1.0, sortOrder = 2, isUniversal = true)
+
+        assertEquals("1.5", convertQuantityForPortionSwitch("180", gram, piece))
+        assertEquals("240", convertQuantityForPortionSwitch("2", piece, gram))
+        assertEquals("3.5", convertQuantityForPortionSwitch("100", gram, oz))
+
+        val portions = listOf(piece)
+        assertEquals(240.0, computeTotalGramsForPortion("2", "piece", portions)!!, 1e-6)
+        assertEquals(150.0, computeTotalGramsForPortion("150", "g", portions)!!, 1e-6)
+        assertEquals(56.699, computeTotalGramsForPortion("2", "oz", portions)!!, 1e-3)
+        assertNull(computeTotalGramsForPortion("0", "piece", portions))
+        assertNull(computeTotalGramsForPortion("", "piece", portions))
     }
 }

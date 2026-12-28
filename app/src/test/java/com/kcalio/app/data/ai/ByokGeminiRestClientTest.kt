@@ -114,8 +114,20 @@ class ByokGeminiRestClientTest {
         assertTrue(itemProps.containsKey("proteinG"))
         assertTrue(itemProps.containsKey("carbsG"))
         assertTrue(itemProps.containsKey("fatG"))
+        assertTrue(itemProps.containsKey("servingQuantity"))
+        assertTrue(itemProps.containsKey("servingUnit"))
         assertTrue(itemProps.containsKey("assumptions"))
         assertTrue(itemProps.containsKey("confidence"))
+        val requiredFields = schema["properties"]!!.jsonObject["items"]!!
+            .jsonObject["items"]!!.jsonObject["required"]!!.jsonArray
+            .map { it.jsonPrimitive.content }
+        assertFalse(requiredFields.contains("servingQuantity"))
+        assertFalse(requiredFields.contains("servingUnit"))
+
+        val systemText = reqJson["systemInstruction"]!!.jsonObject["parts"]!!
+            .jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(systemText.contains("servingQuantity"))
+        assertTrue(systemText.contains("servingUnit"))
 
         val tools = reqJson["tools"]!!.jsonArray
         assertEquals(1, tools.size)
@@ -292,6 +304,9 @@ class ByokGeminiRestClientTest {
             """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Rice\",\"estimatedGrams\":0,\"kcal\":100,\"proteinG\":2,\"carbsG\":20,\"fatG\":0,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
             """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Rice\",\"estimatedGrams\":100,\"kcal\":-1,\"proteinG\":2,\"carbsG\":20,\"fatG\":0,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
             """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Rice\",\"estimatedGrams\":100,\"kcal\":1000000001,\"proteinG\":2,\"carbsG\":20,\"fatG\":0,\"assumptions\":\"\",\"confidence\":\"LOW\"}]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Toast\",\"estimatedGrams\":60,\"kcal\":160,\"proteinG\":5,\"carbsG\":30,\"fatG\":2,\"servingQuantity\":0,\"servingUnit\":\"slice\",\"assumptions\":\"\",\"confidence\":\"HIGH\"}]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Toast\",\"estimatedGrams\":60,\"kcal\":160,\"proteinG\":5,\"carbsG\":30,\"fatG\":2,\"servingQuantity\":1000000001,\"servingUnit\":\"slice\",\"assumptions\":\"\",\"confidence\":\"HIGH\"}]}"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Toast\",\"estimatedGrams\":60,\"kcal\":160,\"proteinG\":5,\"carbsG\":30,\"fatG\":2,\"servingQuantity\":2,\"servingUnit\":\"slice\\u0000\",\"assumptions\":\"\",\"confidence\":\"HIGH\"}]}"}]}}]}""",
         )
 
         for (body in malformedBodies) {
@@ -468,6 +483,40 @@ class ByokGeminiRestClientTest {
         }
 
         assertEquals(0, requestCount)
+        client.close()
+    }
+
+    @Test
+    fun estimateMealDecodesOptionalServingQuantityAndUnit() = runBlocking {
+        val client = ByokGeminiRestClient(
+            engine = MockEngine {
+                respond(
+                    content = """
+                        {
+                          "candidates": [
+                            {
+                              "content": {
+                                "parts": [
+                                  {
+                                    "text": "{\"items\":[{\"name\":\"Pandesal\",\"estimatedGrams\":70.0,\"kcal\":210.0,\"proteinG\":6.0,\"carbsG\":40.0,\"fatG\":2.5,\"servingQuantity\":2.0,\"servingUnit\":\"piece\",\"assumptions\":\"2 medium rolls\",\"confidence\":\"HIGH\"}]}"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+
+        val result = client.estimateMeal("gemini-3.6-flash", "key-123", "2 pandesal")
+        assertTrue(result is GeminiEstimateResult.Success)
+        val item = (result as GeminiEstimateResult.Success).result.items.single()
+        assertEquals(2.0, item.servingQuantity!!, 1e-6)
+        assertEquals("piece", item.servingUnit)
         client.close()
     }
 }

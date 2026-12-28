@@ -479,7 +479,9 @@ class Milestone3ChallengerTest {
             }
             assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
             assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
             assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
 
             // Exact 0.1g boundary with valid per-100g nutrition succeeds and passes §6.3
             val exactMin = ReviewMealItem(
@@ -496,6 +498,7 @@ class Milestone3ChallengerTest {
             assertTrue(exactMin.canSaveToMyFoods)
             val ids = confirm(date, MealSlot.SNACKS, listOf(exactMin))
             assertEquals(1, ids.size)
+            assertEquals(1L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
 
             // Partial included selection: only included item is persisted
@@ -874,16 +877,27 @@ class Milestone3ChallengerTest {
                     `protein_per_100g` REAL NOT NULL,
                     `carbs_per_100g` REAL NOT NULL,
                     `fat_per_100g` REAL NOT NULL,
-                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
-                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
                     PRIMARY KEY(`id`)
                 );
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
+                    `id` INTEGER NOT NULL,
+                    `catalog_food_id` INTEGER NOT NULL,
+                    `unit_label` TEXT NOT NULL,
+                    `grams_per_unit` REAL NOT NULL,
+                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                );
+                """.trimIndent(),
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
                 "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
                 "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
-                "PRAGMA user_version = 1;",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '62a03fa7535be933c2c1fdf5ecc17ded');",
+                "PRAGMA user_version = 2;",
             ).forEach { sql ->
                 conn.prepare(sql).use { it.step() }
             }

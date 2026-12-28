@@ -7,6 +7,7 @@ import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogFoodItem
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -216,6 +217,8 @@ class Milestone2DiaryAndWeightTest {
                 catalogFoodId = 10L,
                 grams = 50.0,
                 notes = "Morning oats",
+                portionQuantity = 0.5,
+                portionUnit = "cup",
             )
             val yCustomId = diaryRepo.logCustomFood(
                 date = yesterday,
@@ -223,6 +226,8 @@ class Milestone2DiaryAndWeightTest {
                 customFoodId = customFoodId,
                 grams = 30.0,
                 notes = "Post-workout",
+                portionQuantity = 1.0,
+                portionUnit = "scoop",
             )
             val yQuickId = diaryRepo.logQuickAdd(
                 date = yesterday,
@@ -234,6 +239,8 @@ class Milestone2DiaryAndWeightTest {
                 fatG = 0.2,
                 grams = 0.0,
                 notes = "Shot",
+                portionQuantity = 1.0,
+                portionUnit = "cup",
             )
             val yDeletedId = diaryRepo.logCatalogFood(
                 date = yesterday,
@@ -267,6 +274,8 @@ class Milestone2DiaryAndWeightTest {
             assertEquals(10L, copiedCatalog.catalogFoodId)
             assertNull(copiedCatalog.customFoodId)
             assertEquals("Morning oats", copiedCatalog.notes)
+            assertEquals(0.5, copiedCatalog.portionQuantity!!, 1e-9)
+            assertEquals("cup", copiedCatalog.portionUnit)
 
             val copiedCustom = todayEntries.first { it.customFoodId != null }
             assertNotEquals(yCustomId, copiedCustom.id)
@@ -279,6 +288,8 @@ class Milestone2DiaryAndWeightTest {
             assertEquals(customFoodId, copiedCustom.customFoodId)
             assertNull(copiedCustom.catalogFoodId)
             assertEquals("Post-workout", copiedCustom.notes)
+            assertEquals(1.0, copiedCustom.portionQuantity!!, 1e-9)
+            assertEquals("scoop", copiedCustom.portionUnit)
 
             val copiedQuick = todayEntries.first { it.catalogFoodId == null && it.customFoodId == null }
             assertNotEquals(yQuickId, copiedQuick.id)
@@ -289,6 +300,8 @@ class Milestone2DiaryAndWeightTest {
             assertEquals(0.0, copiedQuick.grams, 1e-9)
             assertEquals(10.0, copiedQuick.kcal, 1e-9)
             assertEquals("Shot", copiedQuick.notes)
+            assertEquals(1.0, copiedQuick.portionQuantity!!, 1e-9)
+            assertEquals("cup", copiedQuick.portionUnit)
 
             // Daily summary for today reflects all 3 active copied entries and excludes soft-deleted banana
             val todaySummary = diaryRepo.observeDailySummary(today.toString()).first()
@@ -412,6 +425,115 @@ class Milestone2DiaryAndWeightTest {
         }
     }
 
+    @Test
+    fun logWithPortions_handlesWeightlessQuickAddGramOmissionAndRejectsInvalid() = runBlocking {
+        val catalogFile = createSeededCatalogDb(
+            listOf(
+                SeedCatalogFood(
+                    id = 801L,
+                    name = "Grilled Salmon",
+                    brand = "Seafood",
+                    kcalPer100g = 208.0,
+                    proteinPer100g = 20.0,
+                    carbsPer100g = 0.0,
+                    fatPer100g = 13.0,
+                )
+            )
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val customRepo = RoomCustomFoodRepository(userDb, nowEpochMs = { ++clockMs })
+        val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs }, catalogDatabase = catalogDb)
+        val logDate = LocalDate.of(2026, 11, 1)
+
+        try {
+            val customId = customRepo.createCustomFood(
+                name = "Whey Protein",
+                brand = "Optimum",
+                kcalPer100g = 400.0,
+                proteinPer100g = 80.0,
+                carbsPer100g = 10.0,
+                fatPer100g = 4.0,
+                portions = listOf(FoodPortion(unitLabel = "scoop", gramsPerUnit = 30.0)),
+            )
+
+            // 1. Weightless non-gram Quick Add (grams = 0.0, 2 slices)
+            val quickId = diaryRepo.logQuickAdd(
+                date = logDate,
+                mealSlot = MealSlot.BREAKFAST,
+                foodName = "Sourdough Toast",
+                kcal = 180.0,
+                proteinG = 6.0,
+                carbsG = 34.0,
+                fatG = 1.5,
+                grams = 0.0,
+                portionQuantity = 2.0,
+                portionUnit = "slices",
+            )
+
+            // 2. Catalog log in oz (non-gram)
+            val catalogLogId = diaryRepo.logCatalogFood(
+                date = logDate,
+                mealSlot = MealSlot.DINNER,
+                catalogFoodId = 801L,
+                grams = 85.0485,
+                portionQuantity = 3.0,
+                portionUnit = "ounces",
+            )
+
+            // 3. Custom log with "g" / "grams" omits food_log_portions row
+            val gramCustomLogId = diaryRepo.logCustomFood(
+                date = logDate,
+                mealSlot = MealSlot.SNACKS,
+                customFoodId = customId,
+                grams = 45.0,
+                portionQuantity = 45.0,
+                portionUnit = "grams",
+            )
+
+            val entries = diaryRepo.observeLogsForDate(logDate.toString()).first()
+            assertEquals(3, entries.size)
+            val quickEntry = entries.first { it.id == quickId }
+            assertEquals(0.0, quickEntry.grams, 1e-9)
+            assertEquals(2.0, quickEntry.portionQuantity!!, 1e-9)
+            assertEquals("slice", quickEntry.portionUnit)
+
+            val catalogEntry = entries.first { it.id == catalogLogId }
+            assertEquals(3.0, catalogEntry.portionQuantity!!, 1e-9)
+            assertEquals("oz", catalogEntry.portionUnit)
+
+            val gramCustomEntry = entries.first { it.id == gramCustomLogId }
+            assertNull(gramCustomEntry.portionQuantity)
+            assertNull(gramCustomEntry.portionUnit)
+            assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+
+            // 4. Rejects unpaired, non-positive, non-finite, and blank portion inputs
+            val invalidAttempts: List<suspend () -> Long> = listOf(
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 1", 10.0, 0.0, 0.0, 0.0, portionQuantity = 2.0, portionUnit = null) },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 2", 10.0, 0.0, 0.0, 0.0, portionQuantity = null, portionUnit = "slice") },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 3", 10.0, 0.0, 0.0, 0.0, portionQuantity = 0.0, portionUnit = "slice") },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 4", 10.0, 0.0, 0.0, 0.0, portionQuantity = Double.NaN, portionUnit = "slice") },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 5", 10.0, 0.0, 0.0, 0.0, portionQuantity = 1.0, portionUnit = "   ") },
+                { diaryRepo.logCustomFood(logDate, MealSlot.SNACKS, customId, 30.0, portionQuantity = -1.0, portionUnit = "scoop") },
+                { diaryRepo.logCatalogFood(logDate, MealSlot.SNACKS, 801L, 100.0, portionQuantity = 1.0, portionUnit = "   ") },
+            )
+            for (attempt in invalidAttempts) {
+                try {
+                    attempt()
+                    fail("Expected IllegalArgumentException for invalid portion input")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+            }
+            assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
+            assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+        } finally {
+            userDb.close()
+            catalogDb.close()
+        }
+    }
+
     private data class SeedCatalogFood(
         val id: Long,
         val name: String,
@@ -420,13 +542,25 @@ class Milestone2DiaryAndWeightTest {
         val proteinPer100g: Double,
         val carbsPer100g: Double,
         val fatPer100g: Double,
-        val defaultServingLabel: String = "100g",
-        val defaultServingGrams: Double = 100.0,
+        val portions: List<FoodPortion> = emptyList(),
     )
+
+    private fun resolveCatalogV2IdentityHash(): String {
+        val schemaFile = listOf(
+            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+        ).firstOrNull { it.isFile }
+        if (schemaFile != null) {
+            val match = Regex("\"identityHash\"\\s*:\\s*\"([a-fA-F0-9]+)\"").find(schemaFile.readText())
+            if (match != null) return match.groupValues[1]
+        }
+        return "62a03fa7535be933c2c1fdf5ecc17ded"
+    }
 
     private fun createSeededCatalogDb(foods: List<SeedCatalogFood>): File {
         val dbFile = File(tempFolder.newFolder(), "test_catalog_diary.db")
         val conn = BundledSQLiteDriver().open(dbFile.absolutePath)
+        val identityHash = resolveCatalogV2IdentityHash()
         try {
             val ddlStatements = listOf(
                 "PRAGMA journal_mode = DELETE;",
@@ -439,16 +573,27 @@ class Milestone2DiaryAndWeightTest {
                     `protein_per_100g` REAL NOT NULL,
                     `carbs_per_100g` REAL NOT NULL,
                     `fat_per_100g` REAL NOT NULL,
-                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
-                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
                     PRIMARY KEY(`id`)
                 );
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
+                    `id` INTEGER NOT NULL,
+                    `catalog_food_id` INTEGER NOT NULL,
+                    `unit_label` TEXT NOT NULL,
+                    `grams_per_unit` REAL NOT NULL,
+                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                );
+                """.trimIndent(),
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
                 "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
                 "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
-                "PRAGMA user_version = 1;",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identityHash');",
+                "PRAGMA user_version = 2;",
             )
             ddlStatements.forEach { sql ->
                 conn.prepare(sql).use { it.step() }
@@ -456,9 +601,15 @@ class Milestone2DiaryAndWeightTest {
 
             val insertSql = """
                 INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
             """.trimIndent()
+            val insertPortionSql = """
+                INSERT INTO catalog_food_portions(
+                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?);
+            """.trimIndent()
+            var nextPortionId = 1L
             foods.forEach { food ->
                 conn.prepare(insertSql).use { stmt ->
                     stmt.bindLong(1, food.id)
@@ -468,9 +619,18 @@ class Milestone2DiaryAndWeightTest {
                     stmt.bindDouble(5, food.proteinPer100g)
                     stmt.bindDouble(6, food.carbsPer100g)
                     stmt.bindDouble(7, food.fatPer100g)
-                    stmt.bindText(8, food.defaultServingLabel)
-                    stmt.bindDouble(9, food.defaultServingGrams)
                     stmt.step()
+                }
+                food.portions.forEach { portion ->
+                    conn.prepare(insertPortionSql).use { stmt ->
+                        stmt.bindLong(1, nextPortionId++)
+                        stmt.bindLong(2, food.id)
+                        stmt.bindText(3, portion.unitLabel)
+                        stmt.bindDouble(4, portion.gramsPerUnit)
+                        stmt.bindDouble(5, portion.defaultQuantity)
+                        stmt.bindLong(6, portion.sortOrder.toLong())
+                        stmt.step()
+                    }
                 }
             }
 

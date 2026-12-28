@@ -5,11 +5,13 @@ import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
 import com.kcalio.app.data.local.Fts5QuerySanitizer
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
@@ -20,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -82,10 +85,12 @@ class UserDatabaseTest {
             )
             val expectedBaseTables = setOf(
                 "custom_foods",
+                "custom_food_portions",
                 "catalog_favorites",
                 "food_logs",
                 "food_log_catalog_sources",
                 "food_log_custom_sources",
+                "food_log_portions",
                 "daily_goals",
                 "daily_goal_timeframe_plans",
                 "weight_logs",
@@ -95,6 +100,7 @@ class UserDatabaseTest {
                 assertTrue("Missing base table '$table' in $tables", table in tables)
             }
             assertTrue("Missing FTS5 table custom_foods_fts", "custom_foods_fts" in tables)
+            assertEquals(2L, db.querySingleLong("PRAGMA user_version;"))
 
             val triggers = db.queryTextSet(
                 "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"
@@ -115,6 +121,7 @@ class UserDatabaseTest {
             assertEquals(
                 setOf(
                     "idx_custom_foods_active_favorite",
+                    "idx_custom_food_portions_food_sort",
                     "idx_food_logs_active_date",
                     "idx_food_log_catalog_sources_food_id",
                     "idx_food_log_custom_sources_food_id",
@@ -123,6 +130,21 @@ class UserDatabaseTest {
                 ),
                 indexes,
             )
+
+            // Verify idx_custom_food_portions_food_sort is unique on (custom_food_id, sort_order)
+            val portionsIndexUnique = db.useReaderConnection { conn ->
+                conn.usePrepared("PRAGMA index_list('custom_food_portions')") { stmt ->
+                    var found = false
+                    while (stmt.step()) {
+                        if (stmt.getText(1) == "idx_custom_food_portions_food_sort") {
+                            assertEquals(1L, stmt.getLong(2))
+                            found = true
+                        }
+                    }
+                    found
+                }
+            }
+            assertTrue("Expected unique idx_custom_food_portions_food_sort", portionsIndexUnique)
 
             // Verify idx_custom_foods_active_favorite column sort order (ASC, DESC, ASC)
             val customFoodIndexCols = db.useReaderConnection { conn ->
@@ -144,11 +166,13 @@ class UserDatabaseTest {
                 customFoodIndexCols,
             )
 
-            // Verify all 4 CASCADE foreign keys
+            // Verify all 6 CASCADE foreign keys
             val allForeignKeys = buildList {
                 listOf(
+                    "custom_food_portions",
                     "food_log_catalog_sources",
                     "food_log_custom_sources",
+                    "food_log_portions",
                     "daily_goal_timeframe_plans",
                 ).forEach { childTable ->
                     db.useReaderConnection { conn ->
@@ -171,9 +195,11 @@ class UserDatabaseTest {
             }
             assertEquals(
                 setOf(
+                    ForeignKeySpec("custom_food_portions", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
                     ForeignKeySpec("food_log_catalog_sources", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
                     ForeignKeySpec("food_log_custom_sources", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
                     ForeignKeySpec("food_log_custom_sources", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
+                    ForeignKeySpec("food_log_portions", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
                     ForeignKeySpec("daily_goal_timeframe_plans", "daily_goals", "effective_date_iso", "effective_date_iso", "NO ACTION", "CASCADE"),
                 ),
                 allForeignKeys.toSet(),
@@ -187,13 +213,13 @@ class UserDatabaseTest {
             assertTrue(ftsCreateSql.contains("content=`custom_foods`"))
             assertTrue(ftsCreateSql.contains("content_rowid=`id`"))
 
-            // Verify room_master_table identity hash matches exported schema 1.json if reachable
+            // Verify room_master_table identity hash matches exported schema 2.json if reachable
             val runtimeIdentityHash = db.querySingleText(
                 "SELECT identity_hash FROM room_master_table WHERE id = 42"
             )
             val schemaFile = listOf(
-                File("schemas/com.kcalio.app.data.local.user.UserDatabase/1.json"),
-                File("app/schemas/com.kcalio.app.data.local.user.UserDatabase/1.json"),
+                File("schemas/com.kcalio.app.data.local.user.UserDatabase/2.json"),
+                File("app/schemas/com.kcalio.app.data.local.user.UserDatabase/2.json"),
             ).firstOrNull { it.isFile }
             if (schemaFile != null) {
                 val schemaJson = schemaFile.readText()
@@ -610,8 +636,10 @@ class UserDatabaseTest {
                 proteinPer100g = 10.3,
                 carbsPer100g = 3.6,
                 fatPer100g = 0.0,
-                defaultServingLabel = "170g cup",
-                defaultServingGrams = 170.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "cup", gramsPerUnit = 170.0, defaultQuantity = 1.0, sortOrder = 0),
+                    FoodPortion(unitLabel = "tbsp", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 1),
+                ),
             )
 
             val logId = diaryRepo.logCustomFood(
@@ -620,6 +648,8 @@ class UserDatabaseTest {
                 customFoodId = customFoodId,
                 grams = 250.0,
                 notes = "With berries",
+                portionQuantity = 1.5,
+                portionUnit = "cups",
             )
 
             fun assertSnapshotIntact(expectedCustomFoodIdLink: Long?) = runBlocking {
@@ -637,14 +667,18 @@ class UserDatabaseTest {
                 assertEquals("With berries", entry.notes)
                 assertEquals(expectedCustomFoodIdLink, entry.customFoodId)
                 assertNull(entry.catalogFoodId)
+                assertEquals(1.5, entry.portionQuantity!!, 1e-9)
+                assertEquals("cup", entry.portionUnit)
                 assertEquals(0L, db.countFoodLogProvenanceViolations())
             }
 
             // Baseline after logging
             assertSnapshotIntact(expectedCustomFoodIdLink = customFoodId)
             assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
+            assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+            assertEquals(2L, db.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
 
-            // Step 1: Edit the CustomFood (new name + doubled macros)
+            // Step 1: Edit the CustomFood (new name + doubled macros + replaced portions)
             customFoodRepo.updateCustomFood(
                 id = customFoodId,
                 name = "Double Chocolate Cake",
@@ -653,22 +687,26 @@ class UserDatabaseTest {
                 proteinPer100g = 6.0,
                 carbsPer100g = 56.0,
                 fatPer100g = 22.0,
-                defaultServingLabel = "1 slice",
-                defaultServingGrams = 120.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "slice", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 0),
+                ),
             )
             assertSnapshotIntact(expectedCustomFoodIdLink = customFoodId)
             assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
+            assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM custom_food_portions WHERE custom_food_id = $customFoodId"))
 
             // Step 2: Soft-delete the CustomFood
             customFoodRepo.softDeleteCustomFood(customFoodId)
             assertSnapshotIntact(expectedCustomFoodIdLink = customFoodId)
             assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
 
-            // Step 3: Hard-delete the CustomFood -> link row cascades out, food_logs row stays immutable
+            // Step 3: Hard-delete the CustomFood -> link row + custom_food_portions cascade out, food_logs & food_log_portions stay immutable
             customFoodRepo.hardDeleteCustomFood(customFoodId)
             assertSnapshotIntact(expectedCustomFoodIdLink = null)
             assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
             assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM food_logs WHERE id = $logId"))
+            assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM food_log_portions WHERE food_log_id = $logId"))
             assertEquals(0L, db.countForeignKeyViolations())
 
             // Soft-delete + undo on food_logs still preserves snapshot and daily summary
@@ -694,13 +732,15 @@ class UserDatabaseTest {
         try {
             db.assertConnectionPragmas(expectedJournalMode = null)
 
-            // Verify 9 base tables + custom_foods_fts + 4 triggers + 4 FKs + 6 secondary indexes
+            // Verify 11 base tables + custom_foods_fts + 4 triggers + 6 FKs + 7 secondary indexes
             val baseTables = setOf(
                 "custom_foods",
+                "custom_food_portions",
                 "catalog_favorites",
                 "food_logs",
                 "food_log_catalog_sources",
                 "food_log_custom_sources",
+                "food_log_portions",
                 "daily_goals",
                 "daily_goal_timeframe_plans",
                 "weight_logs",
@@ -715,13 +755,13 @@ class UserDatabaseTest {
                 db.queryTextSet("SELECT name FROM sqlite_master WHERE type = 'trigger'").size,
             )
             assertEquals(
-                6,
+                7,
                 db.queryTextSet(
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%'",
                 ).size,
             )
 
-            // Populate custom food, catalog/custom/AI food logs, and timeframe goal
+            // Populate custom food with multi-unit portions, weightless non-gram Quick Add, and timeframe goal
             val customId = customFoodRepo.createCustomFood(
                 name = "Quinoa Bowl",
                 brand = "Homemade",
@@ -729,9 +769,31 @@ class UserDatabaseTest {
                 proteinPer100g = 4.4,
                 carbsPer100g = 21.3,
                 fatPer100g = 1.9,
+                portions = listOf(
+                    FoodPortion(unitLabel = "bowl", gramsPerUnit = 250.0, defaultQuantity = 1.0, sortOrder = 0),
+                    FoodPortion(unitLabel = "cup", gramsPerUnit = 185.0, defaultQuantity = 1.0, sortOrder = 1),
+                ),
             )
-            diaryRepo.logCustomFood(LocalDate.of(2026, 12, 28), MealSlot.LUNCH, customId, 200.0)
-            diaryRepo.logQuickAdd(LocalDate.of(2026, 12, 28), MealSlot.SNACKS, "Espresso", 5.0, 0.2, 0.8, 0.0)
+            diaryRepo.logCustomFood(
+                date = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.LUNCH,
+                customFoodId = customId,
+                grams = 250.0,
+                portionQuantity = 1.0,
+                portionUnit = "bowl",
+            )
+            diaryRepo.logQuickAdd(
+                date = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.SNACKS,
+                foodName = "Toast",
+                kcal = 160.0,
+                proteinG = 5.0,
+                carbsG = 30.0,
+                fatG = 2.0,
+                grams = 0.0,
+                portionQuantity = 2.0,
+                portionUnit = "slices",
+            )
             goalRepo.saveGoalPlan(
                 GoalPlan(
                     effectiveDateIso = "2026-12-28",
@@ -747,10 +809,261 @@ class UserDatabaseTest {
             )
 
             assertEquals(0L, db.countFoodLogProvenanceViolations())
-            assertEquals(0L, db.countGoalSubtypeViolations())
             assertEquals(0L, db.countForeignKeyViolations())
+            assertEquals(0L, db.countGoalSubtypeViolations())
 
             // Verify FTS5 'integrity-check' with rank = 1 passes on writable connection
+            db.assertFtsIntegrityValid()
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun customFoodRepository_multiUnitPortions_validatesNormalizesAndHydratesAcrossQueries() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val customFoodRepo = RoomCustomFoodRepository(db, nowEpochMs = { ++clockMs })
+        try {
+            val id = customFoodRepo.createCustomFood(
+                name = "Homemade Pizza",
+                brand = "Kitchen",
+                kcalPer100g = 266.0,
+                proteinPer100g = 11.0,
+                carbsPer100g = 33.0,
+                fatPer100g = 10.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "whole", gramsPerUnit = 760.0, defaultQuantity = 1.0, sortOrder = 5),
+                    FoodPortion(unitLabel = "slices", gramsPerUnit = 95.0, defaultQuantity = 2.0, sortOrder = 2),
+                ),
+            )
+
+            // Hydrated with contiguous sortOrder 0, 1 and normalized singular unit labels
+            val fetched = customFoodRepo.getActiveCustomFoodById(id)
+            assertNotNull(fetched)
+            assertEquals(2, fetched!!.portions.size)
+            assertEquals("slice", fetched.portions[0].unitLabel)
+            assertEquals(0, fetched.portions[0].sortOrder)
+            assertEquals(2.0, fetched.portions[0].defaultQuantity, 1e-9)
+            assertEquals(95.0, fetched.portions[0].gramsPerUnit, 1e-9)
+            assertEquals("whole", fetched.portions[1].unitLabel)
+            assertEquals(1, fetched.portions[1].sortOrder)
+            assertEquals("2 slices", fetched.defaultServingLabel)
+            assertEquals(190.0, fetched.defaultServingGrams, 1e-9)
+
+            // Observe & search hydrate full portions
+            val observed = customFoodRepo.observeActiveCustomFoods().first()
+            assertEquals(fetched.portions, observed.single().portions)
+            val searched = customFoodRepo.searchCustomFoods("pizza")
+            assertEquals(fetched.portions, searched.single().portions)
+
+            // Update replaces portions atomically inside BEGIN IMMEDIATE transaction
+            customFoodRepo.updateCustomFood(
+                id = id,
+                name = "Homemade Pizza",
+                brand = "Kitchen",
+                kcalPer100g = 266.0,
+                proteinPer100g = 11.0,
+                carbsPer100g = 33.0,
+                fatPer100g = 10.0,
+                portions = listOf(
+                    FoodPortion(unitLabel = "piece", gramsPerUnit = 100.0, defaultQuantity = 1.0, sortOrder = 0),
+                ),
+            )
+            val updated = customFoodRepo.getActiveCustomFoodById(id)!!
+            assertEquals(1, updated.portions.size)
+            assertEquals("piece", updated.portions.single().unitLabel)
+            assertEquals(1L, db.querySingleLong("SELECT COUNT(*) FROM custom_food_portions WHERE custom_food_id = $id"))
+
+            // Invalid portions rejected (gram unit, duplicate unit, < 0.1g)
+            listOf(
+                listOf(FoodPortion(unitLabel = "g", gramsPerUnit = 100.0)),
+                listOf(FoodPortion(unitLabel = "grams", gramsPerUnit = 100.0)),
+                listOf(
+                    FoodPortion(unitLabel = "slice", gramsPerUnit = 90.0, sortOrder = 0),
+                    FoodPortion(unitLabel = "slices", gramsPerUnit = 95.0, sortOrder = 1),
+                ),
+                listOf(FoodPortion(unitLabel = "pinch", gramsPerUnit = 0.05)),
+            ).forEach { badPortions ->
+                try {
+                    customFoodRepo.createCustomFood(
+                        name = "Bad Food",
+                        kcalPer100g = 100.0,
+                        proteinPer100g = 5.0,
+                        carbsPer100g = 10.0,
+                        fatPer100g = 4.0,
+                        portions = badPortions,
+                    )
+                    fail("Expected IllegalArgumentException for $badPortions")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun destructiveMigrationFromV1ToV2_dropsFtsBeforeCustomFoodsWithoutCrashing() = runBlocking {
+        val v1File = File(tempFolder.newFolder(), "user_v1.db")
+        val rawDriver = BusyTimeoutSQLiteDriver(BundledSQLiteDriver())
+        val rawConn = rawDriver.open(v1File.absolutePath)
+        try {
+            rawConn.execSQL("PRAGMA journal_mode = WAL;")
+            // Exact v1 DDL from UserDatabase/1.json
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `custom_foods` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL COLLATE NOCASE, `brand` TEXT NOT NULL DEFAULT '', `kcal_per_100g` REAL NOT NULL, `protein_per_100g` REAL NOT NULL, `carbs_per_100g` REAL NOT NULL, `fat_per_100g` REAL NOT NULL, `default_serving_label` TEXT NOT NULL DEFAULT '100g', `default_serving_grams` REAL NOT NULL DEFAULT 100.0, `is_favorite` INTEGER NOT NULL DEFAULT 0, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, `deleted_at` INTEGER)"
+            )
+            rawConn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_custom_foods_active_favorite` ON `custom_foods` (`deleted_at` ASC, `is_favorite` DESC, `name` ASC)"
+            )
+            rawConn.execSQL(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS `custom_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`custom_foods`, content_rowid=`id`)"
+            )
+            rawConn.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_custom_foods_fts_BEFORE_UPDATE BEFORE UPDATE ON `custom_foods` BEGIN DELETE FROM `custom_foods_fts` WHERE `rowid`=OLD.`id`; END"
+            )
+            rawConn.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_custom_foods_fts_BEFORE_DELETE BEFORE DELETE ON `custom_foods` BEGIN DELETE FROM `custom_foods_fts` WHERE `rowid`=OLD.`id`; END"
+            )
+            rawConn.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_custom_foods_fts_AFTER_UPDATE AFTER UPDATE ON `custom_foods` BEGIN INSERT INTO `custom_foods_fts`(`rowid`, `name`, `brand`) VALUES (NEW.`id`, NEW.`name`, NEW.`brand`); END"
+            )
+            rawConn.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_custom_foods_fts_AFTER_INSERT AFTER INSERT ON `custom_foods` BEGIN INSERT INTO `custom_foods_fts`(`rowid`, `name`, `brand`) VALUES (NEW.`id`, NEW.`name`, NEW.`brand`); END"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `catalog_favorites` (`catalog_food_id` INTEGER NOT NULL, `created_at` INTEGER NOT NULL, PRIMARY KEY(`catalog_food_id`))"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `food_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `date_iso` TEXT NOT NULL, `meal_slot` TEXT NOT NULL, `food_name` TEXT NOT NULL, `grams` REAL NOT NULL, `kcal` REAL NOT NULL, `protein_g` REAL NOT NULL, `carbs_g` REAL NOT NULL, `fat_g` REAL NOT NULL, `ai_source` TEXT NOT NULL, `notes` TEXT NOT NULL DEFAULT '', `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, `deleted_at` INTEGER)"
+            )
+            rawConn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_food_logs_active_date` ON `food_logs` (`deleted_at`, `date_iso`, `created_at`)"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `food_log_catalog_sources` (`food_log_id` INTEGER NOT NULL, `catalog_food_id` INTEGER NOT NULL, PRIMARY KEY(`food_log_id`), FOREIGN KEY(`food_log_id`) REFERENCES `food_logs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+            )
+            rawConn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_food_log_catalog_sources_food_id` ON `food_log_catalog_sources` (`catalog_food_id`)"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `food_log_custom_sources` (`food_log_id` INTEGER NOT NULL, `custom_food_id` INTEGER NOT NULL, PRIMARY KEY(`food_log_id`), FOREIGN KEY(`food_log_id`) REFERENCES `food_logs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`custom_food_id`) REFERENCES `custom_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+            )
+            rawConn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_food_log_custom_sources_food_id` ON `food_log_custom_sources` (`custom_food_id`)"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `daily_goals` (`effective_date_iso` TEXT NOT NULL, `goal_mode` TEXT NOT NULL, `goal_direction` TEXT NOT NULL, `kcal_target` INTEGER NOT NULL, `protein_target_g` INTEGER NOT NULL, `carbs_target_g` INTEGER NOT NULL, `fat_target_g` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`effective_date_iso`))"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `daily_goal_timeframe_plans` (`effective_date_iso` TEXT NOT NULL, `target_weight_change_kg` REAL NOT NULL, `timeframe_weeks` INTEGER NOT NULL, PRIMARY KEY(`effective_date_iso`), FOREIGN KEY(`effective_date_iso`) REFERENCES `daily_goals`(`effective_date_iso`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `weight_logs` (`date_iso` TEXT NOT NULL, `weight_kg` REAL NOT NULL, `updated_at` INTEGER NOT NULL, `deleted_at` INTEGER, PRIMARY KEY(`date_iso`))"
+            )
+            rawConn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_weight_logs_active_date` ON `weight_logs` (`deleted_at`, `date_iso`, `weight_kg`)"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS `ai_usage_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestamp_epoch_ms` INTEGER NOT NULL, `engine` TEXT NOT NULL, `success` INTEGER NOT NULL)"
+            )
+            rawConn.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_ai_usage_engine_time` ON `ai_usage_logs` (`engine`, `timestamp_epoch_ms`, `success`)"
+            )
+            rawConn.execSQL(
+                "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)"
+            )
+            rawConn.execSQL(
+                "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '46c0472a59be1462aeb5c20afb4aa53e')"
+            )
+
+            // Populate v1 data (populates custom_foods_fts triggers, FK children, and sqlite_sequence)
+            rawConn.execSQL(
+                """
+                INSERT INTO `custom_foods`
+                (`id`, `name`, `brand`, `kcal_per_100g`, `protein_per_100g`, `carbs_per_100g`, `fat_per_100g`, `default_serving_label`, `default_serving_grams`, `is_favorite`, `created_at`, `updated_at`, `deleted_at`)
+                VALUES (1, 'Legacy Pandesal', 'Bakery', 290.0, 8.5, 56.0, 3.2, '1 pc', 35.0, 1, 1700000000000, 1700000000000, NULL)
+                """.trimIndent()
+            )
+            rawConn.execSQL(
+                """
+                INSERT INTO `food_logs`
+                (`id`, `date_iso`, `meal_slot`, `food_name`, `grams`, `kcal`, `protein_g`, `carbs_g`, `fat_g`, `ai_source`, `notes`, `created_at`, `updated_at`, `deleted_at`)
+                VALUES (1, '2026-01-10', 'BREAKFAST', 'Legacy Pandesal', 70.0, 203.0, 5.95, 39.2, 2.24, 'MANUAL', '', 1700000001000, 1700000001000, NULL)
+                """.trimIndent()
+            )
+            rawConn.execSQL(
+                "INSERT INTO `food_log_custom_sources` (`food_log_id`, `custom_food_id`) VALUES (1, 1)"
+            )
+            rawConn.execSQL(
+                """
+                INSERT INTO `daily_goals`
+                (`effective_date_iso`, `goal_mode`, `goal_direction`, `kcal_target`, `protein_target_g`, `carbs_target_g`, `fat_target_g`, `updated_at`)
+                VALUES ('2026-01-01', 'TIMEFRAME_PLAN', 'LOSE', 1900, 145, 195, 57, 1700000000000)
+                """.trimIndent()
+            )
+            rawConn.execSQL(
+                """
+                INSERT INTO `daily_goal_timeframe_plans`
+                (`effective_date_iso`, `target_weight_change_kg`, `timeframe_weeks`)
+                VALUES ('2026-01-01', 4.0, 8)
+                """.trimIndent()
+            )
+            rawConn.execSQL("PRAGMA user_version = 1;")
+        } finally {
+            rawConn.close()
+        }
+
+        // Open existing v1 database through Room v2 holder (must NOT crash on dropAllTables/FTS5)
+        val db = UserDatabaseHolder.createFileUserDatabaseForTest(v1File.absolutePath)
+        try {
+            assertEquals(2L, db.querySingleLong("PRAGMA user_version;"))
+            assertEquals(
+                UserDatabaseHolder.USER_DB_IDENTITY_HASH,
+                db.querySingleText("SELECT identity_hash FROM room_master_table WHERE id = 42"),
+            )
+
+            // Clean empty v2 tables exist
+            val tables = db.queryTextSet(
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+            )
+            assertTrue("custom_food_portions" in tables)
+            assertTrue("food_log_portions" in tables)
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM food_logs"))
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM daily_goals"))
+            assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM custom_foods_fts"))
+            assertEquals(0L, db.querySingleLong("SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence"))
+
+            // Integrity, FK, and FTS5 checks
+            assertEquals("ok", db.querySingleText("PRAGMA integrity_check;").lowercase())
+            assertEquals(0L, db.countForeignKeyViolations())
+            db.assertFtsIntegrityValid()
+
+            // Inserting a new v2 custom food + portion + FTS5 search works cleanly starting at id = 1
+            var clockMs = 1_700_000_010_000L
+            val customFoodRepo = RoomCustomFoodRepository(db, nowEpochMs = { ++clockMs })
+            val newId = customFoodRepo.createCustomFood(
+                name = "Fresh Sourdough",
+                brand = "Artisan",
+                kcalPer100g = 250.0,
+                proteinPer100g = 9.0,
+                carbsPer100g = 50.0,
+                fatPer100g = 1.2,
+                portions = listOf(
+                    FoodPortion(unitLabel = "slices", gramsPerUnit = 45.0, defaultQuantity = 2.0, sortOrder = 0),
+                ),
+            )
+            assertEquals(1L, newId)
+            val hits = customFoodRepo.searchCustomFoods("sourdough")
+            assertEquals(1, hits.size)
+            assertEquals("Fresh Sourdough", hits.single().name)
+            assertEquals("slice", hits.single().portions.single().unitLabel)
+            assertEquals(45.0, hits.single().portions.single().gramsPerUnit, 1e-9)
             db.assertFtsIntegrityValid()
         } finally {
             db.close()

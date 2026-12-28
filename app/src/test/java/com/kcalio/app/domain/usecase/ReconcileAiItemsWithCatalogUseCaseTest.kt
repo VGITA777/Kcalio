@@ -441,6 +441,280 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
         }
     }
 
+    @Test
+    fun catalogMatch_hydratesPortionsAndAlignsAiServingUnits() = runBlocking {
+        val catalogFile = createSeededCatalogDb(
+            foods = listOf(
+                SeedCatalogFood(
+                    id = 90000001L,
+                    name = "Jollibee Chickenjoy",
+                    brand = "Jollibee",
+                    kcalPer100g = 240.0,
+                    proteinPer100g = 19.0,
+                    carbsPer100g = 9.0,
+                    fatPer100g = 14.0,
+                ),
+                SeedCatalogFood(
+                    id = 90000002L,
+                    name = "White Rice, steamed",
+                    brand = "Staples",
+                    kcalPer100g = 130.0,
+                    proteinPer100g = 2.7,
+                    carbsPer100g = 28.2,
+                    fatPer100g = 0.3,
+                ),
+            ),
+            portions = listOf(
+                SeedCatalogPortion(
+                    id = 1L,
+                    catalogFoodId = 90000001L,
+                    unitLabel = "piece",
+                    gramsPerUnit = 120.0,
+                    defaultQuantity = 1.0,
+                    sortOrder = 0,
+                ),
+                SeedCatalogPortion(
+                    id = 2L,
+                    catalogFoodId = 90000002L,
+                    unitLabel = "cup",
+                    gramsPerUnit = 160.0,
+                    defaultQuantity = 1.0,
+                    sortOrder = 0,
+                ),
+                SeedCatalogPortion(
+                    id = 3L,
+                    catalogFoodId = 90000002L,
+                    unitLabel = "bowl",
+                    gramsPerUnit = 280.0,
+                    defaultQuantity = 1.0,
+                    sortOrder = 1,
+                ),
+            ),
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val useCase = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao())
+
+        try {
+            val reconciled = useCase(
+                listOf(
+                    // 1. AI plural/alias unit ("pcs") matches catalog "piece"
+                    ParsedFoodItem(
+                        name = "Jollibee Chickenjoy",
+                        estimatedGrams = 240.0,
+                        kcal = 580.0,
+                        proteinG = 45.0,
+                        carbsG = 22.0,
+                        fatG = 34.0,
+                        servingQuantity = 2.0,
+                        servingUnit = "pcs",
+                    ),
+                    // 2. AI omits servingUnit -> aligns to catalog default portion ("cup")
+                    ParsedFoodItem(
+                        name = "White Rice",
+                        estimatedGrams = 240.0,
+                        kcal = 312.0,
+                        proteinG = 6.5,
+                        carbsG = 67.7,
+                        fatG = 0.7,
+                    ),
+                    // 3. AI specifies grams explicitly -> servingQuantity/servingUnit stay null ("g")
+                    ParsedFoodItem(
+                        name = "White Rice",
+                        estimatedGrams = 160.0,
+                        kcal = 208.0,
+                        proteinG = 4.3,
+                        carbsG = 45.1,
+                        fatG = 0.5,
+                        servingQuantity = 160.0,
+                        servingUnit = "grams",
+                    ),
+                )
+            )
+
+            assertEquals(3, reconciled.size)
+
+            val chickenjoy = reconciled[0]
+            assertEquals(2.0, chickenjoy.servingQuantity!!, 1e-9)
+            assertEquals("piece", chickenjoy.servingUnit)
+            assertEquals(listOf("piece"), chickenjoy.catalogMatch!!.portions.map { it.unitLabel })
+            assertEquals(listOf("piece", "g", "oz"), chickenjoy.availablePortions.map { it.unitLabel })
+
+            val riceDefault = reconciled[1]
+            assertEquals(1.5, riceDefault.servingQuantity!!, 1e-9)
+            assertEquals("cup", riceDefault.servingUnit)
+            assertEquals(listOf("cup", "bowl"), riceDefault.catalogMatch!!.portions.map { it.unitLabel })
+            assertEquals(listOf("cup", "bowl", "g", "oz"), riceDefault.availablePortions.map { it.unitLabel })
+
+            val riceGrams = reconciled[2]
+            assertNull(riceGrams.servingQuantity)
+            assertNull(riceGrams.servingUnit)
+            assertEquals(listOf("cup", "bowl", "g", "oz"), riceGrams.availablePortions.map { it.unitLabel })
+        } finally {
+            catalogDb.close()
+        }
+    }
+
+    @Test
+    fun unlinkedAiItem_detectsValidNonGramPortionAndFallsBackWhenOutOfBounds() = runBlocking {
+        val catalogFile = createSeededCatalogDb(emptyList())
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val useCase = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao())
+
+        try {
+            val reconciled = useCase(
+                listOf(
+                    // Valid unlinked portion: 2 slices at 90g -> 45g/slice in 0.1..1e9
+                    ParsedFoodItem(
+                        name = "Artisan Sourdough Pizza",
+                        estimatedGrams = 90.0,
+                        kcal = 250.0,
+                        proteinG = 10.0,
+                        carbsG = 32.0,
+                        fatG = 9.0,
+                        servingQuantity = 2.0,
+                        servingUnit = "slices",
+                    ),
+                    // Gram unit on unlinked item -> only universal g & oz
+                    ParsedFoodItem(
+                        name = "Mystery Soup",
+                        estimatedGrams = 300.0,
+                        kcal = 180.0,
+                        proteinG = 8.0,
+                        carbsG = 22.0,
+                        fatG = 6.0,
+                        servingQuantity = 300.0,
+                        servingUnit = "g",
+                    ),
+                    // gramsPerUnit = 1.0 / 20.0 = 0.05 < 0.1 -> fallback to universal only
+                    ParsedFoodItem(
+                        name = "Sesame Sprinkles",
+                        estimatedGrams = 1.0,
+                        kcal = 6.0,
+                        proteinG = 0.2,
+                        carbsG = 0.2,
+                        fatG = 0.5,
+                        servingQuantity = 20.0,
+                        servingUnit = "pinches",
+                    ),
+                )
+            )
+
+            val pizza = reconciled[0]
+            assertNull(pizza.catalogMatch)
+            assertEquals(2.0, pizza.servingQuantity!!, 1e-9)
+            assertEquals("slice", pizza.servingUnit)
+            assertEquals(listOf("slice", "g", "oz"), pizza.availablePortions.map { it.unitLabel })
+            assertEquals(45.0, pizza.availablePortions.first().gramsPerUnit, 1e-9)
+
+            val soup = reconciled[1]
+            assertNull(soup.servingQuantity)
+            assertNull(soup.servingUnit)
+            assertEquals(listOf("g", "oz"), soup.availablePortions.map { it.unitLabel })
+
+            val sprinkles = reconciled[2]
+            assertNull(sprinkles.servingQuantity)
+            assertNull(sprinkles.servingUnit)
+            assertEquals(listOf("g", "oz"), sprinkles.availablePortions.map { it.unitLabel })
+        } finally {
+            catalogDb.close()
+        }
+    }
+
+    @Test
+    fun catalogMatchWithEmptyOrNonMatchingPortions_preservesValidAiUnitInAvailablePortions() = runBlocking {
+        val catalogFile = createSeededCatalogDb(
+            foods = listOf(
+                SeedCatalogFood(
+                    id = 5001L,
+                    name = "Pancit Canton",
+                    brand = "Noodles",
+                    kcalPer100g = 175.0,
+                    proteinPer100g = 6.0,
+                    carbsPer100g = 26.0,
+                    fatPer100g = 5.0,
+                ),
+                SeedCatalogFood(
+                    id = 5002L,
+                    name = "Butter Croissant",
+                    brand = "Bakery",
+                    kcalPer100g = 406.0,
+                    proteinPer100g = 8.2,
+                    carbsPer100g = 45.8,
+                    fatPer100g = 21.0,
+                ),
+            ),
+            portions = listOf(
+                SeedCatalogPortion(
+                    id = 10L,
+                    catalogFoodId = 5002L,
+                    unitLabel = "oz",
+                    gramsPerUnit = 28.35,
+                    defaultQuantity = 1.0,
+                    sortOrder = 0,
+                ),
+                SeedCatalogPortion(
+                    id = 11L,
+                    catalogFoodId = 5002L,
+                    unitLabel = "croissant",
+                    gramsPerUnit = 57.0,
+                    defaultQuantity = 1.0,
+                    sortOrder = 1,
+                ),
+            ),
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val useCase = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao())
+
+        try {
+            val reconciled = useCase(
+                listOf(
+                    // (a) 0-portion catalog match + AI (1.0, "plate") -> preserves "plate" in availablePortions
+                    ParsedFoodItem(
+                        name = "Pancit Canton",
+                        estimatedGrams = 250.0,
+                        kcal = 437.5,
+                        proteinG = 15.0,
+                        carbsG = 65.0,
+                        fatG = 12.5,
+                        servingQuantity = 1.0,
+                        servingUnit = "plate",
+                    ),
+                    // (b) Catalog match with [oz, croissant] + AI (1.0, "piece") -> preserves "piece" in availablePortions
+                    ParsedFoodItem(
+                        name = "Butter Croissant",
+                        estimatedGrams = 60.0,
+                        kcal = 243.6,
+                        proteinG = 4.9,
+                        carbsG = 27.5,
+                        fatG = 12.6,
+                        servingQuantity = 1.0,
+                        servingUnit = "piece",
+                    ),
+                )
+            )
+
+            assertEquals(2, reconciled.size)
+
+            val pancit = reconciled[0]
+            assertNotNull(pancit.catalogMatch)
+            assertEquals(5001L, pancit.catalogMatch?.catalogFoodId)
+            assertEquals(1.0, pancit.servingQuantity!!, 1e-9)
+            assertEquals("plate", pancit.servingUnit)
+            assertEquals(listOf("plate", "g", "oz"), pancit.availablePortions.map { it.unitLabel })
+            assertEquals(250.0, pancit.availablePortions.first { it.unitLabel == "plate" }.gramsPerUnit, 1e-9)
+
+            val croissant = reconciled[1]
+            assertNotNull(croissant.catalogMatch)
+            assertEquals(5002L, croissant.catalogMatch?.catalogFoodId)
+            assertEquals(1.0, croissant.servingQuantity!!, 1e-9)
+            assertEquals("piece", croissant.servingUnit)
+            assertEquals(listOf("oz", "croissant", "piece", "g"), croissant.availablePortions.map { it.unitLabel })
+            assertEquals(60.0, croissant.availablePortions.first { it.unitLabel == "piece" }.gramsPerUnit, 1e-9)
+        } finally {
+            catalogDb.close()
+        }
+    }
+
     private data class SeedCatalogFood(
         val id: Long,
         val name: String,
@@ -451,9 +725,34 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
         val fatPer100g: Double,
     )
 
-    private fun createSeededCatalogDb(foods: List<SeedCatalogFood>): File {
+    private data class SeedCatalogPortion(
+        val id: Long,
+        val catalogFoodId: Long,
+        val unitLabel: String,
+        val gramsPerUnit: Double,
+        val defaultQuantity: Double = 1.0,
+        val sortOrder: Int = 0,
+    )
+
+    private fun resolveCatalogV2IdentityHash(): String {
+        val schemaFile = listOf(
+            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
+        ).firstOrNull { it.isFile }
+        if (schemaFile != null) {
+            val match = Regex("\"identityHash\"\\s*:\\s*\"([a-fA-F0-9]+)\"").find(schemaFile.readText())
+            if (match != null) return match.groupValues[1]
+        }
+        return "00000000000000000000000000000000"
+    }
+
+    private fun createSeededCatalogDb(
+        foods: List<SeedCatalogFood>,
+        portions: List<SeedCatalogPortion> = emptyList(),
+    ): File {
         val dbFile = File(tempFolder.newFolder(), "test_reconcile_catalog.db")
         val conn = BundledSQLiteDriver().open(dbFile.absolutePath)
+        val identityHash = resolveCatalogV2IdentityHash()
         try {
             val ddlStatements = listOf(
                 "PRAGMA journal_mode = DELETE;",
@@ -466,16 +765,27 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
                     `protein_per_100g` REAL NOT NULL,
                     `carbs_per_100g` REAL NOT NULL,
                     `fat_per_100g` REAL NOT NULL,
-                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
-                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
                     PRIMARY KEY(`id`)
                 );
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
+                    `id` INTEGER NOT NULL,
+                    `catalog_food_id` INTEGER NOT NULL,
+                    `unit_label` TEXT NOT NULL,
+                    `grams_per_unit` REAL NOT NULL,
+                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                );
+                """.trimIndent(),
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
                 "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
                 "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
-                "PRAGMA user_version = 1;",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identityHash');",
+                "PRAGMA user_version = 2;",
             )
             ddlStatements.forEach { sql ->
                 conn.prepare(sql).use { it.step() }
@@ -483,8 +793,8 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
 
             val insertSql = """
                 INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
+                ) VALUES (?, ?, ?, ?, ?, ?, ?);
             """.trimIndent()
             foods.forEach { food ->
                 conn.prepare(insertSql).use { stmt ->
@@ -495,8 +805,23 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
                     stmt.bindDouble(5, food.proteinPer100g)
                     stmt.bindDouble(6, food.carbsPer100g)
                     stmt.bindDouble(7, food.fatPer100g)
-                    stmt.bindText(8, "100g")
-                    stmt.bindDouble(9, 100.0)
+                    stmt.step()
+                }
+            }
+
+            val insertPortionSql = """
+                INSERT INTO catalog_food_portions(
+                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?);
+            """.trimIndent()
+            portions.forEach { portion ->
+                conn.prepare(insertPortionSql).use { stmt ->
+                    stmt.bindLong(1, portion.id)
+                    stmt.bindLong(2, portion.catalogFoodId)
+                    stmt.bindText(3, portion.unitLabel)
+                    stmt.bindDouble(4, portion.gramsPerUnit)
+                    stmt.bindDouble(5, portion.defaultQuantity)
+                    stmt.bindLong(6, portion.sortOrder.toLong())
                     stmt.step()
                 }
             }

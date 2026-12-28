@@ -117,8 +117,8 @@ class Milestone4AcceptanceTest {
         assertTrue(buildGradle.contains("ksp(libs.mlkit.genai.schema.compiler)"))
         assertTrue(buildGradle.contains("schemaDirectory("))
 
-        val userSchemaJson = resolveAppFile("schemas/com.kcalio.app.data.local.user.UserDatabase/1.json")
-        assertTrue("Exported UserDatabase schema 1.json must exist", userSchemaJson.isFile)
+        val userSchemaJson = resolveAppFile("schemas/com.kcalio.app.data.local.user.UserDatabase/2.json")
+        assertTrue("Exported UserDatabase schema 2.json must exist", userSchemaJson.isFile)
         assertTrue(userSchemaJson.readText().contains(UserDatabaseHolder.USER_DB_IDENTITY_HASH))
 
         // AndroidManifest.xml permissions
@@ -148,6 +148,8 @@ class Milestone4AcceptanceTest {
             resolveAppFile("src/main/java/com/kcalio/app/ui/settings"),
             resolveAppFile("src/main/java/com/kcalio/app/ui/ai"),
             resolveAppFile("src/main/java/com/kcalio/app/ui/diary"),
+            resolveAppFile("src/main/java/com/kcalio/app/ui/components"),
+            resolveAppFile("src/main/java/com/kcalio/app/ui/catalog"),
         )
         val deprecatedPatterns = listOf(
             Regex("""\bBasicTextField\s*\("""),

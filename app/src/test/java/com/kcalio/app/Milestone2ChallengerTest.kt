@@ -83,7 +83,7 @@ class Milestone2ChallengerTest {
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
-            assertEquals(1L, userVersion)
+            assertEquals(2L, userVersion)
 
             val journalMode = roConn.prepare("PRAGMA journal_mode;").use { stmt ->
                 assertTrue(stmt.step())
@@ -91,7 +91,7 @@ class Milestone2ChallengerTest {
             }
             assertEquals("delete", journalMode)
 
-            // Exact §4.3 DDL check
+            // Exact §4.3 / v2 DDL check
             val baseSql = roConn.prepare(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_foods'"
             ).use { stmt ->
@@ -101,6 +101,19 @@ class Milestone2ChallengerTest {
             assertTrue(baseSql.contains("`id` INTEGER NOT NULL"))
             assertTrue(baseSql.contains("`name` TEXT NOT NULL COLLATE NOCASE"))
             assertTrue(baseSql.contains("PRIMARY KEY(`id`)"))
+            assertFalse("default_serving_label must be removed in v2", baseSql.contains("default_serving_label"))
+            assertFalse("default_serving_grams must be removed in v2", baseSql.contains("default_serving_grams"))
+
+            val portionsSql = roConn.prepare(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_food_portions'"
+            ).use { stmt ->
+                assertTrue(stmt.step())
+                stmt.getText(0)
+            }
+            assertTrue(portionsSql.contains("`catalog_food_id` INTEGER NOT NULL"))
+            assertTrue(portionsSql.contains("`unit_label` TEXT NOT NULL"))
+            assertTrue(portionsSql.contains("`grams_per_unit` REAL NOT NULL"))
+            assertTrue(portionsSql.contains("ON DELETE CASCADE"))
 
             val ftsSql = roConn.prepare(
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_foods_fts'"
@@ -113,17 +126,24 @@ class Milestone2ChallengerTest {
             assertTrue(ftsSql.contains("content=`catalog_foods`"))
             assertTrue(ftsSql.contains("content_rowid=`id`"))
 
-            // idx_catalog_foods_name EXPLAIN QUERY PLAN (must use index without TEMP B-TREE)
+            // idx_catalog_foods_name + idx_catalog_food_portions_food_sort EXPLAIN QUERY PLAN (zero TEMP B-TREE)
             val browsePlan = roConn.prepare(
-                "EXPLAIN QUERY PLAN SELECT * FROM catalog_foods ORDER BY name COLLATE NOCASE ASC LIMIT 60"
+                """
+                EXPLAIN QUERY PLAN
+                SELECT c.*, p.unit_label, p.grams_per_unit, p.default_quantity
+                FROM catalog_foods c
+                LEFT JOIN catalog_food_portions p ON p.catalog_food_id = c.id AND p.sort_order = 0
+                ORDER BY c.name COLLATE NOCASE ASC LIMIT 60
+                """.trimIndent()
             ).use { stmt ->
                 buildList {
                     while (stmt.step()) add(stmt.getText(3))
                 }
             }
             assertTrue(
-                "Expected idx_catalog_foods_name scan without TEMP B-TREE, got: $browsePlan",
+                "Expected idx_catalog_foods_name + idx_catalog_food_portions_food_sort without TEMP B-TREE, got: $browsePlan",
                 browsePlan.any { "idx_catalog_foods_name" in it } &&
+                    browsePlan.any { "idx_catalog_food_portions_food_sort" in it } &&
                     browsePlan.none { "TEMP B-TREE" in it },
             )
 
@@ -140,8 +160,20 @@ class Milestone2ChallengerTest {
             }
             assertEquals(0L, violations)
 
+            val portionViolations = roConn.prepare(CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL).use { stmt ->
+                assertTrue(stmt.step())
+                stmt.getLong(0)
+            }
+            assertEquals(0L, portionViolations)
+
+            val portionCount = roConn.prepare("SELECT COUNT(*) FROM catalog_food_portions").use { stmt ->
+                assertTrue(stmt.step())
+                stmt.getLong(0)
+            }
+            assertTrue("Expected > 8000 catalog_food_portions rows, got $portionCount", portionCount > 8000L)
+
             // Spot-check Foundation Foods (e.g., 321358 Hummus, commercial) & SR Legacy (167512+)
-            val foundationCount = roConn.prepare("SELECT COUNT(*) FROM catalog_foods WHERE id >= 300000").use { stmt ->
+            val foundationCount = roConn.prepare("SELECT COUNT(*) FROM catalog_foods WHERE id >= 300000 AND id < 90000000").use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
@@ -152,12 +184,21 @@ class Milestone2ChallengerTest {
             assertTrue("Expected > 300 Foundation Foods, got $foundationCount", foundationCount > 300L)
             assertTrue("Expected > 7,500 SR Legacy Foods, got $srLegacyCount", srLegacyCount > 7500L)
 
-            // Verify Foundation Foods that rely on Atwater 958/957 energy (e.g. Hummus 321358, Grape tomatoes 321360)
-            roConn.prepare("SELECT kcal_per_100g, default_serving_label, default_serving_grams FROM catalog_foods WHERE id = 321358").use { stmt ->
+            // Verify Foundation Foods that rely on Atwater 958/957 energy (e.g. Hummus 321358)
+            roConn.prepare(
+                """
+                SELECT c.kcal_per_100g, p.unit_label, p.grams_per_unit
+                FROM catalog_foods c
+                LEFT JOIN catalog_food_portions p ON p.catalog_food_id = c.id AND p.sort_order = 0
+                WHERE c.id = 321358
+                """.trimIndent()
+            ).use { stmt ->
                 assertTrue("Missing Foundation Food 321358 (Hummus, commercial)", stmt.step())
                 assertTrue(stmt.getDouble(0) > 0.0)
-                assertTrue(stmt.getText(1).isNotBlank())
-                assertTrue(stmt.getDouble(2) >= 0.1)
+                if (!stmt.isNull(1)) {
+                    assertTrue(stmt.getText(1).isNotBlank())
+                    assertTrue(stmt.getDouble(2) >= 0.1)
+                }
             }
         } finally {
             roConn.close()
@@ -732,11 +773,25 @@ class Milestone2ChallengerTest {
                 FROM food_logs fl
                 LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
                 LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
+                LEFT JOIN food_log_portions flp ON flp.food_log_id = fl.id
                 WHERE (
                     typeof(fl.grams) IN ('integer', 'real')
                     AND fl.grams != 9e999
                     AND fl.grams != -9e999
                     AND fl.grams <= 1e9
+                    AND (
+                        flp.food_log_id IS NULL
+                        OR (
+                            typeof(flp.quantity) IN ('integer', 'real')
+                            AND flp.quantity != 9e999
+                            AND flp.quantity != -9e999
+                            AND flp.quantity > 0.0
+                            AND flp.quantity <= 1e9
+                            AND typeof(flp.unit_label) = 'text'
+                            AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                            AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+                        )
+                    )
                     AND (
                         (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams >= 0.0)
                         OR (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)
@@ -761,8 +816,20 @@ class Milestone2ChallengerTest {
                 AND typeof(protein_per_100g) IN ('integer', 'real') AND protein_per_100g != 9e999 AND protein_per_100g != -9e999 AND protein_per_100g >= 0.0 AND protein_per_100g <= 1e9
                 AND typeof(carbs_per_100g) IN ('integer', 'real') AND carbs_per_100g != 9e999 AND carbs_per_100g != -9e999 AND carbs_per_100g >= 0.0 AND carbs_per_100g <= 1e9
                 AND typeof(fat_per_100g) IN ('integer', 'real') AND fat_per_100g != 9e999 AND fat_per_100g != -9e999 AND fat_per_100g >= 0.0 AND fat_per_100g <= 1e9
-                AND typeof(default_serving_label) = 'text' AND length(trim(default_serving_label, char(9, 10, 11, 12, 13, 32))) > 0
-                AND typeof(default_serving_grams) IN ('integer', 'real') AND default_serving_grams != 9e999 AND default_serving_grams != -9e999 AND default_serving_grams >= 0.1 AND default_serving_grams <= 1e9
+            ) IS NOT 1
+        """.trimIndent()
+
+        val CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL = """
+            SELECT COUNT(*) FROM catalog_food_portions
+            WHERE (
+                typeof(id) = 'integer' AND id > 0
+                AND typeof(catalog_food_id) = 'integer' AND catalog_food_id > 0
+                AND typeof(unit_label) = 'text'
+                AND length(trim(unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+                AND typeof(grams_per_unit) IN ('integer', 'real') AND grams_per_unit != 9e999 AND grams_per_unit != -9e999 AND grams_per_unit >= 0.1 AND grams_per_unit <= 1e9
+                AND typeof(default_quantity) IN ('integer', 'real') AND default_quantity != 9e999 AND default_quantity != -9e999 AND default_quantity > 0.0 AND default_quantity <= 1e9
+                AND typeof(sort_order) = 'integer' AND sort_order >= 0
             ) IS NOT 1
         """.trimIndent()
     }

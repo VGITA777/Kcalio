@@ -272,6 +272,88 @@ class AiEstimatorViewModelTest {
         }
 
     @Test
+    fun updateItemPortion_switchesUnitsPreservesCatalogProvenance_andPersistsPortionOnConfirm() = runBlocking {
+        val harness = createHarness(
+            mockResponseJson = """
+                {
+                  "candidates": [{
+                    "content": {
+                      "parts": [{
+                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":118,\"kcal\":105,\"proteinG\":1.3,\"carbsG\":27,\"fatG\":0.4,\"servingQuantity\":1,\"servingUnit\":\"piece\",\"assumptions\":\"1 medium banana\",\"confidence\":\"HIGH\"},{\"name\":\"Protein oat latte\",\"estimatedGrams\":240,\"kcal\":180,\"proteinG\":14,\"carbsG\":15,\"fatG\":6,\"servingQuantity\":1,\"servingUnit\":\"cup\",\"assumptions\":\"1 cup oat latte\",\"confidence\":\"MEDIUM\"}]}"
+                      }]
+                    }
+                  }]
+                }
+            """.trimIndent(),
+        )
+        try {
+            val vm = harness.createViewModel(initialMealSlotName = MealSlot.BREAKFAST.name)
+            vm.awaitState { it.apiKeyStatus.isConfigured }
+            vm.updatePromptText("1 banana and 1 cup protein oat latte")
+            vm.estimateMeal()
+
+            val staged = vm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            val bananaId = staged.reviewItems[0].localId
+            val latteId = staged.reviewItems[1].localId
+
+            // 1. Switch catalog item to 2 pieces (236g) -> preserves CATALOG provenance and rescales macros
+            vm.updateItemPortion(bananaId, quantity = 2.0, unit = "pieces", grams = 236.0)
+            val twoPieces = vm.awaitState { it.reviewItems[0].estimatedGrams == 236.0 }.reviewItems[0]
+            assertEquals(2.0, twoPieces.servingQuantity!!, 0.001)
+            assertEquals("piece", twoPieces.servingUnit)
+            assertEquals(89.0 * 2.36, twoPieces.kcal, 0.05)
+            assertTrue(twoPieces.isUnmodifiedCatalogMatch)
+            assertEquals(AiSource.CATALOG, twoPieces.effectiveAiSource)
+            assertFalse(twoPieces.canSaveToMyFoods)
+
+            // 2. Switch catalog item to grams -> clears servingQuantity & servingUnit
+            vm.updateItemPortion(bananaId, quantity = 150.0, unit = "g", grams = 150.0)
+            val gramMode = vm.awaitState { it.reviewItems[0].estimatedGrams == 150.0 }.reviewItems[0]
+            assertNull(gramMode.servingQuantity)
+            assertNull(gramMode.servingUnit)
+            assertEquals(89.0 * 1.5, gramMode.kcal, 0.05)
+            assertTrue(gramMode.isUnmodifiedCatalogMatch)
+
+            // 3. Switch unlinked item to 1.5 cups (360g) and enable Save to My Foods
+            vm.updateItemPortion(latteId, quantity = 1.5, unit = "cups", grams = 360.0)
+            val latteRescaled = vm.awaitState { it.reviewItems[1].estimatedGrams == 360.0 }.reviewItems[1]
+            assertEquals(1.5, latteRescaled.servingQuantity!!, 0.001)
+            assertEquals("cup", latteRescaled.servingUnit)
+            assertEquals(270.0, latteRescaled.kcal, 0.05)
+
+            vm.toggleSaveToMyFoods(latteId, true)
+            vm.awaitState { it.reviewItems[1].saveToMyFoods }
+
+            vm.confirmAndLog()
+            vm.awaitState { it.confirmedNavigationEventId != null }
+
+            val logs = harness.diaryRepository.observeLogsForDate(fixedToday.toString()).first()
+            assertEquals(2, logs.size)
+            val bananaLog = logs.first { it.foodName == "Bananas, raw" }
+            assertEquals(150.0, bananaLog.grams, 0.01)
+            assertNull(bananaLog.portionQuantity)
+            assertNull(bananaLog.portionUnit)
+
+            val latteLog = logs.first { it.foodName == "Protein oat latte" }
+            assertEquals(360.0, latteLog.grams, 0.01)
+            assertEquals(1.5, latteLog.portionQuantity!!, 0.01)
+            assertEquals("cup", latteLog.portionUnit)
+
+            val customFoods = harness.userDatabase.customFoodDao().observeActiveCustomFoods().first()
+            assertEquals(1, customFoods.size)
+            val customPortions = harness.userDatabase.customFoodDao().getPortionsForFood(customFoods.single().id)
+            assertEquals(1, customPortions.size)
+            assertEquals("cup", customPortions.single().unitLabel)
+            assertEquals(240.0, customPortions.single().gramsPerUnit, 0.01)
+            assertEquals(1.5, customPortions.single().defaultQuantity, 0.01)
+
+            vm.viewModelScope.cancel()
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
     fun confirmAndLog_persistsIncludedItemsAndCatchesInvalidConfirmWithoutClosingSheet() = runBlocking {
         val harness = createHarness(
             mockResponseJson = """
@@ -664,20 +746,36 @@ class AiEstimatorViewModelTest {
                     `protein_per_100g` REAL NOT NULL,
                     `carbs_per_100g` REAL NOT NULL,
                     `fat_per_100g` REAL NOT NULL,
-                    `default_serving_label` TEXT NOT NULL DEFAULT '100g',
-                    `default_serving_grams` REAL NOT NULL DEFAULT 100.0,
                     PRIMARY KEY(`id`)
                 );
                 """.trimIndent(),
                 "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
+                """
+                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
+                    `id` INTEGER NOT NULL,
+                    `catalog_food_id` INTEGER NOT NULL,
+                    `unit_label` TEXT NOT NULL,
+                    `grams_per_unit` REAL NOT NULL,
+                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                );
+                """.trimIndent(),
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
                 "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
                 "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, 'cc7a792961198b8dd80de9377cf7fdaf');",
-                "PRAGMA user_version = 1;",
+                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '62a03fa7535be933c2c1fdf5ecc17ded');",
+                "PRAGMA user_version = 2;",
                 """
                 INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, default_serving_label, default_serving_grams
-                ) VALUES (173944, 'Bananas, raw', 'Fruits and Fruit Juices', 89.0, 1.09, 22.84, 0.33, '100g', 100.0);
+                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
+                ) VALUES (173944, 'Bananas, raw', 'Fruits and Fruit Juices', 89.0, 1.09, 22.84, 0.33);
+                """.trimIndent(),
+                """
+                INSERT INTO catalog_food_portions(
+                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
+                ) VALUES (1, 173944, 'piece', 118.0, 1.0, 0);
                 """.trimIndent(),
                 "INSERT INTO `catalog_foods_fts`(`catalog_foods_fts`) VALUES('rebuild');",
             ).forEach { sql ->
