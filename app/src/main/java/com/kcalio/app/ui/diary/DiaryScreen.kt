@@ -107,6 +107,8 @@ import com.kcalio.app.domain.model.FoodLogEntry
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.WeightLogEntry
+import com.kcalio.app.domain.model.WeightRollingAverage
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
@@ -123,6 +125,7 @@ private enum class ActiveDiarySheet {
     QUICK_ADD,
     LOG_CUSTOM_FOOD,
     CUSTOM_FOOD_FORM,
+    WEIGHT_LOG,
 }
 
 private val HeaderDateFormatter: DateTimeFormatter =
@@ -177,6 +180,10 @@ fun DiaryScreen(
     onSoftDeleteFoodLog: (logId: Long) -> Unit,
     onUndoSoftDeleteFoodLog: (logId: Long) -> Unit,
     onConsumeSnackbarEvent: (eventId: Long) -> Unit,
+    onOpenCatalog: (targetDateIso: String, mealSlot: MealSlot?) -> Unit = { _, _ -> },
+    onCopyYesterday: () -> Unit = {},
+    onUpsertWeight: (weightKg: Double) -> Unit = {},
+    onSoftDeleteWeight: () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val undoLabel = stringResource(R.string.undo)
@@ -205,8 +212,9 @@ fun DiaryScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpandedTwoPane = maxWidth >= 840.dp && maxHeight >= 480.dp
         val isLargeWindow = maxWidth >= 1200.dp
+        val isWideSinglePane = maxWidth >= 600.dp
         val isMediumWindow = maxWidth >= 600.dp && maxHeight >= 480.dp
-        val horizontalMargin = if (isMediumWindow) 24.dp else 16.dp
+        val horizontalMargin = if (isWideSinglePane) 24.dp else 16.dp
 
         val entryCountLabel = when (uiState.summary.entryCount) {
             0 -> "No meals logged yet"
@@ -232,35 +240,62 @@ fun DiaryScreen(
                         )
                     },
                     actions = {
-                        AnimatedVisibility(
-                            visible = !uiState.isToday,
-                            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()),
-                            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(end = 12.dp),
                         ) {
-                            OutlinedButton(
-                                onClick = onGoToToday,
-                                shapes = ButtonDefaults.shapesFor(ButtonDefaults.MinHeight),
-                                contentPadding = ButtonDefaults.contentPaddingFor(
-                                    ButtonDefaults.MinHeight,
-                                ),
-                                modifier = Modifier.padding(end = 12.dp),
+                            AnimatedVisibility(
+                                visible = !uiState.isToday,
+                                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                    scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()),
+                                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                    scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()),
                             ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_today),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(
-                                        ButtonDefaults.iconSizeFor(ButtonDefaults.MinHeight),
+                                OutlinedButton(
+                                    onClick = onGoToToday,
+                                    shapes = ButtonDefaults.shapesFor(ButtonDefaults.MinHeight),
+                                    contentPadding = ButtonDefaults.contentPaddingFor(
+                                        ButtonDefaults.MinHeight,
                                     ),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.today),
-                                    style = ButtonDefaults.textStyleFor(ButtonDefaults.MinHeight),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_today),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(
+                                            ButtonDefaults.iconSizeFor(ButtonDefaults.MinHeight),
+                                        ),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.today),
+                                        style = ButtonDefaults.textStyleFor(ButtonDefaults.MinHeight),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+
+                            TooltipBox(
+                                positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                                    TooltipAnchorPosition.Below,
+                                ),
+                                tooltip = {
+                                    PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                        Text(stringResource(R.string.food_catalog))
+                                    }
+                                },
+                                state = rememberTooltipState(),
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = { onOpenCatalog(uiState.selectedDateIso, null) },
+                                    shapes = IconButtonDefaults.shapes(),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search),
+                                        contentDescription = stringResource(R.string.food_catalog),
+                                    )
+                                }
                             }
                         }
                     },
@@ -273,6 +308,13 @@ fun DiaryScreen(
                     DiaryFabMenu(
                         expanded = fabMenuExpanded,
                         onExpandedChange = { fabMenuExpanded = it },
+                        onAddFood = {
+                            fabMenuExpanded = false
+                            onOpenCatalog(
+                                uiState.selectedDateIso,
+                                defaultMealSlot(uiState.mealSlotSections),
+                            )
+                        },
                         onQuickAdd = {
                             fabMenuExpanded = false
                             sheetMealSlot = defaultMealSlot(uiState.mealSlotSections)
@@ -327,56 +369,75 @@ fun DiaryScreen(
                             activeGoal = uiState.activeGoal,
                         )
 
+                        WeightStrip(
+                            selectedDateWeight = uiState.selectedDateWeight,
+                            latestWeightAsOfDate = uiState.latestWeightAsOfDate,
+                            sevenDayWeightAverage = uiState.sevenDayWeightAverage,
+                            onClick = { activeSheet = ActiveDiarySheet.WEIGHT_LOG },
+                        )
+
                         // Repositioned primary actions for expanded two-pane layouts
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             val buttonHeight = ButtonDefaults.MinHeight
-                            Button(
-                                onClick = {
-                                    sheetMealSlot = defaultMealSlot(uiState.mealSlotSections)
-                                    activeSheet = ActiveDiarySheet.QUICK_ADD
-                                },
-                                shapes = ButtonDefaults.shapesFor(buttonHeight),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                modifier = Modifier.weight(1f),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_bolt),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.quick_add),
-                                    style = ButtonDefaults.textStyleFor(buttonHeight),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Button(
+                                    onClick = {
+                                        onOpenCatalog(
+                                            uiState.selectedDateIso,
+                                            defaultMealSlot(uiState.mealSlotSections),
+                                        )
+                                    },
+                                    shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.add_food),
+                                        style = ButtonDefaults.textStyleFor(buttonHeight),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        sheetMealSlot = defaultMealSlot(uiState.mealSlotSections)
+                                        activeSheet = ActiveDiarySheet.QUICK_ADD
+                                    },
+                                    shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_bolt),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.quick_add),
+                                        style = ButtonDefaults.textStyleFor(buttonHeight),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
-                            FilledTonalButton(
-                                onClick = {
-                                    sheetMealSlot = defaultMealSlot(uiState.mealSlotSections)
-                                    activeSheet = ActiveDiarySheet.LOG_CUSTOM_FOOD
-                                },
-                                shapes = ButtonDefaults.shapesFor(buttonHeight),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_menu_book),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.custom_food),
-                                    style = ButtonDefaults.textStyleFor(buttonHeight),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                            CopyYesterdayButton(
+                                isCopying = uiState.isCopyingYesterday,
+                                onClick = onCopyYesterday,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
 
@@ -397,9 +458,8 @@ fun DiaryScreen(
                                     sheetMealSlot = section.mealSlot
                                     activeSheet = ActiveDiarySheet.QUICK_ADD
                                 },
-                                onCustomFoodClick = {
-                                    sheetMealSlot = section.mealSlot
-                                    activeSheet = ActiveDiarySheet.LOG_CUSTOM_FOOD
+                                onAddFoodClick = {
+                                    onOpenCatalog(uiState.selectedDateIso, section.mealSlot)
                                 },
                                 onDeleteEntry = onSoftDeleteFoodLog,
                                 modifier = Modifier
@@ -410,7 +470,7 @@ fun DiaryScreen(
                     }
                 }
             } else {
-                val singlePaneModifier = if (isMediumWindow) {
+                val singlePaneModifier = if (isWideSinglePane) {
                     Modifier.widthIn(max = 420.dp)
                 } else {
                     Modifier.fillMaxWidth()
@@ -446,6 +506,25 @@ fun DiaryScreen(
                         )
                     }
 
+                    item(key = "weight_and_copy_strip") {
+                        Column(
+                            modifier = singlePaneModifier,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            WeightStrip(
+                                selectedDateWeight = uiState.selectedDateWeight,
+                                latestWeightAsOfDate = uiState.latestWeightAsOfDate,
+                                sevenDayWeightAverage = uiState.sevenDayWeightAverage,
+                                onClick = { activeSheet = ActiveDiarySheet.WEIGHT_LOG },
+                            )
+                            CopyYesterdayButton(
+                                isCopying = uiState.isCopyingYesterday,
+                                onClick = onCopyYesterday,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
                     items(
                         items = uiState.mealSlotSections,
                         key = { it.mealSlot.name },
@@ -456,9 +535,8 @@ fun DiaryScreen(
                                 sheetMealSlot = section.mealSlot
                                 activeSheet = ActiveDiarySheet.QUICK_ADD
                             },
-                            onCustomFoodClick = {
-                                sheetMealSlot = section.mealSlot
-                                activeSheet = ActiveDiarySheet.LOG_CUSTOM_FOOD
+                            onAddFoodClick = {
+                                onOpenCatalog(uiState.selectedDateIso, section.mealSlot)
                             },
                             onDeleteEntry = onSoftDeleteFoodLog,
                             modifier = singlePaneModifier.animateItem(),
@@ -553,6 +631,24 @@ fun DiaryScreen(
                 },
             )
         }
+
+        ActiveDiarySheet.WEIGHT_LOG -> {
+            WeightLogSheet(
+                selectedDate = uiState.selectedDate,
+                selectedDateWeight = uiState.selectedDateWeight,
+                latestWeightAsOfDate = uiState.latestWeightAsOfDate,
+                sevenDayWeightAverage = uiState.sevenDayWeightAverage,
+                onDismiss = { activeSheet = ActiveDiarySheet.NONE },
+                onSave = { weightKg ->
+                    onUpsertWeight(weightKg)
+                    activeSheet = ActiveDiarySheet.NONE
+                },
+                onDelete = {
+                    onSoftDeleteWeight()
+                    activeSheet = ActiveDiarySheet.NONE
+                },
+            )
+        }
     }
 }
 
@@ -565,6 +661,7 @@ private fun defaultMealSlot(sections: List<MealSlotSection>): MealSlot {
 private fun DiaryFabMenu(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
+    onAddFood: () -> Unit,
     onQuickAdd: () -> Unit,
     onCustomFood: () -> Unit,
 ) {
@@ -587,6 +684,16 @@ private fun DiaryFabMenu(
         },
     ) {
         FloatingActionButtonMenuItem(
+            onClick = onAddFood,
+            text = { Text(stringResource(R.string.add_food)) },
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_search),
+                    contentDescription = null,
+                )
+            },
+        )
+        FloatingActionButtonMenuItem(
             onClick = onQuickAdd,
             text = { Text(stringResource(R.string.quick_add)) },
             icon = {
@@ -605,6 +712,123 @@ private fun DiaryFabMenu(
                     contentDescription = null,
                 )
             },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun WeightStrip(
+    selectedDateWeight: WeightLogEntry?,
+    latestWeightAsOfDate: WeightLogEntry?,
+    sevenDayWeightAverage: WeightRollingAverage?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = MaterialShapes.Circle.toShape(),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier
+                    .size(40.dp)
+                    .semantics { hideFromAccessibility() },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_monitor_weight),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.weight_strip_title),
+                    style = MaterialTheme.typography.titleSmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val subtitleText = when {
+                    selectedDateWeight != null ->
+                        "Logged: ${formatWeightNumber(selectedDateWeight.weightKg)} kg"
+                    latestWeightAsOfDate != null ->
+                        "Latest: ${formatWeightNumber(latestWeightAsOfDate.weightKg)} kg · Tap to log"
+                    else -> "Tap to log today's weight"
+                }
+                Text(
+                    text = subtitleText,
+                    style = DataNumeralSmallStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val avgKg = sevenDayWeightAverage?.averageKg
+                Text(
+                    text = if (avgKg != null) {
+                        "${formatWeightNumber(avgKg)} kg"
+                    } else {
+                        "—"
+                    },
+                    style = DataNumeralMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val count = sevenDayWeightAverage?.sampleCount ?: 0
+                Text(
+                    text = "7d avg ($count/7)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CopyYesterdayButton(
+    isCopying: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val height = ButtonDefaults.MinHeight
+    OutlinedButton(
+        onClick = onClick,
+        enabled = !isCopying,
+        shapes = ButtonDefaults.shapesFor(height),
+        contentPadding = ButtonDefaults.contentPaddingFor(height),
+        modifier = modifier,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_content_copy),
+            contentDescription = null,
+            modifier = Modifier.size(ButtonDefaults.iconSizeFor(height)),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.copy_yesterday),
+            style = ButtonDefaults.textStyleFor(height),
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -1022,7 +1246,7 @@ private data class MealSlotVisual(
 private fun MealSlotGroup(
     section: MealSlotSection,
     onQuickAddClick: () -> Unit,
-    onCustomFoodClick: () -> Unit,
+    onAddFoodClick: () -> Unit,
     onDeleteEntry: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1131,14 +1355,14 @@ private fun MealSlotGroup(
                 ),
                 trailingContent = {
                     OutlinedButton(
-                        onClick = onCustomFoodClick,
+                        onClick = onAddFoodClick,
                         shape = ButtonDefaults.squareShape,
                         contentPadding = ButtonDefaults.contentPaddingFor(
                             ButtonDefaults.ExtraSmallContainerHeight,
                         ),
                     ) {
                         Text(
-                            text = stringResource(R.string.custom_food),
+                            text = stringResource(R.string.add_food),
                             style = ButtonDefaults.textStyleFor(
                                 ButtonDefaults.ExtraSmallContainerHeight,
                             ),
@@ -1177,25 +1401,39 @@ private fun FoodLogSegmentedRow(
     count: Int,
     onDelete: () -> Unit,
 ) {
-    SegmentedListItem(
-        onClick = {},
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors = ListItemDefaults.segmentedColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-        supportingContent = {
-            val weightPrefix = if (entry.grams > 0.0) "${formatInputNumber(entry.grams)}g · " else ""
-            Text(
-                text = weightPrefix + formatCompactMacros(
-                    proteinG = entry.proteinG,
-                    carbsG = entry.carbsG,
-                    fatG = entry.fatG,
-                ),
-                style = DataNumeralSmallStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        },
-        trailingContent = {
+    Surface(
+        shape = ListItemDefaults.segmentedShapes(index = index, count = count).shape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = entry.foodName,
+                    style = MaterialTheme.typography.bodyLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val weightPrefix = if (entry.grams > 0.0) "${formatInputNumber(entry.grams)}g · " else ""
+                Text(
+                    text = weightPrefix + formatCompactMacros(
+                        proteinG = entry.proteinG,
+                        carbsG = entry.carbsG,
+                        fatG = entry.fatG,
+                    ),
+                    style = DataNumeralSmallStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1228,13 +1466,7 @@ private fun FoodLogSegmentedRow(
                     }
                 }
             }
-        },
-    ) {
-        Text(
-            text = entry.foodName,
-            style = MaterialTheme.typography.bodyLargeEmphasized,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+        }
     }
 }
 
@@ -1391,6 +1623,21 @@ private fun sampleDiaryUiState(isToday: Boolean = true, empty: Boolean = false):
                 totalCarbsG = 0.0,
                 totalFatG = 0.0,
             ),
+        ),
+        selectedDateWeight = WeightLogEntry(
+            dateIso = selected.toString(),
+            weightKg = 74.2,
+        ),
+        latestWeightAsOfDate = WeightLogEntry(
+            dateIso = selected.toString(),
+            weightKg = 74.2,
+        ),
+        sevenDayWeightAverage = WeightRollingAverage(
+            windowStartIso = selected.minusDays(6).toString(),
+            windowEndIso = selected.toString(),
+            averageKg = 74.5,
+            sampleCount = 4,
+            entries = emptyList(),
         ),
         isLoading = false,
     )

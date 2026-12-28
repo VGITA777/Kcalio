@@ -7,4 +7,10 @@ import kotlinx.serialization.Serializable
 sealed interface Route : NavKey {
     @Serializable
     data object Diary : Route
+
+    @Serializable
+    data class Catalog(
+        val targetDateIso: String? = null,
+        val initialMealSlotName: String? = null,
+    ) : Route
 }

@@ -10,6 +10,8 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.kcalio.app.di.AppDependencies
+import com.kcalio.app.ui.catalog.CatalogSearchScreen
+import com.kcalio.app.ui.catalog.CatalogViewModel
 import com.kcalio.app.ui.diary.DiaryScreen
 import com.kcalio.app.ui.diary.DiaryViewModel
 
@@ -37,6 +39,7 @@ fun AppNavDisplay(
                         diaryRepository = dependencies.diaryRepository,
                         customFoodRepository = dependencies.customFoodRepository,
                         goalRepository = dependencies.goalRepository,
+                        weightRepository = dependencies.weightRepository,
                     ),
                 )
                 val uiState by diaryViewModel.uiState.collectAsStateWithLifecycle()
@@ -68,6 +71,60 @@ fun AppNavDisplay(
                     onSoftDeleteFoodLog = diaryViewModel::softDeleteFoodLog,
                     onUndoSoftDeleteFoodLog = diaryViewModel::undoSoftDeleteFoodLog,
                     onConsumeSnackbarEvent = diaryViewModel::consumeSnackbarEvent,
+                    onOpenCatalog = { dateIso, mealSlot ->
+                        backStack.add(
+                            Route.Catalog(
+                                targetDateIso = dateIso,
+                                initialMealSlotName = mealSlot?.name,
+                            ),
+                        )
+                    },
+                    onCopyYesterday = diaryViewModel::copyYesterdayLogs,
+                    onUpsertWeight = diaryViewModel::upsertWeight,
+                    onSoftDeleteWeight = diaryViewModel::softDeleteWeight,
+                )
+            }
+
+            entry<Route.Catalog> { route ->
+                val catalogViewModel: CatalogViewModel = viewModel(
+                    factory = CatalogViewModel.factory(
+                        foodCatalogRepository = dependencies.foodCatalogRepository,
+                        customFoodRepository = dependencies.customFoodRepository,
+                        diaryRepository = dependencies.diaryRepository,
+                        targetDateIso = route.targetDateIso,
+                        initialMealSlotName = route.initialMealSlotName,
+                    ),
+                )
+                val uiState by catalogViewModel.uiState.collectAsStateWithLifecycle()
+
+                CatalogSearchScreen(
+                    uiState = uiState,
+                    onNavigateBack = {
+                        if (backStack.size > 1) {
+                            backStack.removeLastOrNull()
+                        }
+                    },
+                    onQueryChange = catalogViewModel::updateQuery,
+                    onSelectFilter = catalogViewModel::selectFilter,
+                    onSelectItem = catalogViewModel::selectItem,
+                    onToggleFavorite = catalogViewModel::toggleFavorite,
+                    onLogFood = catalogViewModel::logFood,
+                    onCreateCustomFood = { name, brand, kcal, protein, carbs, fat, servingLabel, servingGrams ->
+                        catalogViewModel.createCustomFood(
+                            name = name,
+                            brand = brand,
+                            kcalPer100g = kcal,
+                            proteinPer100g = protein,
+                            carbsPer100g = carbs,
+                            fatPer100g = fat,
+                            defaultServingLabel = servingLabel,
+                            defaultServingGrams = servingGrams,
+                        )
+                    },
+                    onUpdateCustomFood = catalogViewModel::updateCustomFood,
+                    onSoftDeleteCustomFood = catalogViewModel::softDeleteCustomFood,
+                    onHardDeleteCustomFood = catalogViewModel::hardDeleteCustomFood,
+                    onConsumeSnackbarEvent = catalogViewModel::consumeSnackbarEvent,
                 )
             }
         },

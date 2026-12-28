@@ -9,11 +9,14 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
 import com.kcalio.app.data.repository.GoalRepository
+import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.DailyNutritionSummary
 import com.kcalio.app.domain.model.FoodLogEntry
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.WeightLogEntry
+import com.kcalio.app.domain.model.WeightRollingAverage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,10 +24,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 data class MealSlotSection(
@@ -55,6 +60,10 @@ data class DiaryUiState(
     val customFoodSearchResults: List<CustomFoodItem> = emptyList(),
     val snackbarEvent: DiarySnackbarEvent? = null,
     val isLoading: Boolean = true,
+    val selectedDateWeight: WeightLogEntry? = null,
+    val latestWeightAsOfDate: WeightLogEntry? = null,
+    val sevenDayWeightAverage: WeightRollingAverage? = null,
+    val isCopyingYesterday: Boolean = false,
 )
 
 class DiaryViewModel(
@@ -63,6 +72,7 @@ class DiaryViewModel(
     private val customFoodRepository: CustomFoodRepository,
     private val goalRepository: GoalRepository,
     private val todayProvider: () -> LocalDate = LocalDate::now,
+    private val weightRepository: WeightRepository? = null,
 ) : ViewModel() {
 
     private val initialDate: LocalDate = todayProvider()
@@ -74,6 +84,7 @@ class DiaryViewModel(
 
     private val customFoodSearchQuery = MutableStateFlow("")
     private val snackbarEvent = MutableStateFlow<DiarySnackbarEvent?>(null)
+    private val isCopyingYesterdayFlow = MutableStateFlow(false)
     private val snackbarIdGenerator = AtomicLong(0L)
 
     private data class DateSnapshot(
@@ -81,14 +92,24 @@ class DiaryViewModel(
         val logs: List<FoodLogEntry>,
         val summary: DailyNutritionSummary,
         val activeGoal: ActiveGoal?,
+        val selectedDateWeight: WeightLogEntry?,
+        val latestWeightAsOfDate: WeightLogEntry?,
+        val sevenDayWeightAverage: WeightRollingAverage?,
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val dateDataFlow = selectedDateIso.flatMapLatest { dateIso ->
+        val selectedWeightFlow = weightRepository?.observeWeightForDate(dateIso) ?: flowOf(null)
+        val latestWeightFlow = weightRepository?.observeLatestWeightAsOf(dateIso) ?: flowOf(null)
+        val sevenDayAvgFlow = weightRepository?.observeSevenDayRollingAverage(dateIso) ?: flowOf(null)
+
         combine(
             diaryRepository.observeLogsForDate(dateIso),
             goalRepository.observeActiveGoal(dateIso),
-        ) { logs, activeGoal ->
+            selectedWeightFlow,
+            latestWeightFlow,
+            sevenDayAvgFlow,
+        ) { logs, activeGoal, selectedWeight, latestWeight, rollingAverage ->
             val summary = DailyNutritionSummary(
                 dateIso = dateIso,
                 totalKcal = logs.sumOf { it.kcal },
@@ -102,6 +123,9 @@ class DiaryViewModel(
                 logs = logs,
                 summary = summary,
                 activeGoal = activeGoal,
+                selectedDateWeight = selectedWeight,
+                latestWeightAsOfDate = latestWeight,
+                sevenDayWeightAverage = rollingAverage,
             )
         }
     }
@@ -125,7 +149,8 @@ class DiaryViewModel(
         dateDataFlow,
         customFoodsFlow,
         snackbarEvent,
-    ) { snapshot, (activeFoods, query, searchResults), currentSnackbar ->
+        isCopyingYesterdayFlow,
+    ) { snapshot, (activeFoods, query, searchResults), currentSnackbar, copyingYesterday ->
         val dateIso = snapshot.dateIso
         val parsedDate = LocalDate.parse(dateIso)
         val today = todayProvider()
@@ -154,6 +179,10 @@ class DiaryViewModel(
             customFoodSearchResults = searchResults,
             snackbarEvent = currentSnackbar,
             isLoading = false,
+            selectedDateWeight = snapshot.selectedDateWeight,
+            latestWeightAsOfDate = snapshot.latestWeightAsOfDate,
+            sevenDayWeightAverage = snapshot.sevenDayWeightAverage,
+            isCopyingYesterday = copyingYesterday,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -198,6 +227,59 @@ class DiaryViewModel(
 
     fun updateCustomFoodSearchQuery(query: String) {
         customFoodSearchQuery.value = query
+    }
+
+    fun copyYesterdayLogs() {
+        if (isCopyingYesterdayFlow.value) return
+        val targetDate = LocalDate.parse(selectedDateIso.value)
+        isCopyingYesterdayFlow.value = true
+        viewModelScope.launch {
+            try {
+                val copiedCount = diaryRepository.copyYesterdayLogs(targetDate)
+                val message = when (copiedCount) {
+                    0 -> "Nothing logged yesterday to copy"
+                    1 -> "Copied 1 entry from yesterday"
+                    else -> "Copied $copiedCount entries from yesterday"
+                }
+                emitSnackbar(message)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                emitSnackbar(e.message ?: "Could not copy yesterday's entries")
+            } finally {
+                isCopyingYesterdayFlow.value = false
+            }
+        }
+    }
+
+    fun upsertWeight(weightKg: Double) {
+        val repo = weightRepository ?: return
+        val targetDate = LocalDate.parse(selectedDateIso.value)
+        viewModelScope.launch {
+            try {
+                repo.upsertWeight(date = targetDate, weightKg = weightKg)
+                emitSnackbar("Saved weight ${String.format(Locale.US, "%.1f", weightKg)} kg")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                emitSnackbar(e.message ?: "Could not save weight")
+            }
+        }
+    }
+
+    fun softDeleteWeight() {
+        val repo = weightRepository ?: return
+        val targetDate = LocalDate.parse(selectedDateIso.value)
+        viewModelScope.launch {
+            try {
+                repo.softDeleteWeight(date = targetDate)
+                emitSnackbar("Weight entry removed")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                emitSnackbar(e.message ?: "Could not remove weight entry")
+            }
+        }
     }
 
     fun logQuickAdd(
@@ -415,6 +497,7 @@ class DiaryViewModel(
             customFoodRepository: CustomFoodRepository,
             goalRepository: GoalRepository,
             todayProvider: () -> LocalDate = LocalDate::now,
+            weightRepository: WeightRepository? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -431,6 +514,7 @@ class DiaryViewModel(
                     customFoodRepository = customFoodRepository,
                     goalRepository = goalRepository,
                     todayProvider = todayProvider,
+                    weightRepository = weightRepository,
                 ) as T
             }
         }
