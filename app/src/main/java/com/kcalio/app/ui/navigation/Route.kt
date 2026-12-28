@@ -13,4 +13,13 @@ sealed interface Route : NavKey {
         val targetDateIso: String? = null,
         val initialMealSlotName: String? = null,
     ) : Route
+
+    @Serializable
+    data class AiEstimator(
+        val targetDateIso: String? = null,
+        val initialMealSlotName: String? = null,
+    ) : Route
+
+    @Serializable
+    data object Settings : Route
 }

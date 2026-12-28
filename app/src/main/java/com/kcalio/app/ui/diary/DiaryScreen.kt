@@ -181,6 +181,8 @@ fun DiaryScreen(
     onUndoSoftDeleteFoodLog: (logId: Long) -> Unit,
     onConsumeSnackbarEvent: (eventId: Long) -> Unit,
     onOpenCatalog: (targetDateIso: String, mealSlot: MealSlot?) -> Unit = { _, _ -> },
+    onOpenAiEstimator: (targetDateIso: String, mealSlot: MealSlot?) -> Unit = { _, _ -> },
+    onOpenSettings: () -> Unit = {},
     onCopyYesterday: () -> Unit = {},
     onUpsertWeight: (weightKg: Double) -> Unit = {},
     onSoftDeleteWeight: () -> Unit = {},
@@ -297,6 +299,28 @@ fun DiaryScreen(
                                     )
                                 }
                             }
+
+                            TooltipBox(
+                                positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                                    TooltipAnchorPosition.Below,
+                                ),
+                                tooltip = {
+                                    PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                        Text(stringResource(R.string.settings))
+                                    }
+                                },
+                                state = rememberTooltipState(),
+                            ) {
+                                IconButton(
+                                    onClick = onOpenSettings,
+                                    shapes = IconButtonDefaults.shapes(),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_settings),
+                                        contentDescription = stringResource(R.string.settings),
+                                    )
+                                }
+                            }
                         }
                     },
                     scrollBehavior = scrollBehavior,
@@ -311,6 +335,13 @@ fun DiaryScreen(
                         onAddFood = {
                             fabMenuExpanded = false
                             onOpenCatalog(
+                                uiState.selectedDateIso,
+                                defaultMealSlot(uiState.mealSlotSections),
+                            )
+                        },
+                        onAiEstimate = {
+                            fabMenuExpanded = false
+                            onOpenAiEstimator(
                                 uiState.selectedDateIso,
                                 defaultMealSlot(uiState.mealSlotSections),
                             )
@@ -433,11 +464,40 @@ fun DiaryScreen(
                                     )
                                 }
                             }
-                            CopyYesterdayButton(
-                                isCopying = uiState.isCopyingYesterday,
-                                onClick = onCopyYesterday,
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        onOpenAiEstimator(
+                                            uiState.selectedDateIso,
+                                            defaultMealSlot(uiState.mealSlotSections),
+                                        )
+                                    },
+                                    shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_auto_awesome),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.ai_estimate),
+                                        style = ButtonDefaults.textStyleFor(buttonHeight),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                CopyYesterdayButton(
+                                    isCopying = uiState.isCopyingYesterday,
+                                    onClick = onCopyYesterday,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
 
@@ -662,6 +722,7 @@ private fun DiaryFabMenu(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onAddFood: () -> Unit,
+    onAiEstimate: () -> Unit,
     onQuickAdd: () -> Unit,
     onCustomFood: () -> Unit,
 ) {
@@ -689,6 +750,16 @@ private fun DiaryFabMenu(
             icon = {
                 Icon(
                     painter = painterResource(R.drawable.ic_search),
+                    contentDescription = null,
+                )
+            },
+        )
+        FloatingActionButtonMenuItem(
+            onClick = onAiEstimate,
+            text = { Text(stringResource(R.string.ai_estimate)) },
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_auto_awesome),
                     contentDescription = null,
                 )
             },

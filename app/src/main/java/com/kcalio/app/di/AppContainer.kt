@@ -1,15 +1,23 @@
 package com.kcalio.app.di
 
 import android.content.Context
+import com.kcalio.app.data.ai.AndroidImagePreprocessor
+import com.kcalio.app.data.ai.ByokGeminiRestClient
+import com.kcalio.app.data.ai.GeminiCloudClient
+import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.local.catalog.CatalogDatabase
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
+import com.kcalio.app.data.local.security.ApiKeyStore
+import com.kcalio.app.data.local.security.EncryptedApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.repository.AiUsageRepository
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
 import com.kcalio.app.data.repository.FoodCatalogRepository
 import com.kcalio.app.data.repository.GoalRepository
+import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomFoodCatalogRepository
@@ -17,6 +25,9 @@ import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
+import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
+import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
+import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -40,6 +51,13 @@ data class AppDependencies(
     val weightRepository: WeightRepository,
     val calculateGoalPlanUseCase: CalculateGoalPlanUseCase,
     val saveGoalPlanUseCase: SaveGoalPlanUseCase,
+    val apiKeyStore: ApiKeyStore,
+    val aiUsageRepository: AiUsageRepository,
+    val imagePreprocessor: ImagePreprocessor,
+    val geminiCloudClient: GeminiCloudClient,
+    val estimateMealWithByokUseCase: EstimateMealWithByokUseCase,
+    val reconcileAiItemsWithCatalogUseCase: ReconcileAiItemsWithCatalogUseCase,
+    val confirmAiMealLogUseCase: ConfirmAiMealLogUseCase,
 )
 
 sealed interface AppContainerState {
@@ -70,6 +88,9 @@ class AppContainer(
     @Volatile
     private var initializationStarted = false
 
+    @Volatile
+    private var geminiClientCloseable: AutoCloseable? = null
+
     fun initializeAsync() {
         if (initializationStarted) return
         synchronized(this) {
@@ -99,6 +120,27 @@ class AppContainer(
                     weightRepository = weightRepo,
                     userPreferencesStore = prefsStore,
                 )
+
+                val apiKeyStore: ApiKeyStore = EncryptedApiKeyStore.create(appContext)
+                val aiUsageRepository: AiUsageRepository = RoomAiUsageRepository(database)
+                val imagePreprocessor: ImagePreprocessor = AndroidImagePreprocessor(appContext)
+                val byokClient = ByokGeminiRestClient()
+                geminiClientCloseable = byokClient
+                val geminiCloudClient: GeminiCloudClient = byokClient
+                val estimateMealWithByokUseCase = EstimateMealWithByokUseCase(
+                    apiKeyStore = apiKeyStore,
+                    userPreferencesStore = prefsStore,
+                    imagePreprocessor = imagePreprocessor,
+                    geminiCloudClient = geminiCloudClient,
+                    aiUsageRepository = aiUsageRepository,
+                )
+                val reconcileAiItemsWithCatalogUseCase = ReconcileAiItemsWithCatalogUseCase(
+                    catalogDao = catalogDb.catalogDao(),
+                )
+                val confirmAiMealLogUseCase = ConfirmAiMealLogUseCase(
+                    userDatabase = database,
+                )
+
                 val deps = AppDependencies(
                     userDatabase = database,
                     catalogDatabase = catalogDb,
@@ -110,6 +152,13 @@ class AppContainer(
                     weightRepository = weightRepo,
                     calculateGoalPlanUseCase = calculateUseCase,
                     saveGoalPlanUseCase = saveUseCase,
+                    apiKeyStore = apiKeyStore,
+                    aiUsageRepository = aiUsageRepository,
+                    imagePreprocessor = imagePreprocessor,
+                    geminiCloudClient = geminiCloudClient,
+                    estimateMealWithByokUseCase = estimateMealWithByokUseCase,
+                    reconcileAiItemsWithCatalogUseCase = reconcileAiItemsWithCatalogUseCase,
+                    confirmAiMealLogUseCase = confirmAiMealLogUseCase,
                 )
                 dependenciesDeferred.complete(deps)
                 _state.value = AppContainerState.Ready(deps)
@@ -126,6 +175,8 @@ class AppContainer(
     }
 
     fun close() {
+        runCatching { geminiClientCloseable?.close() }
+        geminiClientCloseable = null
         scope.cancel()
     }
 }

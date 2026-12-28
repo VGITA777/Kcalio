@@ -1,0 +1,917 @@
+package com.kcalio.app.ui.ai
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import androidx.core.net.toUri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTooltipState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.kcalio.app.R
+import com.kcalio.app.data.local.security.ApiKeyStatus
+import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.ConfidenceLevel
+import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.ui.diary.MealSlotSelector
+import com.kcalio.app.ui.theme.KcalioTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.max
+
+private fun formatEstimatorDate(date: LocalDate): String =
+    date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+)
+@Composable
+fun AiEstimatorScreen(
+    uiState: AiEstimatorUiState,
+    onNavigateBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPromptTextChange: (String) -> Unit,
+    onSelectMealSlot: (MealSlot) -> Unit,
+    onPhotoPicked: (String?) -> Unit,
+    onPrepareCameraCapture: (String) -> Unit,
+    onCameraCaptureResult: (Boolean) -> Unit,
+    onRemoveAttachedImage: () -> Unit,
+    onEstimateMeal: () -> Unit,
+    onOpenReviewSheet: () -> Unit,
+    onDismissReviewSheet: () -> Unit,
+    onToggleItemIncluded: (String, Boolean) -> Unit,
+    onUpdateItemName: (String, String) -> Unit,
+    onUpdateItemGrams: (String, Double) -> Unit,
+    onUpdateItemNutrition: (String, Double, Double, Double, Double) -> Unit,
+    onUpdateItemAssumptions: (String, String) -> Unit,
+    onUpdateItemConfidence: (String, ConfidenceLevel) -> Unit,
+    onToggleSaveToMyFoods: (String, Boolean) -> Unit,
+    onConfirmAndLog: () -> Unit,
+    onConsumeConfirmedNavigationEvent: (Long) -> Unit,
+    onConfirmedLogged: () -> Unit,
+) {
+    val context = LocalContext.current
+    val promptFieldState = rememberTextFieldState(initialText = uiState.promptText)
+
+    LaunchedEffect(promptFieldState) {
+        snapshotFlow { promptFieldState.text.toString() }.collect { text ->
+            onPromptTextChange(text)
+        }
+    }
+
+    LaunchedEffect(uiState.promptText) {
+        if (promptFieldState.text.toString() != uiState.promptText) {
+            promptFieldState.setTextAndPlaceCursorAtEnd(uiState.promptText)
+        }
+    }
+
+    LaunchedEffect(uiState.confirmedNavigationEventId) {
+        val eventId = uiState.confirmedNavigationEventId ?: return@LaunchedEffect
+        onConsumeConfirmedNavigationEvent(eventId)
+        onConfirmedLogged()
+    }
+
+    val pickVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        onPhotoPicked(uri?.toString())
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        onCameraCaptureResult(success)
+    }
+
+    val thumbnailBitmap by rememberSampledThumbnail(uiState.attachedImageUri)
+
+    val launchPickPhoto = {
+        pickVisualMediaLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+
+    val launchTakePhoto = {
+        val captureUri = AiEstimatorViewModel.createCaptureImageUri(context)
+        onPrepareCameraCapture(captureUri.toString())
+        takePictureLauncher.launch(captureUri)
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpandedTwoPane = maxWidth >= 840.dp && maxHeight >= 480.dp
+        val isWideSinglePane = maxWidth >= 600.dp
+        val horizontalMargin = if (isWideSinglePane) 24.dp else 16.dp
+
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.surface,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = stringResource(R.string.ai_estimator_title),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${formatEstimatorDate(uiState.targetDate)} · ${uiState.mealSlot.displayName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                                TooltipAnchorPosition.Below,
+                            ),
+                            tooltip = {
+                                PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                    Text(stringResource(R.string.navigate_back))
+                                }
+                            },
+                            state = rememberTooltipState(),
+                        ) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_arrow_back),
+                                    contentDescription = stringResource(R.string.navigate_back),
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
+                                TooltipAnchorPosition.Below,
+                            ),
+                            tooltip = {
+                                PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
+                                    Text(stringResource(R.string.settings))
+                                }
+                            },
+                            state = rememberTooltipState(),
+                        ) {
+                            IconButton(
+                                onClick = onOpenSettings,
+                                shapes = IconButtonDefaults.shapes(),
+                                modifier = Modifier.padding(end = 8.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_settings),
+                                    contentDescription = stringResource(R.string.settings),
+                                )
+                            }
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            if (isExpandedTwoPane) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .imePadding()
+                        .padding(horizontal = horizontalMargin, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(400.dp)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        ActiveEnginePill(
+                            apiKeyStatus = uiState.apiKeyStatus,
+                            aiPreferences = uiState.aiPreferences,
+                            onOpenSettings = onOpenSettings,
+                        )
+                        MealSlotSelector(
+                            selectedSlot = uiState.mealSlot,
+                            onSelectSlot = onSelectMealSlot,
+                        )
+                        TextField(
+                            state = promptFieldState,
+                            label = { Text(stringResource(R.string.ai_estimator_prompt_label)) },
+                            placeholder = { Text(stringResource(R.string.ai_estimator_prompt_placeholder)) },
+                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
+                            shape = TextFieldDefaults.roundedShape,
+                            colors = TextFieldDefaults.tonalColors(),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Done,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        EstimateActionSection(
+                            uiState = uiState,
+                            onEstimateMeal = onEstimateMeal,
+                            onOpenReviewSheet = onOpenReviewSheet,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        PhotoAttachmentSection(
+                            attachedImageUri = uiState.attachedImageUri,
+                            thumbnailBitmap = thumbnailBitmap,
+                            onPickPhoto = launchPickPhoto,
+                            onTakePhoto = launchTakePhoto,
+                            onRemoveImage = onRemoveAttachedImage,
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+                        EstimationErrorBanner(
+                            error = uiState.estimationError,
+                            onOpenSettings = onOpenSettings,
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = horizontalMargin, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        ActiveEnginePill(
+                            apiKeyStatus = uiState.apiKeyStatus,
+                            aiPreferences = uiState.aiPreferences,
+                            onOpenSettings = onOpenSettings,
+                        )
+
+                        MealSlotSelector(
+                            selectedSlot = uiState.mealSlot,
+                            onSelectSlot = onSelectMealSlot,
+                        )
+
+                        TextField(
+                            state = promptFieldState,
+                            label = { Text(stringResource(R.string.ai_estimator_prompt_label)) },
+                            placeholder = { Text(stringResource(R.string.ai_estimator_prompt_placeholder)) },
+                            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 6),
+                            shape = TextFieldDefaults.roundedShape,
+                            colors = TextFieldDefaults.tonalColors(),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Done,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        PhotoAttachmentSection(
+                            attachedImageUri = uiState.attachedImageUri,
+                            thumbnailBitmap = thumbnailBitmap,
+                            onPickPhoto = launchPickPhoto,
+                            onTakePhoto = launchTakePhoto,
+                            onRemoveImage = onRemoveAttachedImage,
+                        )
+
+                        EstimationErrorBanner(
+                            error = uiState.estimationError,
+                            onOpenSettings = onOpenSettings,
+                        )
+
+                        EstimateActionSection(
+                            uiState = uiState,
+                            onEstimateMeal = onEstimateMeal,
+                            onOpenReviewSheet = onOpenReviewSheet,
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    if (uiState.isReviewSheetOpen && uiState.reviewItems.isNotEmpty()) {
+        AiReviewConfirmSheet(
+            targetDate = uiState.targetDate,
+            selectedMealSlot = uiState.mealSlot,
+            items = uiState.reviewItems,
+            isConfirming = uiState.isConfirming,
+            confirmError = uiState.confirmError,
+            onSelectMealSlot = onSelectMealSlot,
+            onToggleIncluded = onToggleItemIncluded,
+            onUpdateName = onUpdateItemName,
+            onUpdateGrams = onUpdateItemGrams,
+            onUpdateNutrition = onUpdateItemNutrition,
+            onUpdateAssumptions = onUpdateItemAssumptions,
+            onUpdateConfidence = onUpdateItemConfidence,
+            onToggleSaveToMyFoods = onToggleSaveToMyFoods,
+            onConfirm = onConfirmAndLog,
+            onDismiss = onDismissReviewSheet,
+        )
+    }
+}
+
+@Composable
+private fun ActiveEnginePill(
+    apiKeyStatus: ApiKeyStatus,
+    aiPreferences: AiPreferences,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (apiKeyStatus.isConfigured) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_auto_awesome),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Cloud BYOK · ${aiPreferences.activeModelId}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (aiPreferences.googleSearchGroundingEnabled) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = "Grounded",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Surface(
+            onClick = onOpenSettings,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_key),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.ai_estimator_configure_key),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = stringResource(R.string.settings),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PhotoAttachmentSection(
+    attachedImageUri: String?,
+    thumbnailBitmap: ImageBitmap?,
+    onPickPhoto: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onRemoveImage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Meal photo (optional)",
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+
+            AnimatedVisibility(
+                visible = !attachedImageUri.isNullOrBlank(),
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(172.dp),
+                ) {
+                    if (thumbnailBitmap != null) {
+                        Image(
+                            bitmap = thumbnailBitmap,
+                            contentDescription = "Attached meal photo preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(MaterialTheme.shapes.medium),
+                        )
+                    } else {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                ContainedLoadingIndicator()
+                            }
+                        }
+                    }
+
+                    FilledTonalIconButton(
+                        onClick = onRemoveImage,
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_close),
+                            contentDescription = stringResource(R.string.ai_estimator_remove_photo),
+                        )
+                    }
+                }
+            }
+
+            val buttonHeight = ButtonDefaults.MinHeight
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onPickPhoto,
+                    shapes = ButtonDefaults.shapesFor(buttonHeight),
+                    contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_photo_library),
+                        contentDescription = null,
+                        modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.ai_estimator_pick_photo),
+                        style = ButtonDefaults.textStyleFor(buttonHeight),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onTakePhoto,
+                    shapes = ButtonDefaults.shapesFor(buttonHeight),
+                    contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_photo_camera),
+                        contentDescription = null,
+                        modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.ai_estimator_take_photo),
+                        style = ButtonDefaults.textStyleFor(buttonHeight),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EstimationErrorBanner(
+    error: AiEstimatorError?,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = error != null,
+        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+            expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+            shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        modifier = modifier,
+    ) {
+        val currentError = error ?: return@AnimatedVisibility
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_warning),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = currentError.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (currentError.requiresSettingsAction) {
+                    val buttonHeight = ButtonDefaults.MinHeight
+                    FilledTonalButton(
+                        onClick = onOpenSettings,
+                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_settings),
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.ai_estimator_open_settings),
+                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EstimateActionSection(
+    uiState: AiEstimatorUiState,
+    onEstimateMeal: () -> Unit,
+    onOpenReviewSheet: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        val primaryHeight = ButtonDefaults.MediumContainerHeight
+        Button(
+            onClick = onEstimateMeal,
+            enabled = uiState.canEstimate,
+            shapes = ButtonDefaults.shapesFor(primaryHeight),
+            contentPadding = ButtonDefaults.contentPaddingFor(primaryHeight),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(primaryHeight),
+        ) {
+            if (uiState.isEstimating) {
+                ContainedLoadingIndicator(
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.ai_estimator_estimating),
+                    style = ButtonDefaults.textStyleFor(primaryHeight),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            } else {
+                Icon(
+                    painter = painterResource(R.drawable.ic_auto_awesome),
+                    contentDescription = null,
+                    modifier = Modifier.size(ButtonDefaults.iconSizeFor(primaryHeight)),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.ai_estimator_estimate_cta),
+                    style = ButtonDefaults.textStyleFor(primaryHeight),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+
+        if (uiState.reviewItems.isNotEmpty() && !uiState.isReviewSheetOpen) {
+            val secondaryHeight = ButtonDefaults.MinHeight
+            FilledTonalButton(
+                onClick = onOpenReviewSheet,
+                shapes = ButtonDefaults.shapesFor(secondaryHeight),
+                contentPadding = ButtonDefaults.contentPaddingFor(secondaryHeight),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.ai_estimator_review_staged_cta,
+                        uiState.reviewItems.size,
+                    ),
+                    style = ButtonDefaults.textStyleFor(secondaryHeight),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberSampledThumbnail(uriString: String?): androidx.compose.runtime.State<ImageBitmap?> {
+    val context = LocalContext.current
+    return produceState<ImageBitmap?>(initialValue = null, key1 = uriString) {
+        if (uriString.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            decodeSampledThumbnail(context.applicationContext, uriString, maxEdgePx = 512)
+        }
+    }
+}
+
+private fun decodeSampledThumbnail(
+    context: android.content.Context,
+    uriString: String,
+    maxEdgePx: Int,
+): ImageBitmap? {
+    return runCatching {
+        val uri = uriString.toUri()
+        val resolver = context.contentResolver
+
+        val orientation = resolver.openInputStream(uri)?.use { stream ->
+            runCatching {
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        while ((longest / (sampleSize * 2)) >= maxEdgePx) {
+            sampleSize *= 2
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOptions)
+        } ?: return null
+
+        val rotated = rotateBitmapIfNeeded(decoded, orientation)
+        if (rotated !== decoded && !decoded.isRecycled) {
+            decoded.recycle()
+        }
+        rotated.asImageBitmap()
+    }.getOrNull()
+}
+
+private fun rotateBitmapIfNeeded(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        else -> return bitmap
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+}
+
+@Preview(name = "AI Estimator Compact Light", widthDp = 412, showBackground = true)
+@Composable
+private fun AiEstimatorScreenLightPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        AiEstimatorScreen(
+            uiState = AiEstimatorUiState(
+                targetDate = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.LUNCH,
+                promptText = "Grilled salmon bowl with brown rice and avocado",
+                apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
+                aiPreferences = AiPreferences(googleSearchGroundingEnabled = true),
+            ),
+            onNavigateBack = {},
+            onOpenSettings = {},
+            onPromptTextChange = {},
+            onSelectMealSlot = {},
+            onPhotoPicked = {},
+            onPrepareCameraCapture = {},
+            onCameraCaptureResult = {},
+            onRemoveAttachedImage = {},
+            onEstimateMeal = {},
+            onOpenReviewSheet = {},
+            onDismissReviewSheet = {},
+            onToggleItemIncluded = { _, _ -> },
+            onUpdateItemName = { _, _ -> },
+            onUpdateItemGrams = { _, _ -> },
+            onUpdateItemNutrition = { _, _, _, _, _ -> },
+            onUpdateItemAssumptions = { _, _ -> },
+            onUpdateItemConfidence = { _, _ -> },
+            onToggleSaveToMyFoods = { _, _ -> },
+            onConfirmAndLog = {},
+            onConsumeConfirmedNavigationEvent = {},
+            onConfirmedLogged = {},
+        )
+    }
+}
+
+@Preview(name = "AI Estimator Expanded Dark", widthDp = 960, heightDp = 640, showBackground = true)
+@Composable
+private fun AiEstimatorScreenExpandedDarkPreview() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        AiEstimatorScreen(
+            uiState = AiEstimatorUiState(
+                targetDate = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.DINNER,
+                apiKeyStatus = ApiKeyStatus(isConfigured = false),
+                estimationError = AiEstimatorError.MissingApiKey(
+                    "Configure your Gemini API key in Settings before using Cloud BYOK.",
+                ),
+            ),
+            onNavigateBack = {},
+            onOpenSettings = {},
+            onPromptTextChange = {},
+            onSelectMealSlot = {},
+            onPhotoPicked = {},
+            onPrepareCameraCapture = {},
+            onCameraCaptureResult = {},
+            onRemoveAttachedImage = {},
+            onEstimateMeal = {},
+            onOpenReviewSheet = {},
+            onDismissReviewSheet = {},
+            onToggleItemIncluded = { _, _ -> },
+            onUpdateItemName = { _, _ -> },
+            onUpdateItemGrams = { _, _ -> },
+            onUpdateItemNutrition = { _, _, _, _, _ -> },
+            onUpdateItemAssumptions = { _, _ -> },
+            onUpdateItemConfidence = { _, _ -> },
+            onToggleSaveToMyFoods = { _, _ -> },
+            onConfirmAndLog = {},
+            onConsumeConfirmedNavigationEvent = {},
+            onConfirmedLogged = {},
+        )
+    }
+}
