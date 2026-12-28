@@ -93,6 +93,19 @@ class FoodCatalogRepositoryTest {
             val browse = repo.searchFoods(query = "   ", filter = CatalogFilter.ALL, limit = 10)
             assertEquals(5, browse.size)
             assertTrue(browse.none { it.sourceType == FoodOriginType.CUSTOM && it.id == deletedCustomId })
+
+            // CUSTOM filter returns only active custom foods, ranking favorites first and filtering by query
+            val allCustom = repo.searchFoods(query = "", filter = CatalogFilter.CUSTOM, limit = 60)
+            assertEquals(
+                listOf(FoodOriginType.CUSTOM to favCustomId, FoodOriginType.CUSTOM to activeCustomId),
+                allCustom.map { it.sourceType to it.id },
+            )
+            assertTrue(allCustom.all { it.sourceType == FoodOriginType.CUSTOM })
+            val filteredCustom = repo.searchFoods(query = "salad", filter = CatalogFilter.CUSTOM, limit = 60)
+            assertEquals(
+                listOf(FoodOriginType.CUSTOM to activeCustomId),
+                filteredCustom.map { it.sourceType to it.id },
+            )
         } finally {
             userDb.close()
             catalogDb.close()

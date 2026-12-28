@@ -34,6 +34,15 @@ interface CatalogDao {
     @Query(
         """
         SELECT * FROM catalog_foods
+        ORDER BY CASE WHEN id >= 90000000 THEN 0 ELSE 1 END ASC, id ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun browseCuratedFirst(limit: Int = 60): List<CatalogFoodEntity>
+
+    @Query(
+        """
+        SELECT * FROM catalog_foods
         WHERE id = :id
         LIMIT 1
         """

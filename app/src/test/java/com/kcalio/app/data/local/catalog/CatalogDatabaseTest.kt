@@ -194,6 +194,23 @@ class CatalogDatabaseTest {
             val appleSanitized = Fts5QuerySanitizer.sanitize("apple")!!
             assertTrue("Expected apple matches in catalog.db", dao.searchFts(appleSanitized, limit = 20).isNotEmpty())
 
+            // Curated Philippine staples and chains are indexed in FTS5 and retrievable
+            listOf(
+                "jollibee",
+                "chowking",
+                "adobo",
+                "sinigang",
+                "tapsilog",
+                "mang inasal",
+                "pandesal",
+                "halo-halo",
+                "lumpiang shanghai",
+            ).forEach { query ->
+                val sanitized = Fts5QuerySanitizer.sanitize(query)!!
+                val matches = dao.searchFts(sanitized, limit = 20)
+                assertTrue("Expected Philippine catalog matches for '$query'", matches.isNotEmpty())
+            }
+
             val browsed = dao.browseAlphabetical(limit = 15)
             assertEquals(15, browsed.size)
 
@@ -223,6 +240,48 @@ class CatalogDatabaseTest {
             db.close()
         }
         assertNoSidecarFiles(assetDir, catalogFile.name)
+    }
+
+    @Test
+    fun catalogDatabaseHolder_invalidatesStaleCopyOnRevisionChangeAndKeepsCurrentCopy() {
+        val dir = tempFolder.newFolder("catalog_rev_test")
+        val dbFile = File(dir, "catalog.db").apply { writeText("old-catalog-copy") }
+        val lckFile = File(dir, "catalog.db.lck").apply { writeText("lock") }
+        val stampFile = File(dir, "catalog_asset_revision.txt")
+
+        // Missing stamp -> treated as stale (deletes old local copy & sidecars)
+        assertTrue(
+            CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
+                dbFile = dbFile,
+                stampFile = stampFile,
+                expectedRevision = 2,
+            ),
+        )
+        assertFalse(dbFile.exists())
+        assertFalse(lckFile.exists())
+
+        // Recreate DB copy and write matching revision stamp -> preserved untouched
+        dbFile.writeText("fresh-catalog-copy")
+        stampFile.writeText("2")
+        assertFalse(
+            CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
+                dbFile = dbFile,
+                stampFile = stampFile,
+                expectedRevision = 2,
+            ),
+        )
+        assertTrue(dbFile.exists())
+        assertEquals("fresh-catalog-copy", dbFile.readText())
+
+        // Future revision bump -> invalidates copy again
+        assertTrue(
+            CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
+                dbFile = dbFile,
+                stampFile = stampFile,
+                expectedRevision = 3,
+            ),
+        )
+        assertFalse(dbFile.exists())
     }
 
     private fun copyAssetToTemp(catalogFile: File): File {

@@ -7,6 +7,7 @@ enum class FoodOriginType {
 
 enum class CatalogFilter {
     ALL,
+    CUSTOM,
     RECENTS,
     FAVORITES,
 }

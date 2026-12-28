@@ -58,6 +58,7 @@ class RoomFoodCatalogRepository(
 
         return when (filter) {
             CatalogFilter.ALL -> searchAll(sanitized, limit)
+            CatalogFilter.CUSTOM -> searchCustom(queryTokens, limit)
             CatalogFilter.RECENTS -> searchRecents(queryTokens, limit)
             CatalogFilter.FAVORITES -> searchFavorites(queryTokens, limit)
         }
@@ -103,7 +104,7 @@ class RoomFoodCatalogRepository(
         val favoriteIds = catalogFavoriteDao.getFavoriteIds().toHashSet()
         return if (sanitized == null) {
             val customItems = customFoodDao.getActiveCustomFoods().map { it.toUnified() }
-            val catalogItems = catalogDao.browseAlphabetical(limit).map { entity ->
+            val catalogItems = catalogDao.browseCuratedFirst(limit).map { entity ->
                 entity.toUnified(isFavorite = entity.id in favoriteIds)
             }
             (customItems + catalogItems).take(limit)
@@ -116,6 +117,18 @@ class RoomFoodCatalogRepository(
                 .sortedByDescending { it.isFavorite }
                 .take(limit)
         }
+    }
+
+    private suspend fun searchCustom(queryTokens: List<String>, limit: Int): List<UnifiedFoodItem> {
+        return customFoodDao.getActiveCustomFoods()
+            .map { it.toUnified() }
+            .filter { matchesQueryTokens(it.name, it.brand, queryTokens) }
+            .sortedWith(
+                compareByDescending<UnifiedFoodItem> { it.isFavorite }
+                    .thenBy { it.name.lowercase(Locale.ROOT) }
+                    .thenBy { it.id }
+            )
+            .take(limit)
     }
 
     private suspend fun searchRecents(queryTokens: List<String>, limit: Int): List<UnifiedFoodItem> {

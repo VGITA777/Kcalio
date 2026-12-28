@@ -127,12 +127,12 @@ class Milestone2ChallengerTest {
                     browsePlan.none { "TEMP B-TREE" in it },
             )
 
-            // Total row count (8,200 Foundation + SR Legacy rows) & zero §6.2 domain violations
+            // Total row count (8,200 Foundation + SR Legacy rows + 255 curated Philippine foods) & zero §6.2 domain violations
             val totalRows = roConn.prepare("SELECT COUNT(*) FROM catalog_foods").use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
-            assertEquals(8200L, totalRows)
+            assertEquals(8455L, totalRows)
 
             val violations = roConn.prepare(CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL).use { stmt ->
                 assertTrue(stmt.step())
@@ -179,7 +179,7 @@ class Milestone2ChallengerTest {
         // Verify Room CatalogDatabaseHolder opens cleanly in read-only TRUNCATE mode
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(copyFile.absolutePath)
         try {
-            assertEquals(8200L, catalogDb.catalogDao().countFoods())
+            assertEquals(8455L, catalogDb.catalogDao().countFoods())
         } finally {
             catalogDb.close()
         }
@@ -335,7 +335,7 @@ class Milestone2ChallengerTest {
             assertEquals("\"OR\"* \"AND\"* \"foo\"* \"bar\"*", Fts5QuerySanitizer.sanitize("(OR) AND * \"foo:bar\""))
 
             // Verify catalog_foods was NOT dropped by SQL injection query
-            assertEquals(8200L, catalogDb.catalogDao().countFoods())
+            assertEquals(8455L, catalogDb.catalogDao().countFoods())
         } finally {
             userDb.close()
             catalogDb.close()
@@ -420,7 +420,19 @@ class Milestone2ChallengerTest {
 
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
             assertEquals(0L, userDb.countForeignKeyViolations())
-            assertEquals("ok", userDb.querySingleText("PRAGMA integrity_check;"))
+            val writerIntegrity = userDb.useWriterConnection { conn ->
+                conn.usePrepared("PRAGMA integrity_check;") { stmt ->
+                    assertTrue(stmt.step())
+                    stmt.getText(0)
+                }
+            }
+            assertEquals("ok", writerIntegrity)
+            userDb.useWriterConnection { conn ->
+                conn.usePrepared("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1)") { stmt ->
+                    stmt.step()
+                }
+                Unit
+            }
         } finally {
             userDb.close()
             catalogDb.close()

@@ -412,7 +412,7 @@ class Milestone3ChallengerTest {
             assertNull(reviewed[5].catalogMatch)
             assertNull(reviewed[6].catalogMatch)
             // Verify catalog integrity untouched
-            assertEquals(8200L, catalogDb.catalogDao().countFoods())
+            assertEquals(8455L, catalogDb.catalogDao().countFoods())
         } finally {
             catalogDb.close()
         }
