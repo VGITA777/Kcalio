@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome active goal progress arc for Android 13+ Material You themed icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M82.37,47.97 A29,29 0 1,1 50.97,25.16"
+        android:strokeWidth="4.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+
+    <!-- Goal accent dot -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M71.05,27.24 A3.3,3.3 0 1,0 71.05,33.84 A3.3,3.3 0 1,0 71.05,27.24 Z" />
+
+    <!-- Sculpted botanical flame with negative-space inner ember cutout (evenOdd) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M55.2,33.2 C54.2,38.4 61.5,43.0 65.8,49.4 C68.8,53.8 69.6,59.2 68.0,64.2 C66.0,70.2 60.4,73.8 54.0,73.8 C46.4,73.8 40.2,68.2 39.2,60.8 C38.4,54.8 40.8,48.8 45.2,44.4 C45.2,48.0 46.8,50.2 48.2,51.2 C47.6,44.8 50.6,37.8 55.2,33.2 Z M54.8,49.6 C51.2,52.8 47.0,56.8 47.0,61.6 C47.0,65.8 50.2,69.0 54.0,69.0 C57.8,69.0 61.0,65.8 61.0,61.6 C61.0,57.2 57.8,53.2 54.8,49.6 Z" />
+</vector>
