@@ -613,6 +613,30 @@ class AiEstimatorViewModelTest {
         }
     }
 
+    @Test
+    fun onCleared_cleansUpAttachedAndPendingTempCameraImagesWithoutDuplicates() = runBlocking {
+        val harness = createHarness(mockResponseJson = "{}")
+        try {
+            val vm = harness.createViewModel()
+            vm.awaitState { it.apiKeyStatus.isConfigured }
+
+            val attachedUri = "content://com.kcalio.app.fileprovider/ai_capture_images/attached_temp.jpg"
+            val pendingUri = "content://com.kcalio.app.fileprovider/ai_capture_images/pending_temp.jpg"
+            vm.prepareCameraCapture(attachedUri)
+            vm.onCameraCaptureResult(success = true)
+            vm.prepareCameraCapture(pendingUri)
+            vm.awaitState { it.attachedImageUri == attachedUri && it.pendingCaptureUri == pendingUri }
+
+            val vmStore = ViewModelStore()
+            vmStore.put("ai_cleanup", vm)
+            vmStore.clear()
+
+            assertEquals(listOf(attachedUri, pendingUri), harness.cleanedUris)
+        } finally {
+            harness.close()
+        }
+    }
+
     private class FakeApiKeyStore(initialKey: String?) : ApiKeyStore {
         private var key: String? = initialKey
         private val _status = MutableStateFlow(

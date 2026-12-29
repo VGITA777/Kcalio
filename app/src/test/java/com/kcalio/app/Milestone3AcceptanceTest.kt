@@ -119,7 +119,7 @@ class Milestone3AcceptanceTest {
         )
 
         val application = manifestRoot.childElements("application").single()
-        assertEquals("true", application.getAttribute("android:allowBackup"))
+        assertEquals("false", application.getAttribute("android:allowBackup"))
         assertEquals("@xml/backup_rules", application.getAttribute("android:fullBackupContent"))
         assertEquals("@xml/data_extraction_rules", application.getAttribute("android:dataExtractionRules"))
 
@@ -495,6 +495,14 @@ class Milestone3AcceptanceTest {
             .map { it.getAttribute("domain") to it.getAttribute("path") }
             .toSet()
         assertTrue(
+            "[$label] must exclude root='.' (found $excludes)",
+            ("root" to ".") in excludes,
+        )
+        assertTrue(
+            "[$label] must exclude file='.' (found $excludes)",
+            ("file" to ".") in excludes,
+        )
+        assertTrue(
             "[$label] must exclude database='.' (found $excludes)",
             ("database" to ".") in excludes,
         )
@@ -505,6 +513,10 @@ class Milestone3AcceptanceTest {
         assertTrue(
             "[$label] must exclude sharedpref='.' (found $excludes)",
             ("sharedpref" to ".") in excludes,
+        )
+        assertTrue(
+            "[$label] must exclude external='.' (found $excludes)",
+            ("external" to ".") in excludes,
         )
     }
 

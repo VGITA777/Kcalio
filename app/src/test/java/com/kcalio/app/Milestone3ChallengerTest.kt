@@ -128,14 +128,18 @@ class Milestone3ChallengerTest {
         assertFalse(manifest.contains("android.permission.CAMERA"))
         assertTrue(manifest.contains("androidx.core.content.FileProvider"))
         assertTrue(manifest.contains("android:exported=\"false\""))
+        assertTrue(manifest.contains("android:allowBackup=\"false\""))
         assertTrue(manifest.contains("@xml/backup_rules"))
         assertTrue(manifest.contains("@xml/data_extraction_rules"))
         assertTrue(filePaths.contains("path=\"ai_images/\""))
 
         for (xml in listOf(backupRules, dataExtraction)) {
+            assertTrue(xml.contains("<exclude domain=\"root\" path=\".\" />"))
+            assertTrue(xml.contains("<exclude domain=\"file\" path=\".\" />"))
             assertTrue(xml.contains("<exclude domain=\"database\" path=\".\" />"))
             assertTrue(xml.contains("<exclude domain=\"file\" path=\"datastore/.\" />"))
             assertTrue(xml.contains("<exclude domain=\"sharedpref\" path=\".\" />"))
+            assertTrue(xml.contains("<exclude domain=\"external\" path=\".\" />"))
         }
         assertTrue(dataExtraction.contains("<cloud-backup>"))
         assertTrue(dataExtraction.contains("<device-transfer>"))
@@ -658,7 +662,7 @@ class Milestone3ChallengerTest {
             assertEquals(1, requestCount.get())
             assertTrue(vm.uiState.value.testConnectionState is TestConnectionUiState.Success)
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             prefsScope.cancel()
             userDb.close()
             Dispatchers.resetMain()
@@ -786,7 +790,7 @@ class Milestone3ChallengerTest {
             assertEquals(1L, logCount)
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             prefsScope.cancel()
             catalogDb.close()
             userDb.close()
@@ -866,7 +870,7 @@ class Milestone3ChallengerTest {
                 state.pendingCaptureUri,
             )
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             client.close()
             prefsScope.cancel()
             catalogDb.close()

@@ -20,6 +20,7 @@ object UserDatabaseHolder {
     const val DATABASE_NAME = "user.db"
     const val USER_DB_IDENTITY_HASH = "3312295f8524a2aab31f367763a51c9d"
     const val USER_DB_SCHEMA_VERSION = 2
+    internal const val DEFAULT_AI_IMAGE_ORPHAN_MAX_AGE_MS = 60L * 60L * 1000L
 
     private val mutex = Mutex()
 
@@ -92,6 +93,8 @@ object UserDatabaseHolder {
     internal fun recoverPendingRestoreAndSweepOrphans(
         dbFile: File,
         cacheDir: File?,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        aiImageMaxAgeMs: Long = DEFAULT_AI_IMAGE_ORPHAN_MAX_AGE_MS,
     ) {
         val parentDir = dbFile.parentFile
         if (parentDir != null) {
@@ -132,6 +135,21 @@ object UserDatabaseHolder {
             if (backupTmpDir.exists() && backupTmpDir.isDirectory) {
                 backupTmpDir.listFiles()?.forEach { orphan ->
                     orphan.deleteRecursively()
+                }
+            }
+
+            val aiImagesDir = File(cacheDir, "ai_images")
+            if (aiImagesDir.exists() && aiImagesDir.isDirectory) {
+                aiImagesDir.listFiles()?.forEach { orphan ->
+                    val lastModified = orphan.lastModified()
+                    val ageMs = if (lastModified > 0L) nowEpochMs - lastModified else aiImageMaxAgeMs
+                    if (ageMs >= aiImageMaxAgeMs) {
+                        try {
+                            orphan.deleteRecursively()
+                        } catch (_: Exception) {
+                            // Best-effort orphan cleanup.
+                        }
+                    }
                 }
             }
         }

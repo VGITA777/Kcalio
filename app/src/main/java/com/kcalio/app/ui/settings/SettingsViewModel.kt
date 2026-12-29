@@ -143,7 +143,16 @@ class SettingsViewModel(
     init {
         if (geminiNanoClient != null) {
             viewModelScope.launch {
-                geminiNanoClient.refreshStatus()
+                val routingMode = try {
+                    userPreferencesStore.getAiPreferences().routingMode
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    AiRoutingMode.DISABLED
+                }
+                if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
+                    geminiNanoClient.refreshStatus()
+                }
             }
         }
     }
@@ -359,6 +368,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             try {
                 userPreferencesStore.setAiRoutingMode(mode)
+                if (geminiNanoClient != null &&
+                    (mode == AiRoutingMode.AUTO || mode == AiRoutingMode.NANO_ONLY)
+                ) {
+                    geminiNanoClient.refreshStatus()
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -370,12 +384,24 @@ class SettingsViewModel(
     fun refreshNanoStatus() {
         val client = geminiNanoClient ?: return
         viewModelScope.launch {
-            client.refreshStatus()
+            val routingMode = try {
+                userPreferencesStore.getAiPreferences().routingMode
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                AiRoutingMode.DISABLED
+            }
+            if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
+                client.refreshStatus()
+            }
         }
     }
 
     fun startNanoDownload() {
-        geminiNanoClient?.startDownload()
+        val routingMode = uiState.value.aiPreferences.routingMode
+        if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
+            geminiNanoClient?.startDownload()
+        }
     }
 
     fun backupSqlite(uri: Uri) {

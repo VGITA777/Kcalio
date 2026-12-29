@@ -32,6 +32,7 @@ import com.kcalio.app.data.repository.RoomFoodCatalogRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.data.repository.WeightRepository
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.CalculateStatisticsSnapshotUseCase
@@ -259,7 +260,10 @@ class AppContainer(
                 }
                 scope.launch {
                     try {
-                        geminiNanoClient.refreshStatus()
+                        val routingMode = userPreferencesStore.getAiPreferences().routingMode
+                        if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
+                            geminiNanoClient.refreshStatus()
+                        }
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {

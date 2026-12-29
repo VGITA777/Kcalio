@@ -320,7 +320,14 @@ class AiEstimatorViewModel(
     }
 
     override fun onCleared() {
-        super.onCleared()
+        val attached = attachedImageUriFlow.value?.takeIf { it.isNotBlank() }
+        val pending = pendingCaptureUriFlow.value?.takeIf { it.isNotBlank() }
+        if (attached != null) {
+            tempImageCleaner(attached)
+        }
+        if (pending != null && pending != attached) {
+            tempImageCleaner(pending)
+        }
         geminiNanoClient?.close()
     }
 

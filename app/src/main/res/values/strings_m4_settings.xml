@@ -5,7 +5,7 @@
     <string name="settings_routing_byok_title">Cloud BYOK only</string>
     <string name="settings_routing_byok_summary">Uses your Gemini API key only. Never calls on-device Gemini Nano automatically.</string>
     <string name="settings_routing_nano_title">On-device Nano only</string>
-    <string name="settings_routing_nano_summary">Runs 100% locally with Gemini Nano and makes zero network requests.</string>
+    <string name="settings_routing_nano_summary">Keeps meal prompts and photos 100% on-device with Gemini Nano.</string>
     <string name="settings_routing_disabled_title">Disabled</string>
     <string name="settings_routing_disabled_summary">Hides AI estimation entry points across the app.</string>
 

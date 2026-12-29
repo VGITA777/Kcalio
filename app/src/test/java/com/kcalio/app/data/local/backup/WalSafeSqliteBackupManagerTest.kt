@@ -552,6 +552,38 @@ class WalSafeSqliteBackupManagerTest {
     }
 
     @Test
+    fun startupOrphanSweep_deletesStaleAiImagesAndPreservesRecentCameraHandoffs() {
+        val dbDir = tempFolder.newFolder("db_ai_sweep")
+        val cacheDir = tempFolder.newFolder("cache_ai_sweep")
+        val liveDbFile = File(dbDir, "user.db")
+        val aiImagesDir = File(cacheDir, "ai_images").apply { mkdirs() }
+
+        val fixedNowMs = 1_735_500_000_000L
+        val staleFile = File(aiImagesDir, "meal_stale.jpg").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(fixedNowMs - UserDatabaseHolder.DEFAULT_AI_IMAGE_ORPHAN_MAX_AGE_MS - 60_000L)
+        }
+        val boundaryFile = File(aiImagesDir, "meal_boundary.jpg").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(fixedNowMs - UserDatabaseHolder.DEFAULT_AI_IMAGE_ORPHAN_MAX_AGE_MS)
+        }
+        val activeHandoffFile = File(aiImagesDir, "meal_active_handoff.jpg").apply {
+            writeBytes(ByteArray(32))
+            setLastModified(fixedNowMs - 5L * 60L * 1000L)
+        }
+
+        UserDatabaseHolder.recoverPendingRestoreAndSweepOrphans(
+            dbFile = liveDbFile,
+            cacheDir = cacheDir,
+            nowEpochMs = fixedNowMs,
+        )
+
+        assertFalse("Stale abandoned capture (>1h old) must be deleted", staleFile.exists())
+        assertFalse("Boundary capture (==1h old) must be deleted", boundaryFile.exists())
+        assertTrue("Fresh active camera handoff (<1h old) must be preserved", activeHandoffFile.exists())
+    }
+
+    @Test
     fun validRestore_preservesWeightlessQuickAddPortionsAndMultiUnitCustomFoods() = runBlocking {
         val dbDir = tempFolder.newFolder("db_portion_parity")
         val cacheDir = tempFolder.newFolder("cache_portion_parity")

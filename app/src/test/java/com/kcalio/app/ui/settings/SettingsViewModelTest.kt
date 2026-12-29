@@ -3,6 +3,7 @@ package com.kcalio.app.ui.settings
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
 import com.kcalio.app.data.ai.GeminiCloudClient
@@ -649,6 +650,96 @@ class SettingsViewModelTest {
 
             vm.viewModelScope.cancel()
         } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun nanoStatusChecks_areGatedOutInDisabledAndByokOnlyModes_andRunWhenSwitchingToNanoModes() = runBlocking {
+        val harness = createHarness()
+        val checkStatusCalls = AtomicInteger(0)
+        val downloadCalls = AtomicInteger(0)
+        val countingGateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus {
+                checkStatusCalls.incrementAndGet()
+                return NanoFeatureStatus.AVAILABLE
+            }
+            override fun download(): Flow<NanoDownloadEvent> = flow {
+                downloadCalls.incrementAndGet()
+                emit(NanoDownloadEvent.Completed)
+            }
+            override suspend fun warmup() = Unit
+            override suspend fun supportsStructuredOutput(): Boolean = true
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = ""
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { countingGateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        try {
+            // 1. Persisted DISABLED mode: init, refreshNanoStatus, and startNanoDownload must not probe Nano
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.DISABLED)
+            val disabledVm = SettingsViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                geminiCloudClient = harness.restClient,
+                aiUsageRepository = harness.usageRepository,
+                geminiNanoClient = nanoClient,
+            )
+            disabledVm.awaitState { it.isLoaded && it.aiPreferences.routingMode == AiRoutingMode.DISABLED }
+            disabledVm.refreshNanoStatus()
+            disabledVm.startNanoDownload()
+            kotlinx.coroutines.delay(50)
+            assertEquals(0, checkStatusCalls.get())
+            assertEquals(0, downloadCalls.get())
+            disabledVm.cancelAndJoinScope()
+
+            // 2. Persisted BYOK_ONLY mode: init and refreshNanoStatus must not probe Nano
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
+            val byokVm = SettingsViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                geminiCloudClient = harness.restClient,
+                aiUsageRepository = harness.usageRepository,
+                geminiNanoClient = nanoClient,
+            )
+            byokVm.awaitState { it.isLoaded && it.aiPreferences.routingMode == AiRoutingMode.BYOK_ONLY }
+            byokVm.refreshNanoStatus()
+            byokVm.startNanoDownload()
+            kotlinx.coroutines.delay(50)
+            assertEquals(0, checkStatusCalls.get())
+            assertEquals(0, downloadCalls.get())
+
+            // 3. Switching into NANO_ONLY immediately probes Nano status
+            byokVm.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+            byokVm.awaitState {
+                it.aiPreferences.routingMode == AiRoutingMode.NANO_ONLY &&
+                    it.nanoAvailabilityState == NanoAvailabilityState.Available
+            }
+            val callsAfterNanoOnly = checkStatusCalls.get()
+            assertTrue("Expected checkStatus() when switching to NANO_ONLY", callsAfterNanoOnly >= 1)
+
+            // 4. Switching into AUTO also refreshes Nano status
+            byokVm.setAiRoutingMode(AiRoutingMode.AUTO)
+            byokVm.awaitState { it.aiPreferences.routingMode == AiRoutingMode.AUTO }
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (checkStatusCalls.get() <= callsAfterNanoOnly && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10)
+            }
+            assertTrue(
+                "Expected checkStatus() when switching to AUTO",
+                checkStatusCalls.get() > callsAfterNanoOnly,
+            )
+
+            byokVm.cancelAndJoinScope()
+        } finally {
+            nanoClient.close()
             harness.close()
         }
     }
