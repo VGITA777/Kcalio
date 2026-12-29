@@ -20,7 +20,7 @@
 
 ### DO NOT
 * **DO NOT** apply the legacy `org.jetbrains.kotlin.android` Gradle plugin (AGP 9.x includes built-in Kotlin and fails if applied).
-* **DO NOT** hardcode any API key in `BuildConfig`, `gradle.properties`, or source code.
+* **DO NOT** hardcode any API key in `BuildConfig`, `../gradle.properties`, or source code.
 * **DO NOT** use deprecated `EncryptedSharedPreferences` (`androidx.security:security-crypto`).
 * **DO NOT** use the deprecated `com.google.ai.client.generativeai` Android SDK or Firebase AI Logic.
 * **DO NOT** use deprecated Compose value-based `BasicTextField` + `VisualTransformation` or stateless `Slider` (use `TextFieldState` and `SliderState` per Compose BOM `2026.12.00`).
