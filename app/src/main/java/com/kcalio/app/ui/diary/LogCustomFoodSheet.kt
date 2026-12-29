@@ -922,19 +922,6 @@ private fun LogCustomFoodButtonLabel(
     )
 }
 
-internal fun formatServingChipLabel(label: String, grams: Double): String {
-    val cleanLabel = label.trim()
-    val gramsText = "${formatInputNumber(grams)}g"
-    return when {
-        cleanLabel.isEmpty() || cleanLabel.equals(gramsText, ignoreCase = true) ->
-            "1 serving · $gramsText"
-        cleanLabel.equals("1 serving", ignoreCase = true) ||
-            cleanLabel.equals("serving", ignoreCase = true) ->
-            "1 serving · $gramsText"
-        else -> "$cleanLabel · $gramsText"
-    }
-}
-
 internal fun formatFoodSupportingLine(item: CustomFoodItem): String {
     val base = "${item.kcalPer100g.roundToInt()} kcal / 100g"
     val servingGrams = formatInputNumber(item.defaultServingGrams)
@@ -958,23 +945,6 @@ internal fun formatFoodSupportingLine(item: CustomFoodItem): String {
         brand.isNotEmpty() && !item.name.contains(brand, ignoreCase = true)
     }
     return listOfNotNull(brandPrefix, base, servingPart, extraUnitsPart).joinToString(" · ")
-}
-
-internal fun formatServingRatioBadge(grams: Double, defaultServingGrams: Double): String {
-    val gramsText = "${formatInputNumber(grams)}g"
-    if (defaultServingGrams <= 0.0) return gramsText
-    val ratio = grams / defaultServingGrams
-    val roundedHalf = (ratio * 2.0).roundToInt() / 2.0
-    return if (roundedHalf >= 0.5 && abs(ratio - roundedHalf) < 0.03) {
-        val ratioLabel = when {
-            abs(roundedHalf - 0.5) < 0.01 -> "½×"
-            roundedHalf % 1.0 == 0.0 -> "${roundedHalf.roundToInt()}×"
-            else -> "${formatInputNumber(roundedHalf)}×"
-        }
-        "$gramsText · $ratioLabel"
-    } else {
-        gramsText
-    }
 }
 
 internal fun selectVisibleCustomFoods(

@@ -149,7 +149,6 @@ object PortionUnitNormalizer {
         put("tacos", "taco")
         put("nuggets", "nugget")
         put("wings", "wing")
-        put("strips", "strip")
         put("drops", "drop")
         put("handfuls", "handful")
         put("series", "series")

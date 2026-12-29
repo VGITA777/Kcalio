@@ -23,14 +23,6 @@ interface AiUsageLogDao {
 
     @Query(
         """
-        SELECT COUNT(*) FROM ai_usage_logs
-        WHERE engine = :engine AND timestamp_epoch_ms >= :sinceEpochMs AND success = 1
-        """
-    )
-    suspend fun countSuccessSince(engine: String, sinceEpochMs: Long): Int
-
-    @Query(
-        """
         SELECT COUNT(*) AS total_count, COALESCE(SUM(success), 0) AS success_count
         FROM ai_usage_logs
         WHERE engine = :engine

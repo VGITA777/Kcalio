@@ -271,16 +271,6 @@ suspend fun UserDatabase.queryTextSet(sql: String): Set<String> {
     }
 }
 
-suspend fun UserDatabase.explainQueryPlan(sql: String): List<String> {
-    return useReaderConnection { conn ->
-        conn.usePrepared("EXPLAIN QUERY PLAN $sql") { stmt ->
-            buildList {
-                while (stmt.step()) add(stmt.getText(3))
-            }
-        }
-    }
-}
-
 suspend fun UserDatabase.assertFtsIntegrityValid() {
     useWriterConnection { conn ->
         conn.usePrepared("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1)") { stmt ->

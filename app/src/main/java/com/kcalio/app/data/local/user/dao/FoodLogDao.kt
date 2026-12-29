@@ -332,15 +332,6 @@ interface FoodLogDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPortion(entity: FoodLogPortionEntity)
 
-    @Query("DELETE FROM food_log_catalog_sources WHERE food_log_id = :foodLogId")
-    suspend fun deleteCatalogSourceByLogId(foodLogId: Long)
-
-    @Query("DELETE FROM food_log_custom_sources WHERE food_log_id = :foodLogId")
-    suspend fun deleteCustomSourceByLogId(foodLogId: Long)
-
-    @Query("DELETE FROM food_log_portions WHERE food_log_id = :foodLogId")
-    suspend fun deletePortionByLogId(foodLogId: Long)
-
     @Query(
         """
         UPDATE food_logs

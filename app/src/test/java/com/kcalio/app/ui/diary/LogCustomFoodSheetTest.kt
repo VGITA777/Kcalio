@@ -11,15 +11,6 @@ import org.junit.Test
 class LogCustomFoodSheetTest {
 
     @Test
-    fun formatServingChipLabel_avoidsDuplicateServingText() {
-        assertEquals("1 serving · 15g", formatServingChipLabel("1 serving", 15.0))
-        assertEquals("1 serving · 15g", formatServingChipLabel("serving", 15.0))
-        assertEquals("1 serving · 100g", formatServingChipLabel("100g", 100.0))
-        assertEquals("1 bowl · 220g", formatServingChipLabel("1 bowl", 220.0))
-        assertEquals("4 pieces · 100g", formatServingChipLabel("4 pieces", 100.0))
-    }
-
-    @Test
     fun formatFoodSupportingLine_staysConciseAndShowsMultiUnitIndicator() {
         val sauce = CustomFoodItem(
             id = 1L,
@@ -66,15 +57,6 @@ class LogCustomFoodSheetTest {
             portions = emptyList(),
         )
         assertEquals("380 kcal / 100g", formatFoodSupportingLine(plain100g))
-    }
-
-    @Test
-    fun formatServingRatioBadge_showsCleanMultipliersWhenAligned() {
-        assertEquals("15g · 1×", formatServingRatioBadge(15.0, 15.0))
-        assertEquals("7.5g · ½×", formatServingRatioBadge(7.5, 15.0))
-        assertEquals("30g · 2×", formatServingRatioBadge(30.0, 15.0))
-        assertEquals("45g · 3×", formatServingRatioBadge(45.0, 15.0))
-        assertEquals("23g", formatServingRatioBadge(23.0, 15.0))
     }
 
     @Test
