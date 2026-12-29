@@ -2,6 +2,7 @@ package com.kcalio.app.ui.diary
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
@@ -117,7 +118,7 @@ class DiaryDateSelectorTest {
             assertFalse(historicalState.isToday)
             assertEquals(610.0, historicalState.summary.totalKcal, 1e-6)
 
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             db.close()
         }

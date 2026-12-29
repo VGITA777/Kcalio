@@ -704,7 +704,7 @@ class Milestone2ChallengerTest {
             assertEquals(AiSource.CATALOG, logged.aiSource)
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
             Dispatchers.resetMain()

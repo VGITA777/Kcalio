@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.room3.useReaderConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
@@ -154,7 +155,7 @@ class CatalogViewModelTest {
                 fakeCatalogRepo.searchCalls,
             )
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             Dispatchers.resetMain()
         }
     }
@@ -219,7 +220,7 @@ class CatalogViewModelTest {
                 )
             } finally {
                 CatalogViewModel.prewarmDefaultBrowsePayload(null)
-                vm.viewModelScope.cancel()
+                vm.cancelAndJoinScope()
             }
         } finally {
             userDb.close()
@@ -428,7 +429,7 @@ class CatalogViewModelTest {
                 userDb.querySingleLong("SELECT COUNT(*) FROM custom_foods WHERE id = $tempBarId"),
             )
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
             Dispatchers.resetMain()
@@ -482,7 +483,7 @@ class CatalogViewModelTest {
             val afterFav = vm.awaitState { it.selectedItem?.isFavorite == true }
             assertEquals(listOf("piece", "bucket"), afterFav.selectedItem!!.portions.map { it.unitLabel })
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
             Dispatchers.resetMain()
@@ -561,7 +562,7 @@ class CatalogViewModelTest {
             assertEquals(listOf("piece"), afterEdit.selectedItem!!.portions.map { it.unitLabel })
             assertEquals(30.0, afterEdit.selectedItem!!.portions.single().gramsPerUnit, 1e-6)
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
             Dispatchers.resetMain()
@@ -662,7 +663,7 @@ class CatalogViewModelTest {
 
             assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
             Dispatchers.resetMain()

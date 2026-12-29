@@ -3,6 +3,7 @@ package com.kcalio.app.ui.diary
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
@@ -156,7 +157,7 @@ class DiaryViewModelMilestone2Test {
             }
             assertEquals(110.0, singleCopied.summary.totalKcal, 1e-6)
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
         }
@@ -245,7 +246,7 @@ class DiaryViewModelMilestone2Test {
             val sixDayAvg = (80.0 + 79.8 + 79.4 + 79.0 + 78.8 + 78.6) / 6.0
             assertEquals(sixDayAvg, afterDeleteState.sevenDayWeightAverage?.averageKg!!, 1e-9)
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
         }
     }
@@ -286,7 +287,7 @@ class DiaryViewModelMilestone2Test {
             assertNull(afterNav.sevenDayWeightAverage)
             assertNull(afterNav.snackbarEvent)
         } finally {
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
             userDb.close()
         }
     }

@@ -3,6 +3,7 @@ package com.kcalio.app.ui.diary
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
@@ -100,8 +101,8 @@ class DiaryViewModelTest {
             vm2.goToToday()
             val backToday = vm2.awaitState { it.selectedDateIso == "2026-10-15" }
             assertTrue(backToday.isToday)
-            vm1.viewModelScope.cancel()
-            vm2.viewModelScope.cancel()
+            vm1.cancelAndJoinScope()
+            vm2.cancelAndJoinScope()
         } finally {
             db.close()
         }
@@ -147,7 +148,7 @@ class DiaryViewModelTest {
             assertEquals(480.0, bySlot.getValue(MealSlot.LUNCH).totalKcal, 1e-6)
             assertEquals(650.0, bySlot.getValue(MealSlot.DINNER).totalKcal, 1e-6)
             assertEquals(95.0, bySlot.getValue(MealSlot.SNACKS).totalKcal, 1e-6)
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             db.close()
         }
@@ -304,7 +305,7 @@ class DiaryViewModelTest {
             assertEquals(1.33, afterHardDeleteEntry.portionQuantity!!, 1e-6)
             assertEquals("tub", afterHardDeleteEntry.portionUnit)
             assertEquals(126.0, hardDeletedState.summary.totalKcal, 1e-6)
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             db.close()
         }
@@ -359,7 +360,7 @@ class DiaryViewModelTest {
             vm.consumeSnackbarEvent(eventId)
             val cleared = vm.awaitState { it.snackbarEvent == null }
             assertNull(cleared.snackbarEvent)
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             db.close()
         }
@@ -422,7 +423,7 @@ class DiaryViewModelTest {
                 it.selectedDateIso == "2026-10-09" && it.activeGoal == null
             }
             assertNull(onOct9.activeGoal)
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             db.close()
         }
@@ -459,7 +460,7 @@ class DiaryViewModelTest {
             val reEnabled = vm.awaitState { it.isAiEnabled }
             assertTrue(reEnabled.isAiEnabled)
 
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             prefsScope.cancel()
             db.close()
@@ -540,7 +541,7 @@ class DiaryViewModelTest {
             assertNull(granola.portionQuantity)
             assertNull(granola.portionUnit)
 
-            vm.viewModelScope.cancel()
+            vm.cancelAndJoinScope()
         } finally {
             db.close()
         }

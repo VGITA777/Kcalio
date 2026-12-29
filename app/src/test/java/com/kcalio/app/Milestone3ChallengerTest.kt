@@ -160,14 +160,14 @@ class Milestone3ChallengerTest {
                     async(Dispatchers.IO) {
                         repeat(12) { iter ->
                             val k = workerKeys[workerIdx]
-                            store.saveApiKey(k)
+                            retryOnWindowsRenameLock { store.saveApiKey(k) }
                             val readBack = store.getApiKey()
                             if (readBack != null) {
                                 assertTrue(readBack.startsWith("AIzaWorkerKey_"))
                             }
                             store.status.first()
                             if (iter % 4 == 0) {
-                                store.clearApiKey()
+                                retryOnWindowsRenameLock { store.clearApiKey() }
                             }
                         }
                     }
@@ -177,13 +177,40 @@ class Milestone3ChallengerTest {
 
             // Final write & verify disk never contains any plaintext secret
             val finalSecret = "AIzaFinalConcurrentSecret8765"
-            store.saveApiKey(finalSecret)
+            retryOnWindowsRenameLock { store.saveApiKey(finalSecret) }
             assertEquals(finalSecret, store.getApiKey())
             val rawDisk = storeFile.readBytes().decodeToString()
             assertFalse(rawDisk.contains(finalSecret))
             workerKeys.forEach { assertFalse(rawDisk.contains(it)) }
         } finally {
             scope.cancel()
+        }
+    }
+
+    /**
+     * On Windows NTFS, DataStore's `Files.move(tmp, target, REPLACE_EXISTING)` can transiently
+     * fail with `AccessDeniedException` during rapid back-to-back renames in `%TEMP%` when
+     * Defender/minifilters briefly hold a handle. Retries only that Windows-specific transient
+     * cause without masking real I/O or concurrency failures.
+     */
+    private suspend fun <T> retryOnWindowsRenameLock(
+        maxAttempts: Int = 6,
+        block: suspend () -> T,
+    ): T {
+        val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: java.io.IOException) {
+                attempt++
+                val isAccessDenied = generateSequence<Throwable>(e) { it.cause }
+                    .any { it is java.nio.file.AccessDeniedException }
+                if (!isWindows || !isAccessDenied || attempt >= maxAttempts) {
+                    throw e
+                }
+                kotlinx.coroutines.delay(10L * attempt)
+            }
         }
     }
 

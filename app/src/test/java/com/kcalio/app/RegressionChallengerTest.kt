@@ -937,6 +937,7 @@ class RegressionChallengerTest {
         val restoredDate = LocalDate.of(2026, 8, 8)
 
         val viewModelStore = ViewModelStore()
+        var createdViewModel: DiaryViewModel? = null
         try {
             goalRepo.saveGoalPlan(
                 GoalPlan(
@@ -972,6 +973,7 @@ class RegressionChallengerTest {
                 goalRepository = goalRepo,
                 todayProvider = { today },
             )
+            createdViewModel = viewModel
             viewModelStore.put("diary", viewModel)
 
             // Restored date is preserved rather than overwritten by todayProvider()
@@ -1066,6 +1068,7 @@ class RegressionChallengerTest {
             assertNotNull(errorSnackbar)
         } finally {
             viewModelStore.clear()
+            createdViewModel?.cancelAndJoinScope()
             Dispatchers.resetMain()
             db.close()
         }
@@ -1083,6 +1086,7 @@ class RegressionChallengerTest {
         val goalRepo = RoomGoalRepository(db, nowEpochMs = { ++clockMs })
         val today = LocalDate.of(2026, 8, 10)
         val viewModelStore = ViewModelStore()
+        var createdViewModel: DiaryViewModel? = null
 
         try {
             val viewModel = DiaryViewModel(
@@ -1092,6 +1096,7 @@ class RegressionChallengerTest {
                 goalRepository = goalRepo,
                 todayProvider = { today },
             )
+            createdViewModel = viewModel
             viewModelStore.put("diary", viewModel)
             viewModel.uiState.first { !it.isLoading }
 
@@ -1144,6 +1149,7 @@ class RegressionChallengerTest {
             )
         } finally {
             viewModelStore.clear()
+            createdViewModel?.cancelAndJoinScope()
             Dispatchers.resetMain()
             db.close()
         }

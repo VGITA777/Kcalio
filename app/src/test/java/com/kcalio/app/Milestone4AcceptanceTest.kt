@@ -316,7 +316,7 @@ class Milestone4AcceptanceTest {
                 withTimeout(5_000.milliseconds) {
                     aiVm.uiState.first { it.confirmedNavigationEventId != null }
                 }
-                aiVm.viewModelScope.cancel()
+                aiVm.cancelAndJoinScope()
 
                 // 3. Verify SettingsViewModel dual usage counters
                 val settingsVm = SettingsViewModel(
@@ -334,7 +334,7 @@ class Milestone4AcceptanceTest {
                 }
                 assertEquals(AiUsageSummary(1, 0, 1), settingsState.cloudByokUsage)
                 assertEquals(AiUsageSummary(1, 1, 0), settingsState.onDeviceNanoUsage)
-                settingsVm.viewModelScope.cancel()
+                settingsVm.cancelAndJoinScope()
 
                 // 4. WAL-safe .sqlite backup -> wipe live DB -> restore -> verify restored DB + preserved BYOK key
                 var restoreCallbacks = 0
@@ -426,7 +426,7 @@ class Milestone4AcceptanceTest {
                     diaryVm.uiState.first { !it.isLoading && !it.isAiEnabled }
                 }
                 assertFalse(diaryDisabled.isAiEnabled)
-                diaryVm.viewModelScope.cancel()
+                diaryVm.cancelAndJoinScope()
             } finally {
                 nanoClient.close()
                 restClient.close()
