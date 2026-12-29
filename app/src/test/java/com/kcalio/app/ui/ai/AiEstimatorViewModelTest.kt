@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.ai.AiRoutingEngine
 import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
@@ -20,7 +21,6 @@ import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
-import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
@@ -34,21 +34,24 @@ import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
 import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
+import com.kcalio.app.ui.settings.FakeApiKeyStore
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -66,6 +69,7 @@ import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import java.io.File
 import java.time.LocalDate
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -94,8 +98,9 @@ class AiEstimatorViewModelTest {
                 }
             """.trimIndent(),
         )
+        var vm: AiEstimatorViewModel? = null
         try {
-            val vm = harness.createViewModel(initialMealSlotName = MealSlot.LUNCH.name)
+            vm = harness.createViewModel(initialMealSlotName = MealSlot.LUNCH.name)
             vm.awaitState { it.apiKeyStatus.isConfigured }
 
             vm.updatePromptText("1 banana and a protein oat latte")
@@ -118,9 +123,8 @@ class AiEstimatorViewModelTest {
             // Raw AI estimates MUST NOT be auto-inserted into food_logs before user confirmation
             val logsBeforeConfirm = harness.diaryRepository.observeLogsForDate(fixedToday.toString()).first()
             assertTrue(logsBeforeConfirm.isEmpty())
-
-            vm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -140,9 +144,11 @@ class AiEstimatorViewModelTest {
                 }
             """.trimIndent(),
         )
+        val savedState = SavedStateHandle()
+        var vm1: AiEstimatorViewModel? = null
+        var vm2: AiEstimatorViewModel? = null
         try {
-            val savedState = SavedStateHandle()
-            val vm1 = harness.createViewModel(savedStateHandle = savedState)
+            vm1 = harness.createViewModel(savedStateHandle = savedState)
             vm1.awaitState { it.apiKeyStatus.isConfigured }
 
             vm1.updatePromptText("Morning banana")
@@ -152,10 +158,11 @@ class AiEstimatorViewModelTest {
             vm1.estimateMeal()
 
             vm1.awaitState { !it.isEstimating && it.isReviewSheetOpen }
-            vm1.viewModelScope.cancel()
+            vm1.cancelAndJoinScope()
+            vm1 = null
 
             // Simulate process death / ViewModel recreation with same SavedStateHandle
-            val vm2 = harness.createViewModel(savedStateHandle = savedState)
+            vm2 = harness.createViewModel(savedStateHandle = savedState)
             val restored = vm2.awaitState { it.reviewItems.isNotEmpty() }
 
             assertEquals("Morning banana", restored.promptText)
@@ -194,9 +201,9 @@ class AiEstimatorViewModelTest {
                     "content://com.kcalio.app.fileprovider/ai_capture_images/temp_2.jpg",
                 ),
             )
-
-            vm2.viewModelScope.cancel()
         } finally {
+            vm1?.cancelAndJoinScope()
+            vm2?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -217,8 +224,9 @@ class AiEstimatorViewModelTest {
                     }
                 """.trimIndent(),
             )
+            var vm: AiEstimatorViewModel? = null
             try {
-                val vm = harness.createViewModel()
+                vm = harness.createViewModel()
                 vm.awaitState { it.apiKeyStatus.isConfigured }
                 vm.updatePromptText("Banana")
                 vm.estimateMeal()
@@ -265,8 +273,27 @@ class AiEstimatorViewModelTest {
                 assertFalse(tiny.canSaveToMyFoods)
                 assertFalse(tiny.saveToMyFoods)
 
-                vm.viewModelScope.cancel()
+                // 5. Re-estimate a fresh unmodified CATALOG item and verify updateItemName flips provenance to CLOUD_BYOK
+                vm.estimateMeal()
+                val reStaged = vm.awaitState {
+                    !it.isEstimating &&
+                        it.isReviewSheetOpen &&
+                        it.reviewItems.single().isUnmodifiedCatalogMatch &&
+                        !it.reviewItems.single().isModifiedFromCatalog
+                }
+                val freshItemId = reStaged.reviewItems.single().localId
+                assertEquals(AiSource.CATALOG, reStaged.reviewItems.single().effectiveAiSource)
+
+                vm.updateItemName(freshItemId, "Organic Banana")
+                val nameEdited = vm.awaitState {
+                    it.reviewItems.single().name == "Organic Banana" &&
+                        it.reviewItems.single().isModifiedFromCatalog
+                }.reviewItems.single()
+                assertFalse(nameEdited.isUnmodifiedCatalogMatch)
+                assertEquals(AiSource.CLOUD_BYOK, nameEdited.effectiveAiSource)
+                assertTrue(nameEdited.canSaveToMyFoods)
             } finally {
+                vm?.cancelAndJoinScope()
                 harness.close()
             }
         }
@@ -286,8 +313,9 @@ class AiEstimatorViewModelTest {
                 }
             """.trimIndent(),
         )
+        var vm: AiEstimatorViewModel? = null
         try {
-            val vm = harness.createViewModel(initialMealSlotName = MealSlot.BREAKFAST.name)
+            vm = harness.createViewModel(initialMealSlotName = MealSlot.BREAKFAST.name)
             vm.awaitState { it.apiKeyStatus.isConfigured }
             vm.updatePromptText("1 banana and 1 cup protein oat latte")
             vm.estimateMeal()
@@ -346,9 +374,8 @@ class AiEstimatorViewModelTest {
             assertEquals("cup", customPortions.single().unitLabel)
             assertEquals(240.0, customPortions.single().gramsPerUnit, 0.01)
             assertEquals(1.5, customPortions.single().defaultQuantity, 0.01)
-
-            vm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -368,9 +395,15 @@ class AiEstimatorViewModelTest {
                 }
             """.trimIndent(),
         )
+        var vm: AiEstimatorViewModel? = null
         try {
-            val vm = harness.createViewModel(initialMealSlotName = MealSlot.BREAKFAST.name)
+            vm = harness.createViewModel(initialMealSlotName = MealSlot.BREAKFAST.name)
             vm.awaitState { it.apiKeyStatus.isConfigured }
+
+            // openReviewSheet is a no-op when reviewItems is empty
+            vm.openReviewSheet()
+            assertFalse(vm.uiState.value.isReviewSheetOpen)
+
             vm.updatePromptText("Breakfast snack")
             vm.estimateMeal()
 
@@ -379,6 +412,12 @@ class AiEstimatorViewModelTest {
             val bananaId = staged.reviewItems[0].localId
             val matchaId = staged.reviewItems[1].localId
             val cookieId = staged.reviewItems[2].localId
+
+            // dismissReviewSheet followed by openReviewSheet reopens staged items
+            vm.dismissReviewSheet()
+            vm.awaitState { !it.isReviewSheetOpen }
+            vm.openReviewSheet()
+            assertTrue(vm.awaitState { it.isReviewSheetOpen }.reviewItems.size == 3)
 
             // Exclude all items first -> confirmAndLog must keep sheet open and show error
             vm.toggleItemIncluded(bananaId, false)
@@ -403,6 +442,13 @@ class AiEstimatorViewModelTest {
             assertTrue(afterConfirm.reviewItems.isEmpty())
             assertNull(afterConfirm.confirmError)
 
+            // consumeConfirmedNavigationEvent ignores mismatched ID and clears matching ID
+            val eventId = afterConfirm.confirmedNavigationEventId!!
+            vm.consumeConfirmedNavigationEvent(eventId + 999L)
+            assertEquals(eventId, vm.uiState.value.confirmedNavigationEventId)
+            vm.consumeConfirmedNavigationEvent(eventId)
+            assertNull(vm.awaitState { it.confirmedNavigationEventId == null }.confirmedNavigationEventId)
+
             val logged = harness.diaryRepository.observeLogsForDate(fixedToday.toString()).first()
             assertEquals(2, logged.size)
             assertEquals("Bananas, raw", logged[0].foodName)
@@ -413,9 +459,8 @@ class AiEstimatorViewModelTest {
             val customFoods = harness.userDatabase.customFoodDao().observeActiveCustomFoods().first()
             assertEquals(1, customFoods.size)
             assertEquals("Matcha latte", customFoods.single().name)
-
-            vm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -423,17 +468,24 @@ class AiEstimatorViewModelTest {
     @Test
     fun estimationErrors_mapMissingKeyAndUnauthorizedToSettingsAction() = runBlocking {
         val harnessMissingKey = createHarness(initialApiKey = null, statusCode = HttpStatusCode.OK, mockResponseJson = "{}")
+        var missingKeyVm: AiEstimatorViewModel? = null
         try {
-            val vm = harnessMissingKey.createViewModel()
-            vm.awaitState { true }
-            vm.updatePromptText("Toast")
-            vm.estimateMeal()
+            harnessMissingKey.userPreferencesStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
+            missingKeyVm = harnessMissingKey.createViewModel()
+            missingKeyVm.awaitState {
+                !it.apiKeyStatus.isConfigured && it.routingMode == AiRoutingMode.BYOK_ONLY
+            }
+            missingKeyVm.updatePromptText("Toast")
+            missingKeyVm.estimateMeal()
 
-            val errState = vm.awaitState { !it.isEstimating && it.estimationError != null }
+            val errState = missingKeyVm.awaitState { !it.isEstimating && it.estimationError != null }
             assertTrue(errState.estimationError is AiEstimatorError.MissingApiKey)
             assertTrue(errState.estimationError!!.requiresSettingsAction)
-            vm.viewModelScope.cancel()
+
+            missingKeyVm.dismissError()
+            assertNull(missingKeyVm.awaitState { it.estimationError == null }.estimationError)
         } finally {
+            missingKeyVm?.cancelAndJoinScope()
             harnessMissingKey.close()
         }
 
@@ -442,17 +494,18 @@ class AiEstimatorViewModelTest {
             statusCode = HttpStatusCode.Unauthorized,
             mockResponseJson = """{"error":{"code":401,"message":"API key invalid"}}""",
         )
+        var unauthVm: AiEstimatorViewModel? = null
         try {
-            val vm = harness401.createViewModel()
-            vm.awaitState { it.apiKeyStatus.isConfigured }
-            vm.updatePromptText("Toast")
-            vm.estimateMeal()
+            unauthVm = harness401.createViewModel()
+            unauthVm.awaitState { it.apiKeyStatus.isConfigured }
+            unauthVm.updatePromptText("Toast")
+            unauthVm.estimateMeal()
 
-            val errState = vm.awaitState { !it.isEstimating && it.estimationError != null }
+            val errState = unauthVm.awaitState { !it.isEstimating && it.estimationError != null }
             assertTrue(errState.estimationError is AiEstimatorError.Unauthorized)
             assertTrue(errState.estimationError!!.requiresSettingsAction)
-            vm.viewModelScope.cancel()
         } finally {
+            unauthVm?.cancelAndJoinScope()
             harness401.close()
         }
     }
@@ -464,13 +517,15 @@ class AiEstimatorViewModelTest {
             statusCode = HttpStatusCode.Unauthorized,
             mockResponseJson = """{"error":{"code":401,"message":"API key invalid"}}""",
         )
-        val warmupCalls = AtomicInteger(0)
+        val recordedWarmupModes = Collections.synchronizedList(mutableListOf<AiRoutingMode>())
+        val warmupCalled = CompletableDeferred<Unit>()
         val closeCalls = AtomicInteger(0)
         val gateway = object : NanoPromptGateway {
             override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.AVAILABLE
             override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
             override suspend fun warmup() {
-                warmupCalls.incrementAndGet()
+                recordedWarmupModes.add(harness.userPreferencesStore.getAiPreferences().routingMode)
+                warmupCalled.complete(Unit)
             }
             override suspend fun supportsStructuredOutput(): Boolean = true
             override suspend fun generateStructuredMeal(
@@ -526,9 +581,12 @@ class AiEstimatorViewModelTest {
         )
         val routingUseCase = EstimateMealWithRoutingUseCase(routingEngine)
 
+        var vm: AiEstimatorViewModel? = null
+        var recreatedVm: AiEstimatorViewModel? = null
         try {
             val savedState = SavedStateHandle()
-            val vm = AiEstimatorViewModel(
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.DISABLED)
+            vm = AiEstimatorViewModel(
                 savedStateHandle = savedState,
                 apiKeyStore = harness.apiKeyStore,
                 userPreferencesStore = harness.userPreferencesStore,
@@ -543,20 +601,19 @@ class AiEstimatorViewModelTest {
                 networkMonitor = networkMonitor,
             )
 
-            // 1. BYOK_ONLY does NOT warm up Nano; AUTO DOES warm up Nano
+            // 1. DISABLED and BYOK_ONLY do NOT warm up Nano; AUTO DOES warm up Nano
+            vm.awaitState { it.routingMode == AiRoutingMode.DISABLED }
+            vm.onEstimatorOpened()
+
             harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
             vm.awaitState { it.routingMode == AiRoutingMode.BYOK_ONLY }
             vm.onEstimatorOpened()
-            assertEquals(0, warmupCalls.get())
 
             harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.AUTO)
             vm.awaitState { it.routingMode == AiRoutingMode.AUTO }
             vm.onEstimatorOpened()
-            val deadline = System.currentTimeMillis() + 2_000L
-            while (warmupCalls.get() == 0 && System.currentTimeMillis() < deadline) {
-                kotlinx.coroutines.delay(10)
-            }
-            assertEquals(1, warmupCalls.get())
+            withTimeout(5_000.milliseconds) { warmupCalled.await() }
+            assertEquals(listOf(AiRoutingMode.AUTO), recordedWarmupModes.toList())
 
             // 2. 401 in AUTO surfaces Unauthorized(canFallbackToNano = true), then explicit Nano fallback opens review
             vm.updatePromptText("Protein smoothie")
@@ -577,7 +634,7 @@ class AiEstimatorViewModelTest {
             vmStore.clear() // invokes onCleared() -> geminiNanoClient.close()
             assertEquals(1, closeCalls.get())
 
-            val recreatedVm = AiEstimatorViewModel(
+            recreatedVm = AiEstimatorViewModel(
                 savedStateHandle = savedState,
                 apiKeyStore = harness.apiKeyStore,
                 userPreferencesStore = harness.userPreferencesStore,
@@ -605,9 +662,125 @@ class AiEstimatorViewModelTest {
             val disabledErr = recreatedVm.awaitState { !it.isEstimating && it.estimationError != null }
             assertTrue(disabledErr.estimationError is AiEstimatorError.General)
             assertTrue(disabledErr.estimationError!!.requiresSettingsAction)
-
-            recreatedVm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
+            recreatedVm?.cancelAndJoinScope()
+            nanoClient.close()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun savedStateHandle_preservesFallbackReasonOnOfflineFailure_andIgnoresCorruptEnums() = runBlocking {
+        val harness = createHarness(
+            initialApiKey = null,
+            statusCode = HttpStatusCode.OK,
+            mockResponseJson = "{}",
+        )
+        val offlineMonitor = object : NetworkMonitor {
+            override val isOnline: StateFlow<Boolean> = MutableStateFlow(false)
+        }
+        val unavailableGateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.UNAVAILABLE
+            override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
+            override suspend fun warmup() = Unit
+            override suspend fun supportsStructuredOutput(): Boolean = false
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { unavailableGateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+        val usageRepo = RoomAiUsageRepository(harness.userDatabase, nowEpochMs = { 1_735_400_000_000L })
+        val routingEngine = AiRoutingEngine(
+            networkMonitor = offlineMonitor,
+            apiKeyStore = harness.apiKeyStore,
+            userPreferencesStore = harness.userPreferencesStore,
+            imagePreprocessor = object : ImagePreprocessor {
+                override suspend fun prepareImage(uriString: String): EncodedMealImage =
+                    EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
+            },
+            nanoImagePreprocessor = object : NanoImagePreprocessor {
+                override suspend fun prepareImageForNano(uriString: String): NanoMealImage =
+                    object : NanoMealImage {
+                        override fun close() = Unit
+                    }
+            },
+            geminiCloudClient = harness.restClient,
+            geminiNanoClient = nanoClient,
+            aiUsageRepository = usageRepo,
+        )
+        val routingUseCase = EstimateMealWithRoutingUseCase(routingEngine)
+        val savedState = SavedStateHandle()
+        var vm1: AiEstimatorViewModel? = null
+        var vm2: AiEstimatorViewModel? = null
+        var corruptVm: AiEstimatorViewModel? = null
+
+        try {
+            vm1 = AiEstimatorViewModel(
+                savedStateHandle = savedState,
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.DINNER.name,
+                todayProvider = { fixedToday },
+                estimateMealWithRoutingUseCase = routingUseCase,
+                geminiNanoClient = nanoClient,
+                networkMonitor = offlineMonitor,
+            )
+            vm1.awaitState { !it.isOnline }
+            vm1.updatePromptText("Salmon and rice")
+            vm1.estimateMeal()
+
+            // Exercises AiEstimateOutcome.Failure branch on offline + unavailable Nano
+            val failed = vm1.awaitState { !it.isEstimating && it.estimationError != null }
+            assertTrue(failed.estimationError is AiEstimatorError.General)
+            assertTrue(failed.estimationError!!.suggestManualEntry)
+            assertEquals(AiFallbackReason.OFFLINE, failed.fallbackReason)
+            assertNull(failed.lastEngineUsed)
+
+            vm1.cancelAndJoinScope()
+            vm1 = null
+
+            vm2 = AiEstimatorViewModel(
+                savedStateHandle = savedState,
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.DINNER.name,
+                todayProvider = { fixedToday },
+                estimateMealWithRoutingUseCase = routingUseCase,
+                geminiNanoClient = nanoClient,
+                networkMonitor = offlineMonitor,
+            )
+            val restored = vm2.awaitState { !it.isOnline && it.fallbackReason == AiFallbackReason.OFFLINE }
+            assertEquals(AiFallbackReason.OFFLINE, restored.fallbackReason)
+            assertNull(restored.lastEngineUsed)
+
+            // Corrupt KEY_FALLBACK_REASON and KEY_LAST_ENGINE_USED decode cleanly to null
+            val corruptState = SavedStateHandle(
+                mapOf(
+                    AiEstimatorViewModel.KEY_FALLBACK_REASON to "NOT_A_VALID_REASON",
+                    AiEstimatorViewModel.KEY_LAST_ENGINE_USED to "NOT_A_VALID_ENGINE",
+                ),
+            )
+            corruptVm = harness.createViewModel(savedStateHandle = corruptState)
+            val sanitized = corruptVm.awaitState { it.routingMode == AiRoutingMode.AUTO }
+            assertNull(sanitized.fallbackReason)
+            assertNull(sanitized.lastEngineUsed)
+        } finally {
+            vm1?.cancelAndJoinScope()
+            vm2?.cancelAndJoinScope()
+            corruptVm?.cancelAndJoinScope()
             nanoClient.close()
             harness.close()
         }
@@ -615,46 +788,78 @@ class AiEstimatorViewModelTest {
 
     @Test
     fun onCleared_cleansUpAttachedAndPendingTempCameraImagesWithoutDuplicates() = runBlocking {
-        val harness = createHarness(mockResponseJson = "{}")
+        val harness = createHarness(
+            mockResponseJson = """
+                {
+                  "candidates": [{
+                    "content": {
+                      "parts": [{
+                        "text": "{\"items\":[{\"name\":\"Banana\",\"estimatedGrams\":100,\"kcal\":89,\"proteinG\":1.1,\"carbsG\":22.8,\"fatG\":0.3,\"assumptions\":\"1 small\",\"confidence\":\"HIGH\"}]}"
+                      }]
+                    }
+                  }]
+                }
+            """.trimIndent(),
+        )
+        var vmDistinct: AiEstimatorViewModel? = null
+        var vmSame: AiEstimatorViewModel? = null
+        var vmConfirm: AiEstimatorViewModel? = null
         try {
-            val vm = harness.createViewModel()
-            vm.awaitState { it.apiKeyStatus.isConfigured }
+            // 1. Distinct attached and pending URIs are each cleaned once onCleared()
+            vmDistinct = harness.createViewModel()
+            vmDistinct.awaitState { it.apiKeyStatus.isConfigured }
 
             val attachedUri = "content://com.kcalio.app.fileprovider/ai_capture_images/attached_temp.jpg"
             val pendingUri = "content://com.kcalio.app.fileprovider/ai_capture_images/pending_temp.jpg"
-            vm.prepareCameraCapture(attachedUri)
-            vm.onCameraCaptureResult(success = true)
-            vm.prepareCameraCapture(pendingUri)
-            vm.awaitState { it.attachedImageUri == attachedUri && it.pendingCaptureUri == pendingUri }
+            vmDistinct.prepareCameraCapture(attachedUri)
+            vmDistinct.onCameraCaptureResult(success = true)
+            vmDistinct.prepareCameraCapture(pendingUri)
+            vmDistinct.awaitState { it.attachedImageUri == attachedUri && it.pendingCaptureUri == pendingUri }
 
-            val vmStore = ViewModelStore()
-            vmStore.put("ai_cleanup", vm)
-            vmStore.clear()
-
+            val distinctStore = ViewModelStore()
+            distinctStore.put("ai_cleanup_distinct", vmDistinct)
+            distinctStore.clear()
             assertEquals(listOf(attachedUri, pendingUri), harness.cleanedUris)
-        } finally {
-            harness.close()
-        }
-    }
 
-    private class FakeApiKeyStore(initialKey: String?) : ApiKeyStore {
-        private var key: String? = initialKey
-        private val _status = MutableStateFlow(
-            ApiKeyStatus(
-                isConfigured = !initialKey.isNullOrBlank(),
-                maskedPreview = initialKey?.let { "••••${it.takeLast(4)}" },
-            ),
-        )
-        override val status: Flow<ApiKeyStatus> = _status
-        override suspend fun getApiKey(): String? = key
-        override suspend fun hasApiKey(): Boolean = !key.isNullOrBlank()
-        override suspend fun saveApiKey(rawKey: String) {
-            key = rawKey.trim()
-            _status.value = ApiKeyStatus(isConfigured = true, maskedPreview = "••••${key!!.takeLast(4)}")
-        }
-        override suspend fun clearApiKey() {
-            key = null
-            _status.value = ApiKeyStatus()
+            // 2. pending == attached dedup: cleaned only once onCleared()
+            harness.cleanedUris.clear()
+            vmSame = harness.createViewModel()
+            vmSame.awaitState { it.apiKeyStatus.isConfigured }
+            val sharedUri = "content://com.kcalio.app.fileprovider/ai_capture_images/shared_temp.jpg"
+            vmSame.prepareCameraCapture(sharedUri)
+            vmSame.onCameraCaptureResult(success = true)
+            vmSame.prepareCameraCapture(sharedUri)
+            vmSame.awaitState { it.attachedImageUri == sharedUri && it.pendingCaptureUri == sharedUri }
+
+            val sameStore = ViewModelStore()
+            sameStore.put("ai_cleanup_same", vmSame)
+            sameStore.clear()
+            assertEquals(listOf(sharedUri), harness.cleanedUris)
+
+            // 3. confirmAndLog() cleans attached temp image and clears URI so onCleared() does not double-delete
+            harness.cleanedUris.clear()
+            vmConfirm = harness.createViewModel()
+            vmConfirm.awaitState { it.apiKeyStatus.isConfigured }
+            val confirmedUri = "content://com.kcalio.app.fileprovider/ai_capture_images/confirmed_temp.jpg"
+            vmConfirm.prepareCameraCapture(confirmedUri)
+            vmConfirm.onCameraCaptureResult(success = true)
+            vmConfirm.updatePromptText("Banana")
+            vmConfirm.estimateMeal()
+            vmConfirm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            vmConfirm.confirmAndLog()
+            val afterConfirm = vmConfirm.awaitState { it.confirmedNavigationEventId != null }
+            assertNull(afterConfirm.attachedImageUri)
+            assertEquals(listOf(confirmedUri), harness.cleanedUris)
+
+            val confirmStore = ViewModelStore()
+            confirmStore.put("ai_cleanup_confirm", vmConfirm)
+            confirmStore.clear()
+            assertEquals(listOf(confirmedUri), harness.cleanedUris)
+        } finally {
+            vmDistinct?.cancelAndJoinScope()
+            vmSame?.cancelAndJoinScope()
+            vmConfirm?.cancelAndJoinScope()
+            harness.close()
         }
     }
 
@@ -689,9 +894,9 @@ class AiEstimatorViewModelTest {
             )
         }
 
-        fun close() {
+        suspend fun close() {
             restClient.close()
-            prefsScope.cancel()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             catalogDatabase.close()
             userDatabase.close()
         }

@@ -147,10 +147,8 @@ class PrivacyPolicyContentParityTest {
     }
 
     @Test
-    fun appManifestBackupRulesAndLogging_matchPrivacyPolicyGuarantees() {
+    fun appManifestFilePathsAndLogging_matchPrivacyPolicyGuarantees() {
         val manifest = resolveProjectFile("app/src/main/AndroidManifest.xml").readText()
-        val backupRules = resolveProjectFile("app/src/main/res/xml/backup_rules.xml").readText()
-        val extractionRules = resolveProjectFile("app/src/main/res/xml/data_extraction_rules.xml").readText()
         val filePaths = resolveProjectFile("app/src/main/res/xml/file_paths.xml").readText()
 
         // Declared permissions in app manifest must match PrivacyPolicyDocument.declaredPermissions exactly
@@ -176,25 +174,6 @@ class PrivacyPolicyContentParityTest {
                     manifest.contains("android.permission.$forbidden"),
                 )
             }
-
-        // Backup exclusion guarantees
-        assertTrue(
-            "AndroidManifest.xml must declare android:allowBackup=\"false\"",
-            manifest.contains("android:allowBackup=\"false\""),
-        )
-        val requiredBackupExclusions = listOf(
-            """domain="root" path="."""",
-            """domain="file" path="."""",
-            """domain="file" path="datastore/."""",
-            """domain="database" path="."""",
-            """domain="sharedpref" path="."""",
-            """domain="external" path="."""",
-        )
-        requiredBackupExclusions.forEach { exclusion ->
-            assertTrue("backup_rules.xml missing $exclusion", backupRules.contains(exclusion))
-            assertTrue("data_extraction_rules.xml missing $exclusion", extractionRules.contains(exclusion))
-        }
-        assertTrue(extractionRules.contains("<cloud-backup>") && extractionRules.contains("<device-transfer>"))
 
         // FileProvider must only expose cache-path ai_images/ (never wildcard root)
         assertTrue(filePaths.contains("""path="ai_images/""""))

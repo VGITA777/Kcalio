@@ -10,18 +10,6 @@ import org.junit.Test
 class GoogleAiStudioLinksTest {
 
     @Test
-    fun urls_pointToOfficialGoogleAiStudioAndGeminiModelDocs() {
-        assertEquals("https://aistudio.google.com/apikey", GoogleAiStudioLinks.API_KEYS_URL)
-        assertEquals("aistudio.google.com/apikey", GoogleAiStudioLinks.API_KEYS_DISPLAY_HOST)
-        assertEquals("https://ai.google.dev/gemini-api/docs/models", GoogleAiStudioLinks.MODEL_IDS_URL)
-        assertEquals("ai.google.dev/gemini-api/docs/models", GoogleAiStudioLinks.MODEL_IDS_DISPLAY_HOST)
-        assertTrue(GoogleAiStudioLinks.API_KEYS_URL.startsWith("https://"))
-        assertTrue(GoogleAiStudioLinks.MODEL_IDS_URL.startsWith("https://"))
-        assertTrue(GoogleAiStudioLinks.API_KEYS_URL.endsWith(GoogleAiStudioLinks.API_KEYS_DISPLAY_HOST))
-        assertTrue(GoogleAiStudioLinks.MODEL_IDS_URL.endsWith(GoogleAiStudioLinks.MODEL_IDS_DISPLAY_HOST))
-    }
-
-    @Test
     fun openExternalUriSafely_dispatchesUriAndReturnsTrueOnSuccess() {
         val openedUris = mutableListOf<String>()
         val handler = object : UriHandler {

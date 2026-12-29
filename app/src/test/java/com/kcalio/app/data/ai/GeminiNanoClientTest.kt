@@ -5,29 +5,39 @@ import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.NanoFeatureStatus
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class GeminiNanoClientTest {
 
     @Test
-    fun refreshStatus_transitionsAcrossAvailableDownloadableDownloadingUnavailableAndExceptions() = runBlocking {
+    fun refreshStatus_transitionsAcrossStates_exceptions_andActiveDownloadGuard() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val downloadGate = CompletableDeferred<Unit>()
         val gateway = FakeNanoPromptGateway()
         val client = GeminiNanoClient(
             gatewayFactory = { gateway },
             isAppInForeground = { true },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = dispatcher,
         )
 
         try {
@@ -55,6 +65,7 @@ class GeminiNanoClientTest {
                 UnsupportedOperationException("Unsupported hardware"),
                 IllegalStateException("Not initialized"),
                 SecurityException("AICore denied"),
+                RuntimeException("Unexpected runtime failure"),
             )
             for (ex in exceptions) {
                 gateway.checkStatusException = ex
@@ -64,13 +75,37 @@ class GeminiNanoClientTest {
                     client.availabilityState.value is NanoAvailabilityState.Unavailable,
                 )
             }
+            gateway.checkStatusException = null
+
+            // refreshStatus() during active download keeps DOWNLOADING when status != AVAILABLE
+            gateway.statusToReturn = NanoFeatureStatus.DOWNLOADABLE
+            gateway.downloadFlowFactory = {
+                flow {
+                    emit(NanoDownloadEvent.Started(bytesToDownload = 1024L))
+                    downloadGate.await()
+                    emit(NanoDownloadEvent.Completed)
+                }
+            }
+            client.startDownload()
+            runCurrent()
+            assertEquals(NanoAvailabilityState.Downloading(0L), client.availabilityState.value)
+
+            gateway.statusToReturn = NanoFeatureStatus.DOWNLOADABLE
+            assertEquals(NanoFeatureStatus.DOWNLOADING, client.refreshStatus())
+            assertEquals(NanoAvailabilityState.Downloading(0L), client.availabilityState.value)
+
+            downloadGate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(NanoAvailabilityState.Available, client.availabilityState.value)
         } finally {
+            downloadGate.cancel()
             client.close()
         }
     }
 
     @Test
-    fun startDownload_emitsProgressTransitions_handlesFailure_andGuardsAgainstDuplicates() = runBlocking {
+    fun startDownload_emitsProgressTransitions_handlesFailureAndNonTerminalStream_andGuardsDuplicates() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
         val gateAfterStart = CompletableDeferred<Unit>()
         val gateAfterProgress = CompletableDeferred<Unit>()
         val gateway = FakeNanoPromptGateway().apply {
@@ -88,70 +123,97 @@ class GeminiNanoClientTest {
         val client = GeminiNanoClient(
             gatewayFactory = { gateway },
             isAppInForeground = { true },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = dispatcher,
         )
 
         try {
             client.startDownload()
-            val startedState = client.awaitAvailability {
-                it is NanoAvailabilityState.Downloading && it.totalBytesDownloaded == 0L
-            }
-            assertEquals(NanoAvailabilityState.Downloading(0L), startedState)
+            runCurrent()
+            assertEquals(NanoAvailabilityState.Downloading(0L), client.availabilityState.value)
             assertEquals(1, gateway.downloadCalls.get())
 
             // Duplicate startDownload() while active is a no-op
             client.startDownload()
+            runCurrent()
             assertEquals(1, gateway.downloadCalls.get())
 
             gateAfterStart.complete(Unit)
-            val progressState = client.awaitAvailability {
-                it is NanoAvailabilityState.Downloading && it.totalBytesDownloaded == 2_048_000L
-            }
-            assertEquals(NanoAvailabilityState.Downloading(2_048_000L), progressState)
+            runCurrent()
+            assertEquals(NanoAvailabilityState.Downloading(2_048_000L), client.availabilityState.value)
 
             gateAfterProgress.complete(Unit)
-            val availableState = client.awaitAvailability { it is NanoAvailabilityState.Available }
-            assertEquals(NanoAvailabilityState.Available, availableState)
+            advanceUntilIdle()
+            assertEquals(NanoAvailabilityState.Available, client.availabilityState.value)
 
             // Duplicate startDownload() while already Available is also a no-op
             client.startDownload()
+            runCurrent()
             assertEquals(1, gateway.downloadCalls.get())
+        } finally {
+            gateAfterStart.cancel()
+            gateAfterProgress.cancel()
+            client.close()
+        }
 
-            // Download failure transitions to DownloadFailed
-            val failingGateway = FakeNanoPromptGateway().apply {
-                statusToReturn = NanoFeatureStatus.DOWNLOADABLE
-                downloadFlowFactory = {
-                    flow {
-                        emit(NanoDownloadEvent.Started(bytesToDownload = 1024L))
-                        emit(NanoDownloadEvent.Failed("Insufficient storage", GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE))
-                    }
+        // Download failure transitions to DownloadFailed
+        val failingGateway = FakeNanoPromptGateway().apply {
+            statusToReturn = NanoFeatureStatus.DOWNLOADABLE
+            downloadFlowFactory = {
+                flow {
+                    emit(NanoDownloadEvent.Started(bytesToDownload = 1024L))
+                    emit(NanoDownloadEvent.Failed("Insufficient storage", GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE))
                 }
             }
-            val failingClient = GeminiNanoClient(
-                gatewayFactory = { failingGateway },
-                isAppInForeground = { true },
-                ioDispatcher = Dispatchers.IO,
-            )
-            try {
-                failingClient.startDownload()
-                val failedState = failingClient.awaitAvailability { it is NanoAvailabilityState.DownloadFailed }
-                assertEquals("Insufficient storage", (failedState as NanoAvailabilityState.DownloadFailed).message)
-            } finally {
-                failingClient.close()
-            }
+        }
+        val failingClient = GeminiNanoClient(
+            gatewayFactory = { failingGateway },
+            isAppInForeground = { true },
+            ioDispatcher = dispatcher,
+        )
+        try {
+            failingClient.startDownload()
+            advanceUntilIdle()
+            val failedState = failingClient.availabilityState.value
+            assertTrue(failedState is NanoAvailabilityState.DownloadFailed)
+            assertEquals("Insufficient storage", (failedState as NanoAvailabilityState.DownloadFailed).message)
         } finally {
-            client.close()
+            failingClient.close()
+        }
+
+        // Non-terminal download stream ending while status is still DOWNLOADABLE -> DownloadFailed
+        val nonTerminalGateway = FakeNanoPromptGateway().apply {
+            statusToReturn = NanoFeatureStatus.DOWNLOADABLE
+            downloadFlowFactory = {
+                flow {
+                    emit(NanoDownloadEvent.Started(bytesToDownload = 2048L))
+                    emit(NanoDownloadEvent.Progress(totalBytesDownloaded = 1024L))
+                }
+            }
+        }
+        val nonTerminalClient = GeminiNanoClient(
+            gatewayFactory = { nonTerminalGateway },
+            isAppInForeground = { true },
+            ioDispatcher = dispatcher,
+        )
+        try {
+            nonTerminalClient.startDownload()
+            advanceUntilIdle()
+            val state = nonTerminalClient.availabilityState.value
+            assertTrue("Expected DownloadFailed for non-terminal stream, got $state", state is NanoAvailabilityState.DownloadFailed)
+        } finally {
+            nonTerminalClient.close()
         }
     }
 
     @Test
-    fun warmupIfAvailable_gatedStrictlyToForegroundAndAvailable() = runBlocking {
+    fun warmupIfAvailable_gatedStrictlyToForegroundAndAvailable() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
         var inForeground = false
         val gateway = FakeNanoPromptGateway()
         val client = GeminiNanoClient(
             gatewayFactory = { gateway },
             isAppInForeground = { inForeground },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = dispatcher,
         )
 
         try {
@@ -187,7 +249,8 @@ class GeminiNanoClientTest {
     }
 
     @Test
-    fun estimateMeal_structuredOutputPath_andFallbackToTextJsonOnStructuredGenAiException() = runBlocking {
+    fun estimateMeal_structuredOutputNullOrInvalidOrFallbackCodes_andAllGenAiErrorCodes() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
         val gateway = FakeNanoPromptGateway().apply {
             statusToReturn = NanoFeatureStatus.AVAILABLE
             structuredSupported = true
@@ -211,16 +274,33 @@ class GeminiNanoClientTest {
         val client = GeminiNanoClient(
             gatewayFactory = { gateway },
             isAppInForeground = { true },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = dispatcher,
         )
 
         try {
-            // 1. Primary @Generable structured output path
+            // 1. Blank prompt + null image -> Failure without touching gateway
+            val blankOutcome = client.estimateMeal(prompt = "   ", image = null)
+            assertTrue(blankOutcome is NanoEstimateResult.Failure)
+            assertEquals(0, gateway.structuredCalls.get())
+
+            // 2. Non-AVAILABLE status -> Unavailable
+            for (nonAvail in listOf(
+                NanoFeatureStatus.DOWNLOADABLE,
+                NanoFeatureStatus.DOWNLOADING,
+                NanoFeatureStatus.UNAVAILABLE,
+            )) {
+                gateway.statusToReturn = nonAvail
+                val res = client.estimateMeal(prompt = "Eggs")
+                assertTrue("Expected Unavailable for $nonAvail, got $res", res is NanoEstimateResult.Unavailable)
+                assertEquals(nonAvail, (res as NanoEstimateResult.Unavailable).status)
+            }
+            gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
+
+            // 3. Primary @Generable structured output path
             val structuredOutcome = client.estimateMeal(prompt = "Grilled chicken breast")
             assertTrue(structuredOutcome is NanoEstimateResult.Success)
             val success = structuredOutcome as NanoEstimateResult.Success
             assertTrue(success.usedStructuredOutput)
-            assertEquals(1, success.result.items.size)
             val structuredItem = success.result.items.single()
             assertEquals("Grilled Chicken Breast", structuredItem.name)
             assertEquals(ConfidenceLevel.HIGH, structuredItem.confidence)
@@ -229,7 +309,35 @@ class GeminiNanoClientTest {
             assertEquals(1, gateway.structuredCalls.get())
             assertEquals(0, gateway.textCalls.get())
 
-            // 2. When STRUCTURED_OUTPUT throws GenAiException, falls back seamlessly to text JSON
+            // 4. Structured output returning null falls back to text JSON
+            gateway.structuredResult = null
+            gateway.textResponse = """
+                {"items":[{"name":"Yogurt","estimatedGrams":170,"kcal":100,"proteinG":17,"carbsG":6,"fatG":0,"assumptions":"Plain Greek","confidence":"HIGH"}]}
+            """.trimIndent()
+            val nullFallback = client.estimateMeal(prompt = "Greek yogurt") as NanoEstimateResult.Success
+            assertFalse(nullFallback.usedStructuredOutput)
+            assertEquals("Yogurt", nullFallback.result.items.single().name)
+
+            // 5. Structured output returning invalid item falls back to text JSON
+            gateway.structuredResult = NanoParsedMealResult(
+                items = listOf(
+                    NanoParsedFoodItem(
+                        name = "   ",
+                        estimatedGrams = 0.0,
+                        kcal = -1.0,
+                        proteinG = 0.0,
+                        carbsG = 0.0,
+                        fatG = 0.0,
+                        assumptions = "",
+                        confidence = "LOW",
+                    ),
+                ),
+            )
+            val invalidFallback = client.estimateMeal(prompt = "Greek yogurt") as NanoEstimateResult.Success
+            assertFalse(invalidFallback.usedStructuredOutput)
+            assertEquals("Yogurt", invalidFallback.result.items.single().name)
+
+            // 6. Structured GenAiException fallback code -> falls back to text JSON
             gateway.structuredException = GenAiException(
                 "Structured schema unsupported",
                 null,
@@ -241,32 +349,47 @@ class GeminiNanoClientTest {
                 {"items":[{"name":"Oatmeal","estimatedGrams":240,"kcal":160,"proteinG":6,"carbsG":27,"fatG":3.2,"servingQuantity":1,"servingUnit":"bowl","assumptions":"Cooked with water","confidence":"MEDIUM"}]}
                 ```
             """.trimIndent()
-            val fallbackOutcome = client.estimateMeal(prompt = "Bowl of oatmeal")
-            assertTrue(fallbackOutcome is NanoEstimateResult.Success)
-            val fallbackSuccess = fallbackOutcome as NanoEstimateResult.Success
-            assertFalse(fallbackSuccess.usedStructuredOutput)
-            val fallbackItem = fallbackSuccess.result.items.single()
-            assertEquals("Oatmeal", fallbackItem.name)
-            assertEquals(1.0, fallbackItem.servingQuantity!!, 1e-6)
-            assertEquals("bowl", fallbackItem.servingUnit)
-            assertEquals(1, gateway.textCalls.get())
+            val fallbackOutcome = client.estimateMeal(prompt = "Bowl of oatmeal") as NanoEstimateResult.Success
+            assertFalse(fallbackOutcome.usedStructuredOutput)
+            assertEquals("Oatmeal", fallbackOutcome.result.items.single().name)
 
-            // 3. Non-fallback GenAiException (e.g., REQUEST_TOO_LARGE) returns Failure without calling text fallback
-            gateway.structuredException = GenAiException(
-                "Too large",
-                null,
-                GenAiException.ErrorCode.REQUEST_TOO_LARGE,
+            // 7. All remaining mapGenAiException codes (GeminiNanoClient.kt:363)
+            val unavailableCodes = listOf(
+                GenAiException.ErrorCode.NOT_AVAILABLE,
+                GenAiException.ErrorCode.AICORE_INCOMPATIBLE,
+                GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE,
             )
-            val errorOutcome = client.estimateMeal(prompt = "Huge meal")
-            assertTrue(errorOutcome is NanoEstimateResult.Failure)
-            assertEquals(1, gateway.textCalls.get())
+            for (code in unavailableCodes) {
+                gateway.structuredException = GenAiException("Unavailable $code", null, code)
+                val res = client.estimateMeal(prompt = "Meal")
+                assertTrue("Expected Unavailable for code $code, got $res", res is NanoEstimateResult.Unavailable)
+                assertTrue(client.availabilityState.value is NanoAvailabilityState.Unavailable)
+            }
+
+            val failureCodes = listOf(
+                GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED,
+                GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED,
+                GenAiException.ErrorCode.BUSY,
+                GenAiException.ErrorCode.REQUEST_TOO_LARGE,
+                GenAiException.ErrorCode.INVALID_INPUT_IMAGE,
+                99999,
+            )
+            val textCallsBefore = gateway.textCalls.get()
+            for (code in failureCodes) {
+                gateway.structuredException = GenAiException("Error $code", null, code)
+                val res = client.estimateMeal(prompt = "Meal")
+                assertTrue("Expected Failure for code $code, got $res", res is NanoEstimateResult.Failure)
+                assertFalse((res as NanoEstimateResult.Failure).isUnavailable)
+            }
+            assertEquals("Non-fallback codes must not trigger text fallback", textCallsBefore, gateway.textCalls.get())
         } finally {
             client.close()
         }
     }
 
     @Test
-    fun estimateMeal_textJsonFallback_parsesFencesBalancedJson_andEnforcesValidationGuards() = runBlocking {
+    fun estimateMeal_textJsonFallback_parsesFencesBalancedJson_andEnforcesValidationGuards() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
         val gateway = FakeNanoPromptGateway().apply {
             statusToReturn = NanoFeatureStatus.AVAILABLE
             structuredSupported = false
@@ -274,10 +397,19 @@ class GeminiNanoClientTest {
         val client = GeminiNanoClient(
             gatewayFactory = { gateway },
             isAppInForeground = { true },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = dispatcher,
         )
 
         try {
+            // extractFirstBalancedJsonObject edge cases
+            assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("no braces here"))
+            assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("{\"unclosed\": 1"))
+            assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("} {\"a\":1")) // starts closing before opening, wait check below
+            assertEquals(
+                "{\"a\":\"{escaped \\\"quote\\\"}\"}",
+                GeminiNanoClient.extractFirstBalancedJsonObject("prefix {\"a\":\"{escaped \\\"quote\\\"}\"} {\"b\":2}"),
+            )
+
             // 1. Prose + balanced { ... } containing braces inside a string field
             gateway.textResponse = """
                 Sure! Below is the JSON estimate:
@@ -291,8 +423,9 @@ class GeminiNanoClientTest {
             assertEquals("Tofu Bowl {Extra Firm}", success.result.items.single().name)
             assertEquals(ConfidenceLevel.LOW, success.result.items.single().confidence)
 
-            // 2. Rejects invalid grams (0.0), negative macro, blank name, huge > 1e9 values, and invalid servingQuantity/servingUnit
+            // 2. Rejects empty, invalid grams, negative macro, blank name, huge > 1e9 values, and invalid servingQuantity/servingUnit
             val invalidPayloads = listOf(
+                "   ",
                 """{"items":[]}""",
                 """{"items":[{"name":"   ","estimatedGrams":100,"kcal":100,"proteinG":5,"carbsG":10,"fatG":2}]}""",
                 """{"items":[{"name":"Apple","estimatedGrams":0,"kcal":95,"proteinG":0.5,"carbsG":25,"fatG":0.3}]}""",
@@ -314,15 +447,19 @@ class GeminiNanoClientTest {
     }
 
     @Test
-    fun foregroundGuard_rejectsBackgroundedCalls_andCloseDisposesGatewayAndCancelsDownload() = runBlocking {
+    fun foregroundGuard_rejectsBackgroundedCalls_andCloseResetsToDownloadableAndAllowsRestart() = runBlocking {
         var inForeground = false
         val downloadGate = CompletableDeferred<Unit>()
+        val downloadAttempt = AtomicInteger(0)
         val gateway = FakeNanoPromptGateway().apply {
             statusToReturn = NanoFeatureStatus.DOWNLOADABLE
             downloadFlowFactory = {
                 flow {
+                    val attempt = downloadAttempt.incrementAndGet()
                     emit(NanoDownloadEvent.Started(bytesToDownload = 5_000_000L))
-                    downloadGate.await()
+                    if (attempt == 1) {
+                        downloadGate.await()
+                    }
                     emit(NanoDownloadEvent.Completed)
                 }
             }
@@ -334,23 +471,51 @@ class GeminiNanoClientTest {
                 gateway
             },
             isAppInForeground = { inForeground },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
         )
 
-        // Backgrounded inference rejected before touching gateway
-        val bgResult = client.estimateMeal(prompt = "Toast")
-        assertTrue(bgResult is NanoEstimateResult.Failure)
-        assertFalse((bgResult as NanoEstimateResult.Failure).isUnavailable)
-        assertEquals(0, factoryCalls.get())
+        try {
+            // Backgrounded inference rejected before touching gateway
+            val bgResult = client.estimateMeal(prompt = "Toast")
+            assertTrue(bgResult is NanoEstimateResult.Failure)
+            assertFalse((bgResult as NanoEstimateResult.Failure).isUnavailable)
+            assertEquals(0, factoryCalls.get())
 
-        // Start a download, then close() -> gateway closed & download cancelled without completing to Available
-        inForeground = true
-        client.startDownload()
-        client.awaitAvailability { it is NanoAvailabilityState.Downloading }
-        client.close()
+            // Start a download, then close() -> gateway closed, downloadScope cancelled, state reset to Downloadable
+            inForeground = true
+            val downloadScopeField = GeminiNanoClient::class.java.getDeclaredField("downloadScope")
+            downloadScopeField.isAccessible = true
+            client.startDownload()
+            client.awaitAvailability { it is NanoAvailabilityState.Downloading }
+            val firstDownloadScope = downloadScopeField.get(client) as CoroutineScope
+            assertTrue(firstDownloadScope.isActive)
+            client.close()
 
-        assertEquals(1, gateway.closeCalls.get())
-        assertFalse(client.availabilityState.value is NanoAvailabilityState.Available)
+            assertEquals(1, gateway.closeCalls.get())
+            assertEquals(NanoAvailabilityState.Downloadable, client.availabilityState.value)
+            assertFalse(
+                "Expected internal downloadScope to be cancelled after close()",
+                firstDownloadScope.isActive,
+            )
+
+            // Subsequent download after close() restarts cleanly on a fresh scope and completes to Available
+            client.startDownload()
+            val restarted = client.awaitAvailability { it is NanoAvailabilityState.Available }
+            assertEquals(NanoAvailabilityState.Available, restarted)
+            assertEquals(2, downloadAttempt.get())
+
+            // Closing again cancels the newly created internal downloadScope as well
+            val secondDownloadScope = downloadScopeField.get(client) as CoroutineScope
+            assertTrue(secondDownloadScope.isActive)
+            client.close()
+            assertFalse(
+                "Expected internal downloadScope to be cancelled after close()",
+                secondDownloadScope.isActive,
+            )
+        } finally {
+            downloadGate.cancel()
+            client.close()
+        }
 
         // Also verify image-only prompt succeeds when foregrounded & AVAILABLE
         val gateway2 = FakeNanoPromptGateway().apply {
@@ -361,7 +526,7 @@ class GeminiNanoClientTest {
         val client2 = GeminiNanoClient(
             gatewayFactory = { gateway2 },
             isAppInForeground = { true },
-            ioDispatcher = Dispatchers.IO,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
         )
         try {
             val fakeImage = object : NanoMealImage {

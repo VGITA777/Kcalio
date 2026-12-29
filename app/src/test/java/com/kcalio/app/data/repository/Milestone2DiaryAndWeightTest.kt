@@ -1,16 +1,25 @@
 package com.kcalio.app.data.repository
 
-import androidx.room3.useReaderConnection
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.data.local.SeedCatalogFood
+import com.kcalio.app.data.local.TestCatalogAndUserDbFixtures
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
-import com.kcalio.app.data.local.user.UserDatabase
+import com.kcalio.app.data.local.countFoodLogProvenanceViolations
+import com.kcalio.app.data.local.countForeignKeyViolations
+import com.kcalio.app.data.local.querySingleLong
+import com.kcalio.app.data.local.querySingleNullableLong
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.FoodPortion
+import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -20,8 +29,8 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 import java.time.LocalDate
+import kotlin.time.Duration.Companion.seconds
 
 class Milestone2DiaryAndWeightTest {
 
@@ -30,7 +39,8 @@ class Milestone2DiaryAndWeightTest {
 
     @Test
     fun logCatalogFood_insertsSnapshotAndCatalogSource_verifiesProvenance_andRejectsInvalidInputs() = runBlocking {
-        val catalogFile = createSeededCatalogDb(
+        val catalogFile = TestCatalogAndUserDbFixtures.createSeededCatalogDb(
+            tempFolder.newFolder(),
             listOf(
                 SeedCatalogFood(
                     id = 501L,
@@ -50,12 +60,14 @@ class Milestone2DiaryAndWeightTest {
                     carbsPer100g = 0.0,
                     fatPer100g = 0.0,
                 ),
-            )
+            ),
+            fileName = "test_catalog_diary.db",
         )
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         var clockMs = 1_700_000_000_000L
         val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs }, catalogDatabase = catalogDb)
+        val diaryRepoWithoutCatalog = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs }, catalogDatabase = null)
         val logDate = LocalDate.of(2026, 9, 1)
         val dateIso = logDate.toString()
 
@@ -88,7 +100,25 @@ class Milestone2DiaryAndWeightTest {
                 catalogFoodOverride = overrideItem,
             )
 
-            val entries = diaryRepo.observeLogsForDate(dateIso).first()
+            // 2b. catalogDatabase == null: lookup without override fails, explicit override succeeds
+            assertThrowsNoSuchElement("logCatalogFood with null catalogDatabase and no override") {
+                diaryRepoWithoutCatalog.logCatalogFood(
+                    date = logDate,
+                    mealSlot = MealSlot.SNACKS,
+                    catalogFoodId = 501L,
+                    grams = 100.0,
+                )
+            }
+            val overrideLogWithNullCatalogId = diaryRepoWithoutCatalog.logCatalogFood(
+                date = logDate,
+                mealSlot = MealSlot.SNACKS,
+                catalogFoodId = 777L,
+                grams = 50.0,
+                catalogFoodOverride = overrideItem,
+            )
+            diaryRepoWithoutCatalog.softDeleteLog(overrideLogWithNullCatalogId)
+
+            val entries = withTimeout(5.seconds) { diaryRepo.observeLogsForDate(dateIso).first() }
             assertEquals(2, entries.size)
 
             val entry1 = entries.first { it.id == logId1 }
@@ -114,12 +144,12 @@ class Milestone2DiaryAndWeightTest {
             assertEquals(777L, entry2.catalogFoodId)
             assertNull(entry2.customFoodId)
 
-            assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
+            assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
             assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
 
             // 3. Rejects mismatched catalogFoodOverride.id != catalogFoodId
-            try {
+            assertThrowsIAE("mismatched catalogFoodOverride.id") {
                 diaryRepo.logCatalogFood(
                     date = logDate,
                     mealSlot = MealSlot.SNACKS,
@@ -127,51 +157,36 @@ class Milestone2DiaryAndWeightTest {
                     grams = 100.0,
                     catalogFoodOverride = overrideItem, // id = 777 != 501
                 )
-                fail("Expected IllegalArgumentException for mismatched catalogFoodOverride.id")
-            } catch (_: IllegalArgumentException) {
-                // expected
             }
 
             // 4. Rejects missing catalog ID (when override is null)
-            try {
+            assertThrowsNoSuchElement("missing catalogFoodId") {
                 diaryRepo.logCatalogFood(
                     date = logDate,
                     mealSlot = MealSlot.SNACKS,
                     catalogFoodId = 999_999L,
                     grams = 100.0,
                 )
-                fail("Expected NoSuchElementException for missing catalogFoodId")
-            } catch (_: NoSuchElementException) {
-                // expected
             }
 
             // 5. Rejects non-positive id, invalid grams, and scaled macro overflow
             listOf(0L, -10L).forEach { badId ->
-                try {
+                assertThrowsIAE("catalogFoodId=$badId") {
                     diaryRepo.logCatalogFood(logDate, MealSlot.BREAKFAST, badId, 100.0)
-                    fail("Expected IllegalArgumentException for catalogFoodId=$badId")
-                } catch (_: IllegalArgumentException) {
-                    // expected
                 }
             }
             listOf(0.0, -5.0, 1_000_000_000.1, Double.NaN, Double.POSITIVE_INFINITY).forEach { badGrams ->
-                try {
+                assertThrowsIAE("grams=$badGrams") {
                     diaryRepo.logCatalogFood(logDate, MealSlot.BREAKFAST, 501L, badGrams)
-                    fail("Expected IllegalArgumentException for grams=$badGrams")
-                } catch (_: IllegalArgumentException) {
-                    // expected
                 }
             }
-            try {
+            assertThrowsIAE("scaled kcal > 1e9") {
                 diaryRepo.logCatalogFood(logDate, MealSlot.BREAKFAST, 502L, 101.0) // 1.01e9 > 1e9
-                fail("Expected IllegalArgumentException for scaled kcal > 1e9")
-            } catch (_: IllegalArgumentException) {
-                // expected
             }
 
-            // Failed attempts must leave zero partial rows
-            assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
-            assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
+            // Failed attempts must leave zero extra rows
+            assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
+            assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
         } finally {
             userDb.close()
@@ -180,12 +195,135 @@ class Milestone2DiaryAndWeightTest {
     }
 
     @Test
+    fun logCustomFoodAndQuickAdd_negativePaths_andSoftDeleteUndoInvalidAndIdempotency() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val customRepo = RoomCustomFoodRepository(userDb, nowEpochMs = { ++clockMs })
+        val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs })
+        val day = LocalDate.of(2026, 9, 5)
+        val dateIso = day.toString()
+
+        try {
+            val activeCustomId = customRepo.createCustomFood(
+                name = "Turkey Breast",
+                kcalPer100g = 135.0,
+                proteinPer100g = 30.0,
+                carbsPer100g = 0.0,
+                fatPer100g = 1.0,
+            )
+            val deletedCustomId = customRepo.createCustomFood(
+                name = "Archived Bar",
+                kcalPer100g = 200.0,
+                proteinPer100g = 15.0,
+                carbsPer100g = 20.0,
+                fatPer100g = 6.0,
+            )
+            customRepo.softDeleteCustomFood(deletedCustomId)
+            val maxCustomId = customRepo.createCustomFood(
+                name = "Max Macro Food",
+                kcalPer100g = 1_000_000_000.0,
+                proteinPer100g = 0.0,
+                carbsPer100g = 0.0,
+                fatPer100g = 0.0,
+            )
+
+            // logCustomFood negative paths
+            listOf(0L, -5L).forEach { badId ->
+                assertThrowsIAE("logCustomFood customFoodId=$badId") {
+                    diaryRepo.logCustomFood(day, MealSlot.LUNCH, badId, 100.0)
+                }
+            }
+            assertThrowsNoSuchElement("logCustomFood missing id") {
+                diaryRepo.logCustomFood(day, MealSlot.LUNCH, 999_999L, 100.0)
+            }
+            assertThrowsNoSuchElement("logCustomFood soft-deleted id") {
+                diaryRepo.logCustomFood(day, MealSlot.LUNCH, deletedCustomId, 100.0)
+            }
+            listOf(0.0, -1.0, 1_000_000_000.1, Double.NaN, Double.POSITIVE_INFINITY).forEach { badGrams ->
+                assertThrowsIAE("logCustomFood grams=$badGrams") {
+                    diaryRepo.logCustomFood(day, MealSlot.LUNCH, activeCustomId, badGrams)
+                }
+            }
+            assertThrowsIAE("logCustomFood NUL notes") {
+                diaryRepo.logCustomFood(day, MealSlot.LUNCH, activeCustomId, 100.0, notes = "bad\u0000note")
+            }
+            assertThrowsIAE("logCustomFood scaled kcal overflow") {
+                diaryRepo.logCustomFood(day, MealSlot.LUNCH, maxCustomId, 101.0)
+            }
+
+            // logQuickAdd negative paths
+            listOf("", "   ", "\t\n", "Bad\u0000Name").forEach { badName ->
+                assertThrowsIAE("logQuickAdd foodName='$badName'") {
+                    diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, badName, 100.0, 5.0, 10.0, 2.0)
+                }
+            }
+            val badReals = listOf(-0.1, 1_000_000_000.1, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)
+            badReals.forEach { bad ->
+                assertThrowsIAE("logQuickAdd kcal=$bad") {
+                    diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, "Item", bad, 0.0, 0.0, 0.0)
+                }
+                assertThrowsIAE("logQuickAdd proteinG=$bad") {
+                    diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, "Item", 0.0, bad, 0.0, 0.0)
+                }
+                assertThrowsIAE("logQuickAdd carbsG=$bad") {
+                    diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, "Item", 0.0, 0.0, bad, 0.0)
+                }
+                assertThrowsIAE("logQuickAdd fatG=$bad") {
+                    diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, "Item", 0.0, 0.0, 0.0, bad)
+                }
+                assertThrowsIAE("logQuickAdd grams=$bad") {
+                    diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, "Item", 0.0, 0.0, 0.0, 0.0, grams = bad)
+                }
+            }
+            assertThrowsIAE("logQuickAdd NUL notes") {
+                diaryRepo.logQuickAdd(day, MealSlot.BREAKFAST, "Item", 10.0, 1.0, 1.0, 0.0, notes = "bad\u0000note")
+            }
+
+            // No rows inserted from any rejected call
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
+
+            // softDeleteLog / undoSoftDeleteLog invalid IDs & idempotency
+            listOf(0L, -1L).forEach { badLogId ->
+                assertThrowsIAE("softDeleteLog($badLogId)") { diaryRepo.softDeleteLog(badLogId) }
+                assertThrowsIAE("undoSoftDeleteLog($badLogId)") { diaryRepo.undoSoftDeleteLog(badLogId) }
+            }
+            // Non-existent positive ID is a safe no-op
+            diaryRepo.softDeleteLog(888_888L)
+            diaryRepo.undoSoftDeleteLog(888_888L)
+
+            val logId = diaryRepo.logQuickAdd(day, MealSlot.SNACKS, "Almonds", 160.0, 6.0, 6.0, 14.0)
+            // Undo on already active row is idempotent
+            diaryRepo.undoSoftDeleteLog(logId)
+            assertEquals(1, withTimeout(5.seconds) { diaryRepo.observeLogsForDate(dateIso).first() }.size)
+
+            // Double softDelete is idempotent and preserves original deleted_at
+            diaryRepo.softDeleteLog(logId)
+            val firstDeletedAt = userDb.querySingleNullableLong("SELECT deleted_at FROM food_logs WHERE id = $logId")
+            assertNotNull(firstDeletedAt)
+            diaryRepo.softDeleteLog(logId)
+            val secondDeletedAt = userDb.querySingleNullableLong("SELECT deleted_at FROM food_logs WHERE id = $logId")
+            assertEquals(firstDeletedAt, secondDeletedAt)
+            assertTrue(withTimeout(5.seconds) { diaryRepo.observeLogsForDate(dateIso).first() }.isEmpty())
+
+            // Double undo restores cleanly and stays idempotent
+            diaryRepo.undoSoftDeleteLog(logId)
+            diaryRepo.undoSoftDeleteLog(logId)
+            assertNull(userDb.querySingleNullableLong("SELECT deleted_at FROM food_logs WHERE id = $logId"))
+            assertEquals(1, withTimeout(5.seconds) { diaryRepo.observeLogsForDate(dateIso).first() }.size)
+        } finally {
+            userDb.close()
+        }
+    }
+
+    @Test
     fun copyYesterdayLogs_copiesActiveCatalogCustomAndQuickAddEntries_skipsSoftDeleted_andHandlesEmptyDay() = runBlocking {
-        val catalogFile = createSeededCatalogDb(
+        val catalogFile = TestCatalogAndUserDbFixtures.createSeededCatalogDb(
+            tempFolder.newFolder(),
             listOf(
                 SeedCatalogFood(10L, "Oatmeal, Dry", "USDA", 389.0, 16.9, 66.3, 6.9),
                 SeedCatalogFood(11L, "Banana, Raw", "USDA", 89.0, 1.1, 22.8, 0.3),
-            )
+            ),
+            fileName = "test_catalog_diary.db",
         )
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
@@ -200,7 +338,9 @@ class Milestone2DiaryAndWeightTest {
         try {
             // 1. Empty yesterday -> returns 0 and inserts nothing
             assertEquals(0, diaryRepo.copyYesterdayLogs(emptyTargetDate))
-            assertTrue(diaryRepo.observeLogsForDate(emptyTargetDate.toString()).first().isEmpty())
+            assertTrue(
+                withTimeout(5.seconds) { diaryRepo.observeLogsForDate(emptyTargetDate.toString()).first() }.isEmpty(),
+            )
 
             // 2. Seed yesterday with catalog, custom, quick-add, and soft-deleted logs
             val customFoodId = customRepo.createCustomFood(
@@ -250,7 +390,9 @@ class Milestone2DiaryAndWeightTest {
             )
             diaryRepo.softDeleteLog(yDeletedId)
 
-            val yesterdayBeforeCopy = diaryRepo.observeLogsForDate(yesterday.toString()).first()
+            val yesterdayBeforeCopy = withTimeout(5.seconds) {
+                diaryRepo.observeLogsForDate(yesterday.toString()).first()
+            }
             assertEquals(3, yesterdayBeforeCopy.size)
 
             // 3. Copy yesterday -> today
@@ -258,10 +400,14 @@ class Milestone2DiaryAndWeightTest {
             assertEquals(3, copiedCount)
 
             // Prior day entries remain completely unmutated
-            val yesterdayAfterCopy = diaryRepo.observeLogsForDate(yesterday.toString()).first()
+            val yesterdayAfterCopy = withTimeout(5.seconds) {
+                diaryRepo.observeLogsForDate(yesterday.toString()).first()
+            }
             assertEquals(yesterdayBeforeCopy, yesterdayAfterCopy)
 
-            val todayEntries = diaryRepo.observeLogsForDate(today.toString()).first()
+            val todayEntries = withTimeout(5.seconds) {
+                diaryRepo.observeLogsForDate(today.toString()).first()
+            }
             assertEquals(3, todayEntries.size)
 
             val copiedCatalog = todayEntries.first { it.aiSource == AiSource.CATALOG }
@@ -304,7 +450,9 @@ class Milestone2DiaryAndWeightTest {
             assertEquals("cup", copiedQuick.portionUnit)
 
             // Daily summary for today reflects all 3 active copied entries and excludes soft-deleted banana
-            val todaySummary = diaryRepo.observeDailySummary(today.toString()).first()
+            val todaySummary = withTimeout(5.seconds) {
+                diaryRepo.observeDailySummary(today.toString()).first()
+            }
             assertEquals(3, todaySummary.entryCount)
             assertEquals(194.5 + 120.0 + 10.0, todaySummary.totalKcal, 1e-9)
 
@@ -317,10 +465,69 @@ class Milestone2DiaryAndWeightTest {
             val onlyDeletedId = diaryRepo.logCatalogFood(onlyDeletedDay, MealSlot.BREAKFAST, 11L, 100.0)
             diaryRepo.softDeleteLog(onlyDeletedId)
             assertEquals(0, diaryRepo.copyYesterdayLogs(onlyDeletedDay.plusDays(1)))
-            assertTrue(diaryRepo.observeLogsForDate(onlyDeletedDay.plusDays(1).toString()).first().isEmpty())
+            assertTrue(
+                withTimeout(5.seconds) {
+                    diaryRepo.observeLogsForDate(onlyDeletedDay.plusDays(1).toString()).first()
+                }.isEmpty(),
+            )
         } finally {
             userDb.close()
             catalogDb.close()
+        }
+    }
+
+    @Test
+    fun observeLoggedDaySummaries_emptyDbAndPostSubscriptionInsertSoftDeleteUndo() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs })
+        val day1 = LocalDate.of(2026, 9, 15)
+        val day2 = LocalDate.of(2026, 9, 16)
+        val emissions = Channel<Map<String, LoggedDaySummary>>(Channel.UNLIMITED)
+
+        try {
+            coroutineScope {
+                val job = launch {
+                    diaryRepo.observeLoggedDaySummaries().collect { emissions.send(it) }
+                }
+                try {
+                    // Empty DB initial emission
+                    val initial = withTimeout(5.seconds) { emissions.receive() }
+                    assertTrue(initial.isEmpty())
+
+                    // Insert logs across two dates
+                    val log1Id = diaryRepo.logQuickAdd(day1, MealSlot.BREAKFAST, "Oats", 300.0, 10.0, 50.0, 6.0)
+                    val afterInsert1 = awaitEmission(emissions) { it.size == 1 }
+                    assertEquals(LoggedDaySummary(day1.toString(), 300.0, 1), afterInsert1[day1.toString()])
+
+                    diaryRepo.logQuickAdd(day1, MealSlot.LUNCH, "Soup", 200.0, 8.0, 20.0, 9.0)
+                    val afterInsert2 = awaitEmission(emissions) { it[day1.toString()]?.entryCount == 2 }
+                    assertEquals(LoggedDaySummary(day1.toString(), 500.0, 2), afterInsert2[day1.toString()])
+
+                    val log3Id = diaryRepo.logQuickAdd(day2, MealSlot.DINNER, "Steak", 600.0, 45.0, 0.0, 45.0)
+                    val afterInsert3 = awaitEmission(emissions) { it.size == 2 }
+                    assertEquals(LoggedDaySummary(day2.toString(), 600.0, 1), afterInsert3[day2.toString()])
+
+                    // Soft-delete removes day2 completely and decrements day1
+                    diaryRepo.softDeleteLog(log3Id)
+                    val afterDeleteDay2 = awaitEmission(emissions) { it.size == 1 && day2.toString() !in it }
+                    assertEquals(2, afterDeleteDay2[day1.toString()]?.entryCount)
+
+                    diaryRepo.softDeleteLog(log1Id)
+                    val afterDeleteDay1Entry = awaitEmission(emissions) { it[day1.toString()]?.entryCount == 1 }
+                    assertEquals(200.0, afterDeleteDay1Entry[day1.toString()]!!.totalKcal, 1e-9)
+
+                    // Undo restores day2
+                    diaryRepo.undoSoftDeleteLog(log3Id)
+                    val afterUndo = awaitEmission(emissions) { it.size == 2 }
+                    assertEquals(LoggedDaySummary(day2.toString(), 600.0, 1), afterUndo[day2.toString()])
+                } finally {
+                    job.cancelAndJoin()
+                    emissions.close()
+                }
+            }
+        } finally {
+            userDb.close()
         }
     }
 
@@ -336,23 +543,31 @@ class Milestone2DiaryAndWeightTest {
             // 1. Bounds validation: 1.0..700.0 accepted; outside or non-finite rejected
             listOf(0.99, 0.0, -10.0, 700.01, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)
                 .forEach { badKg ->
-                    try {
+                    assertThrowsIAE("weightKg=$badKg") {
                         weightRepo.upsertWeight(anchorDate, badKg)
-                        fail("Expected IllegalArgumentException for weightKg=$badKg")
-                    } catch (_: IllegalArgumentException) {
-                        // expected
                     }
                 }
+
+            // softDeleteWeight on missing date returns 0
+            assertEquals(0, weightRepo.softDeleteWeight(LocalDate.of(2026, 1, 5)))
 
             val boundaryDateLow = LocalDate.of(2026, 1, 1)
             val boundaryDateHigh = LocalDate.of(2026, 1, 2)
             weightRepo.upsertWeight(boundaryDateLow, 1.0)
             weightRepo.upsertWeight(boundaryDateHigh, 700.0)
-            assertEquals(1.0, weightRepo.observeWeightForDate(boundaryDateLow.toString()).first()!!.weightKg, 1e-9)
-            assertEquals(700.0, weightRepo.observeWeightForDate(boundaryDateHigh.toString()).first()!!.weightKg, 1e-9)
+            assertEquals(
+                1.0,
+                withTimeout(5.seconds) { weightRepo.observeWeightForDate(boundaryDateLow.toString()).first() }!!.weightKg,
+                1e-9,
+            )
+            assertEquals(
+                700.0,
+                withTimeout(5.seconds) { weightRepo.observeWeightForDate(boundaryDateHigh.toString()).first() }!!.weightKg,
+                1e-9,
+            )
 
             // 2. Empty 7-day rolling window
-            val emptyWindow = weightRepo.observeSevenDayRollingAverage(anchorIso).first()
+            val emptyWindow = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchorIso).first() }
             assertEquals("2026-10-04", emptyWindow.windowStartIso)
             assertEquals("2026-10-10", emptyWindow.windowEndIso)
             assertNull(emptyWindow.averageKg)
@@ -362,7 +577,7 @@ class Milestone2DiaryAndWeightTest {
             // 3. Entries strictly outside [d-6, d] are ignored (d-7 and d+1)
             weightRepo.upsertWeight(anchorDate.minusDays(7), 99.0) // 2026-10-03
             weightRepo.upsertWeight(anchorDate.plusDays(1), 60.0)  // 2026-10-11
-            val stillEmpty = weightRepo.observeSevenDayRollingAverage(anchorIso).first()
+            val stillEmpty = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchorIso).first() }
             assertNull(stillEmpty.averageKg)
             assertEquals(0, stillEmpty.sampleCount)
 
@@ -370,7 +585,7 @@ class Milestone2DiaryAndWeightTest {
             weightRepo.upsertWeight(anchorDate.minusDays(6), 80.0) // 2026-10-04
             weightRepo.upsertWeight(anchorDate.minusDays(2), 79.0) // 2026-10-08
             weightRepo.upsertWeight(anchorDate, 78.0)              // 2026-10-10
-            val sparseWindow = weightRepo.observeSevenDayRollingAverage(anchorIso).first()
+            val sparseWindow = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchorIso).first() }
             assertEquals(3, sparseWindow.sampleCount)
             assertEquals((80.0 + 79.0 + 78.0) / 3.0, sparseWindow.averageKg!!, 1e-9)
             assertEquals(
@@ -379,24 +594,29 @@ class Milestone2DiaryAndWeightTest {
             )
 
             // 5. Soft-delete excludes entry from rolling average and sets deleted_at;
-            //    re-upserting the soft-deleted date clears deleted_at = NULL and restores visibility
+            //    deleting again returns 0; re-upserting clears deleted_at = NULL and restores visibility
             assertEquals(1, weightRepo.softDeleteWeight(anchorDate.minusDays(2)))
-            assertNull(weightRepo.observeWeightForDate("2026-10-08").first())
+            assertEquals(0, weightRepo.softDeleteWeight(anchorDate.minusDays(2)))
+            assertNull(withTimeout(5.seconds) { weightRepo.observeWeightForDate("2026-10-08").first() })
             val deletedAtVal = userDb.querySingleNullableLong(
-                "SELECT deleted_at FROM weight_logs WHERE date_iso = '2026-10-08'"
+                "SELECT deleted_at FROM weight_logs WHERE date_iso = '2026-10-08'",
             )
             assertNotNull(deletedAtVal)
 
-            val afterSoftDelete = weightRepo.observeSevenDayRollingAverage(anchorIso).first()
+            val afterSoftDelete = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchorIso).first() }
             assertEquals(2, afterSoftDelete.sampleCount)
             assertEquals((80.0 + 78.0) / 2.0, afterSoftDelete.averageKg!!, 1e-9)
 
             weightRepo.upsertWeight(anchorDate.minusDays(2), 77.5)
             val clearedDeletedAt = userDb.querySingleNullableLong(
-                "SELECT deleted_at FROM weight_logs WHERE date_iso = '2026-10-08'"
+                "SELECT deleted_at FROM weight_logs WHERE date_iso = '2026-10-08'",
             )
             assertNull(clearedDeletedAt)
-            assertEquals(77.5, weightRepo.observeWeightForDate("2026-10-08").first()!!.weightKg, 1e-9)
+            assertEquals(
+                77.5,
+                withTimeout(5.seconds) { weightRepo.observeWeightForDate("2026-10-08").first() }!!.weightKg,
+                1e-9,
+            )
 
             // 6. Full 7-day window (2026-10-04 .. 2026-10-10)
             weightRepo.upsertWeight(anchorDate.minusDays(5), 79.5) // 2026-10-05
@@ -404,7 +624,7 @@ class Milestone2DiaryAndWeightTest {
             weightRepo.upsertWeight(anchorDate.minusDays(3), 78.8) // 2026-10-07
             weightRepo.upsertWeight(anchorDate.minusDays(1), 77.8) // 2026-10-09
 
-            val fullWindow = weightRepo.observeSevenDayRollingAverage(anchorIso).first()
+            val fullWindow = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchorIso).first() }
             val expectedFullAvg = (80.0 + 79.5 + 79.2 + 78.8 + 77.5 + 77.8 + 78.0) / 7.0
             assertEquals(7, fullWindow.sampleCount)
             assertEquals(expectedFullAvg, fullWindow.averageKg!!, 1e-9)
@@ -427,7 +647,8 @@ class Milestone2DiaryAndWeightTest {
 
     @Test
     fun logWithPortions_handlesWeightlessQuickAddGramOmissionAndRejectsInvalid() = runBlocking {
-        val catalogFile = createSeededCatalogDb(
+        val catalogFile = TestCatalogAndUserDbFixtures.createSeededCatalogDb(
+            tempFolder.newFolder(),
             listOf(
                 SeedCatalogFood(
                     id = 801L,
@@ -437,8 +658,9 @@ class Milestone2DiaryAndWeightTest {
                     proteinPer100g = 20.0,
                     carbsPer100g = 0.0,
                     fatPer100g = 13.0,
-                )
-            )
+                ),
+            ),
+            fileName = "test_catalog_diary.db",
         )
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
@@ -492,7 +714,7 @@ class Milestone2DiaryAndWeightTest {
                 portionUnit = "grams",
             )
 
-            val entries = diaryRepo.observeLogsForDate(logDate.toString()).first()
+            val entries = withTimeout(5.seconds) { diaryRepo.observeLogsForDate(logDate.toString()).first() }
             assertEquals(3, entries.size)
             val quickEntry = entries.first { it.id == quickId }
             assertEquals(0.0, quickEntry.grams, 1e-9)
@@ -508,23 +730,23 @@ class Milestone2DiaryAndWeightTest {
             assertNull(gramCustomEntry.portionUnit)
             assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
 
-            // 4. Rejects unpaired, non-positive, non-finite, and blank portion inputs
+            // 4. Rejects unpaired, non-positive, non-finite, blank, and pure-numeric/fraction portion units
             val invalidAttempts: List<suspend () -> Long> = listOf(
                 { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 1", 10.0, 0.0, 0.0, 0.0, portionQuantity = 2.0, portionUnit = null) },
                 { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 2", 10.0, 0.0, 0.0, 0.0, portionQuantity = null, portionUnit = "slice") },
                 { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 3", 10.0, 0.0, 0.0, 0.0, portionQuantity = 0.0, portionUnit = "slice") },
                 { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 4", 10.0, 0.0, 0.0, 0.0, portionQuantity = Double.NaN, portionUnit = "slice") },
                 { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 5", 10.0, 0.0, 0.0, 0.0, portionQuantity = 1.0, portionUnit = "   ") },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 6", 10.0, 0.0, 0.0, 0.0, portionQuantity = 1.0, portionUnit = "1") },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 7", 10.0, 0.0, 0.0, 0.0, portionQuantity = 1.0, portionUnit = "1/2") },
+                { diaryRepo.logQuickAdd(logDate, MealSlot.SNACKS, "Bad 8", 10.0, 0.0, 0.0, 0.0, portionQuantity = 1.0, portionUnit = "0.5") },
                 { diaryRepo.logCustomFood(logDate, MealSlot.SNACKS, customId, 30.0, portionQuantity = -1.0, portionUnit = "scoop") },
+                { diaryRepo.logCustomFood(logDate, MealSlot.SNACKS, customId, 30.0, portionQuantity = 1.0, portionUnit = "1/2") },
                 { diaryRepo.logCatalogFood(logDate, MealSlot.SNACKS, 801L, 100.0, portionQuantity = 1.0, portionUnit = "   ") },
+                { diaryRepo.logCatalogFood(logDate, MealSlot.SNACKS, 801L, 100.0, portionQuantity = 1.0, portionUnit = "0.5") },
             )
             for (attempt in invalidAttempts) {
-                try {
-                    attempt()
-                    fail("Expected IllegalArgumentException for invalid portion input")
-                } catch (_: IllegalArgumentException) {
-                    // expected
-                }
+                assertThrowsIAE("invalid portion input") { attempt() }
             }
             assertEquals(3L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
             assertEquals(2L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
@@ -534,163 +756,33 @@ class Milestone2DiaryAndWeightTest {
         }
     }
 
-    private data class SeedCatalogFood(
-        val id: Long,
-        val name: String,
-        val brand: String,
-        val kcalPer100g: Double,
-        val proteinPer100g: Double,
-        val carbsPer100g: Double,
-        val fatPer100g: Double,
-        val portions: List<FoodPortion> = emptyList(),
-    )
-
-    private fun resolveCatalogV2IdentityHash(): String {
-        val schemaFile = listOf(
-            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
-            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
-        ).firstOrNull { it.isFile }
-        if (schemaFile != null) {
-            val match = Regex("\"identityHash\"\\s*:\\s*\"([a-fA-F0-9]+)\"").find(schemaFile.readText())
-            if (match != null) return match.groupValues[1]
+    private suspend fun <T> awaitEmission(
+        channel: Channel<T>,
+        predicate: (T) -> Boolean,
+    ): T = withTimeout(5.seconds) {
+        while (true) {
+            val value = channel.receive()
+            if (predicate(value)) return@withTimeout value
         }
-        return "62a03fa7535be933c2c1fdf5ecc17ded"
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
     }
 
-    private fun createSeededCatalogDb(foods: List<SeedCatalogFood>): File {
-        val dbFile = File(tempFolder.newFolder(), "test_catalog_diary.db")
-        val conn = BundledSQLiteDriver().open(dbFile.absolutePath)
-        val identityHash = resolveCatalogV2IdentityHash()
+    private suspend fun assertThrowsIAE(label: String, block: suspend () -> Unit) {
         try {
-            val ddlStatements = listOf(
-                "PRAGMA journal_mode = DELETE;",
-                """
-                CREATE TABLE IF NOT EXISTS `catalog_foods` (
-                    `id` INTEGER NOT NULL,
-                    `name` TEXT NOT NULL COLLATE NOCASE,
-                    `brand` TEXT NOT NULL DEFAULT '',
-                    `kcal_per_100g` REAL NOT NULL,
-                    `protein_per_100g` REAL NOT NULL,
-                    `carbs_per_100g` REAL NOT NULL,
-                    `fat_per_100g` REAL NOT NULL,
-                    PRIMARY KEY(`id`)
-                );
-                """.trimIndent(),
-                "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
-                """
-                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
-                    `id` INTEGER NOT NULL,
-                    `catalog_food_id` INTEGER NOT NULL,
-                    `unit_label` TEXT NOT NULL,
-                    `grams_per_unit` REAL NOT NULL,
-                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
-                    `sort_order` INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY(`id`),
-                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
-                );
-                """.trimIndent(),
-                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
-                "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
-                "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identityHash');",
-                "PRAGMA user_version = 2;",
-            )
-            ddlStatements.forEach { sql ->
-                conn.prepare(sql).use { it.step() }
-            }
-
-            val insertSql = """
-                INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
-            """.trimIndent()
-            val insertPortionSql = """
-                INSERT INTO catalog_food_portions(
-                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
-                ) VALUES (?, ?, ?, ?, ?, ?);
-            """.trimIndent()
-            var nextPortionId = 1L
-            foods.forEach { food ->
-                conn.prepare(insertSql).use { stmt ->
-                    stmt.bindLong(1, food.id)
-                    stmt.bindText(2, food.name)
-                    stmt.bindText(3, food.brand)
-                    stmt.bindDouble(4, food.kcalPer100g)
-                    stmt.bindDouble(5, food.proteinPer100g)
-                    stmt.bindDouble(6, food.carbsPer100g)
-                    stmt.bindDouble(7, food.fatPer100g)
-                    stmt.step()
-                }
-                food.portions.forEach { portion ->
-                    conn.prepare(insertPortionSql).use { stmt ->
-                        stmt.bindLong(1, nextPortionId++)
-                        stmt.bindLong(2, food.id)
-                        stmt.bindText(3, portion.unitLabel)
-                        stmt.bindDouble(4, portion.gramsPerUnit)
-                        stmt.bindDouble(5, portion.defaultQuantity)
-                        stmt.bindLong(6, portion.sortOrder.toLong())
-                        stmt.step()
-                    }
-                }
-            }
-
-            conn.prepare("INSERT INTO `catalog_foods_fts`(`catalog_foods_fts`) VALUES('rebuild');").use { it.step() }
-        } finally {
-            conn.close()
-        }
-        return dbFile
-    }
-
-    private suspend fun UserDatabase.querySingleLong(sql: String): Long {
-        return useReaderConnection { conn ->
-            conn.usePrepared(sql) { stmt ->
-                assertTrue("Expected row for SQL: $sql", stmt.step())
-                stmt.getLong(0)
-            }
+            block()
+            fail("Expected IllegalArgumentException for $label")
+        } catch (_: IllegalArgumentException) {
+            // expected
         }
     }
 
-    private suspend fun UserDatabase.querySingleNullableLong(sql: String): Long? {
-        return useReaderConnection { conn ->
-            conn.usePrepared(sql) { stmt ->
-                assertTrue("Expected row for SQL: $sql", stmt.step())
-                if (stmt.isNull(0)) null else stmt.getLong(0)
-            }
+    private suspend fun assertThrowsNoSuchElement(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+            fail("Expected NoSuchElementException for $label")
+        } catch (_: NoSuchElementException) {
+            // expected
         }
-    }
-
-    private suspend fun UserDatabase.countForeignKeyViolations(): Long {
-        return useReaderConnection { conn ->
-            conn.usePrepared("PRAGMA foreign_key_check;") { stmt ->
-                var count = 0L
-                while (stmt.step()) count++
-                count
-            }
-        }
-    }
-
-    private suspend fun UserDatabase.countFoodLogProvenanceViolations(): Long {
-        val sql = """
-            SELECT COUNT(*) FROM (
-                SELECT fl.id
-                FROM food_logs fl
-                LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
-                LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
-                WHERE (
-                    typeof(fl.grams) IN ('integer', 'real')
-                    AND fl.grams != 9e999
-                    AND fl.grams != -9e999
-                    AND fl.grams <= 1e9
-                    AND (
-                        (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams >= 0.0)
-                        OR (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)
-                        OR (fl.ai_source = 'CATALOG' AND flcat.food_log_id IS NOT NULL AND typeof(flcat.catalog_food_id) = 'integer' AND flcat.catalog_food_id > 0 AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
-                        OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
-                        OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams >= 0.1)
-                    )
-                ) IS NOT 1
-            )
-        """.trimIndent()
-        return querySingleLong(sql)
     }
 }

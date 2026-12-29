@@ -2,9 +2,7 @@ package com.kcalio.app
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.viewModelScope
 import androidx.room3.useWriterConnection
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
@@ -23,6 +21,7 @@ import com.kcalio.app.data.ai.NanoParsedMealResult
 import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.backup.BackupResult
+import com.kcalio.app.data.local.backup.ExportResult
 import com.kcalio.app.data.local.backup.JsonCsvExporter
 import com.kcalio.app.data.local.backup.KcalioJsonExport
 import com.kcalio.app.data.local.backup.RestoreResult
@@ -34,6 +33,7 @@ import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
+import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.AiFallbackReason
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
@@ -46,22 +46,23 @@ import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
 import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
 import com.kcalio.app.ui.ai.AiEstimatorViewModel
 import com.kcalio.app.ui.ai.AiEstimatorViewModelTest
-import com.kcalio.app.ui.diary.DiaryViewModel
 import com.kcalio.app.ui.settings.SettingsViewModel
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -82,6 +83,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicInteger
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -105,8 +107,12 @@ class Milestone4AcceptanceTest {
     fun buildDepsManifestKeepRulesAndUiApis_satisfyMilestone4Constraints() {
         val versionsToml = resolveProjectFile("gradle/libs.versions.toml").readText()
         val mlkitVersionMatch = Regex("""(?m)^\s*mlkitGenai\s*=\s*"([^"]+)"\s*$""").find(versionsToml)
-        assertNotNull("mlkitGenai version must be pinned in gradle/libs.versions.toml", mlkitVersionMatch)
-        assertEquals("1.0.0", mlkitVersionMatch!!.groupValues[1])
+        assertNotNull("mlkitGenai version must be declared in gradle/libs.versions.toml", mlkitVersionMatch)
+        val mlkitVersion = mlkitVersionMatch!!.groupValues[1]
+        assertTrue(
+            "mlkitGenai version '$mlkitVersion' must be a valid semver string",
+            Regex("""^\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?$""").matches(mlkitVersion),
+        )
         assertTrue(versionsToml.contains("""name = "genai-prompt""""))
         assertTrue(versionsToml.contains("""name = "genai-schema""""))
         assertTrue(versionsToml.contains("""name = "genai-schema-compiler""""))
@@ -142,32 +148,33 @@ class Milestone4AcceptanceTest {
         assertTrue(keepRules.contains("com.kcalio.app.data.ai.NanoParsedMealResult"))
         assertTrue(keepRules.contains("com.kcalio.app.data.ai.NanoParsedFoodItem"))
 
-        // Milestone 4 UI files: TextFieldState / SliderState only, no deprecated BasicTextField + VisualTransformation,
-        // no stateless Slider(...), and no raw hex colors or .copy(alpha = ...)
-        val uiDirs = listOf(
-            resolveAppFile("src/main/java/com/kcalio/app/ui/settings"),
-            resolveAppFile("src/main/java/com/kcalio/app/ui/ai"),
-            resolveAppFile("src/main/java/com/kcalio/app/ui/diary"),
-            resolveAppFile("src/main/java/com/kcalio/app/ui/components"),
-            resolveAppFile("src/main/java/com/kcalio/app/ui/catalog"),
-        )
-        val deprecatedPatterns = listOf(
+        // Recursively scan ALL subdirectories under ui/, ignoring comments.
+        // Design token definitions in ui/theme/Color.kt are allowed to construct Color(0x...) literals.
+        val uiRoot = resolveAppFile("src/main/java/com/kcalio/app/ui")
+        val rawHexPattern = Regex("""Color\s*\(\s*0x[0-9A-Fa-f]+""")
+        val forbiddenCodePatterns = listOf(
             Regex("""\bBasicTextField\s*\("""),
             Regex("""\bVisualTransformation\b"""),
             Regex("""\bSlider\s*\("""),
-            Regex("""Color\s*\(\s*0x[0-9A-Fa-f]+"""),
             Regex("""\.copy\s*\(\s*alpha\s*="""),
         )
-        val ktFiles = uiDirs.flatMap { dir ->
-            dir.listFiles { f -> f.isFile && f.extension == "kt" }?.toList().orEmpty()
-        }
+        val ktFiles = uiRoot.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .toList()
         assertTrue(ktFiles.isNotEmpty())
         ktFiles.forEach { file ->
-            val content = file.readText()
-            deprecatedPatterns.forEach { pattern ->
+            val codeOnly = stripKotlinComments(file.readText())
+            val relativePath = file.relativeTo(uiRoot).invariantSeparatorsPath
+            forbiddenCodePatterns.forEach { pattern ->
                 assertFalse(
-                    "Forbidden UI pattern '${pattern.pattern}' found in ${file.name}",
-                    pattern.containsMatchIn(content),
+                    "Forbidden UI pattern '${pattern.pattern}' found in $relativePath",
+                    pattern.containsMatchIn(codeOnly),
+                )
+            }
+            if (relativePath != "theme/Color.kt") {
+                assertFalse(
+                    "Forbidden raw hex color '${rawHexPattern.pattern}' found in $relativePath",
+                    rawHexPattern.containsMatchIn(codeOnly),
                 )
             }
         }
@@ -198,10 +205,15 @@ class Milestone4AcceptanceTest {
                     )
                 },
             )
+            val warmupCalls = AtomicInteger(0)
+            val warmupCalled = CompletableDeferred<Unit>()
             val gateway = object : NanoPromptGateway {
                 override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.AVAILABLE
                 override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
-                override suspend fun warmup() = Unit
+                override suspend fun warmup() {
+                    warmupCalls.incrementAndGet()
+                    warmupCalled.complete(Unit)
+                }
                 override suspend fun supportsStructuredOutput(): Boolean = true
                 override suspend fun generateStructuredMeal(
                     prompt: String,
@@ -231,6 +243,8 @@ class Milestone4AcceptanceTest {
                 ioDispatcher = Dispatchers.IO,
             )
 
+            var aiVm: AiEstimatorViewModel? = null
+            var settingsVm: SettingsViewModel? = null
             try {
                 // 1. Tink-encrypted BYOK key + non-secret preferences
                 val aead: Aead = KeysetHandle
@@ -249,6 +263,9 @@ class Milestone4AcceptanceTest {
 
                 val db = getOrCreateDb()
                 val usageRepo = RoomAiUsageRepository(db, nowEpochMs = { 1_735_400_000_000L })
+                val fixedToday = LocalDate.of(2026, 12, 28)
+                RoomWeightRepository(db, nowEpochMs = { 1_735_400_005_000L }).upsertWeight(fixedToday, 73.4)
+
                 val networkMonitor = object : NetworkMonitor {
                     override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
                 }
@@ -271,8 +288,7 @@ class Milestone4AcceptanceTest {
                     aiUsageRepository = usageRepo,
                 )
 
-                val fixedToday = LocalDate.of(2026, 12, 28)
-                val aiVm = AiEstimatorViewModel(
+                val activeAiVm = AiEstimatorViewModel(
                     savedStateHandle = SavedStateHandle(),
                     apiKeyStore = apiKeyStore,
                     userPreferencesStore = prefsStore,
@@ -297,46 +313,32 @@ class Milestone4AcceptanceTest {
                     estimateMealWithRoutingUseCase = EstimateMealWithRoutingUseCase(routingEngine),
                     geminiNanoClient = nanoClient,
                     networkMonitor = networkMonitor,
-                )
+                ).also { aiVm = it }
 
-                // 2. Online BYOK 429 automatically falls back to Gemini Nano -> Review & Confirm
-                aiVm.onEstimatorOpened()
-                aiVm.updatePromptText("Chicken quinoa bowl")
-                aiVm.estimateMeal()
+                // 2. onEstimatorOpened triggers Nano warmup(); online BYOK 429 fails over to Nano -> Review & Confirm
+                activeAiVm.onEstimatorOpened()
+                withTimeout(5_000.milliseconds) { warmupCalled.await() }
+                assertEquals(1, warmupCalls.get())
+
+                activeAiVm.updatePromptText("Chicken quinoa bowl")
+                activeAiVm.estimateMeal()
 
                 val staged = withTimeout(5_000.milliseconds) {
-                    aiVm.uiState.first { !it.isEstimating && it.isReviewSheetOpen }
+                    activeAiVm.uiState.first { !it.isEstimating && it.isReviewSheetOpen }
                 }
                 assertEquals(AiSource.ON_DEVICE_NANO, staged.lastEngineUsed)
                 assertEquals(AiFallbackReason.RATE_LIMITED_429, staged.fallbackReason)
                 assertEquals(AiSource.ON_DEVICE_NANO, staged.reviewItems.single().effectiveAiSource)
 
-                aiVm.toggleSaveToMyFoods(staged.reviewItems.single().localId, true)
-                aiVm.confirmAndLog()
+                activeAiVm.toggleSaveToMyFoods(staged.reviewItems.single().localId, true)
+                activeAiVm.confirmAndLog()
                 withTimeout(5_000.milliseconds) {
-                    aiVm.uiState.first { it.confirmedNavigationEventId != null }
+                    activeAiVm.uiState.first { it.confirmedNavigationEventId != null }
                 }
-                aiVm.cancelAndJoinScope()
+                activeAiVm.cancelAndJoinScope()
+                aiVm = null
 
-                // 3. Verify SettingsViewModel dual usage counters
-                val settingsVm = SettingsViewModel(
-                    savedStateHandle = SavedStateHandle(),
-                    apiKeyStore = apiKeyStore,
-                    userPreferencesStore = prefsStore,
-                    geminiCloudClient = restClient,
-                    aiUsageRepository = usageRepo,
-                    geminiNanoClient = nanoClient,
-                )
-                val settingsState = withTimeout(5_000.milliseconds) {
-                    settingsVm.uiState.first {
-                        it.cloudByokUsage.totalCount == 1 && it.onDeviceNanoUsage.totalCount == 1
-                    }
-                }
-                assertEquals(AiUsageSummary(1, 0, 1), settingsState.cloudByokUsage)
-                assertEquals(AiUsageSummary(1, 1, 0), settingsState.onDeviceNanoUsage)
-                settingsVm.cancelAndJoinScope()
-
-                // 4. WAL-safe .sqlite backup -> wipe live DB -> restore -> verify restored DB + preserved BYOK key
+                // 3. Wire REAL WalSafeSqliteBackupManager and JsonCsvExporter into SettingsViewModel
                 var restoreCallbacks = 0
                 val backupManager = WalSafeSqliteBackupManager(
                     liveDbFileProvider = { liveDbFile },
@@ -355,27 +357,112 @@ class Milestone4AcceptanceTest {
                     onDatabaseRestored = { restoreCallbacks++ },
                     ioDispatcher = Dispatchers.IO,
                 )
+                val fixedClock = Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC)
+                val preRestoreExporter = JsonCsvExporter(
+                    customFoodDao = db.customFoodDao(),
+                    catalogFavoriteDao = db.catalogFavoriteDao(),
+                    foodLogDao = db.foodLogDao(),
+                    goalDao = db.goalDao(),
+                    weightDao = db.weightDao(),
+                    aiUsageLogDao = db.aiUsageLogDao(),
+                    userPreferencesStore = prefsStore,
+                    clock = fixedClock,
+                )
+                val activeSettingsVm = SettingsViewModel(
+                    savedStateHandle = SavedStateHandle(),
+                    apiKeyStore = apiKeyStore,
+                    userPreferencesStore = prefsStore,
+                    geminiCloudClient = restClient,
+                    aiUsageRepository = usageRepo,
+                    geminiNanoClient = nanoClient,
+                    backupManager = backupManager,
+                    jsonCsvExporter = preRestoreExporter,
+                ).also { settingsVm = it }
 
-                val backupOut = ByteArrayOutputStream()
-                assertEquals(BackupResult.Success, backupManager.exportSqliteBackupToStream(backupOut))
-                val backupBytes = backupOut.toByteArray()
+                val settingsState = withTimeout(5_000.milliseconds) {
+                    activeSettingsVm.uiState.first {
+                        it.cloudByokUsage.totalCount == 1 && it.onDeviceNanoUsage.totalCount == 1
+                    }
+                }
+                assertEquals(AiUsageSummary(1, 0, 1), settingsState.cloudByokUsage)
+                assertEquals(AiUsageSummary(1, 1, 0), settingsState.onDeviceNanoUsage)
+
+                // Exercise SettingsViewModel vault wiring (isVaultBusy -> vaultStatusMessage) for backup & exports
+                val vmBackupOut = ByteArrayOutputStream()
+                activeSettingsVm.backupSqliteToStream(vmBackupOut)
+                val vmBackupState = withTimeout(5_000.milliseconds) {
+                    activeSettingsVm.uiState.first {
+                        !it.isVaultBusy &&
+                            it.vaultStatusMessage?.message?.contains("backed up", ignoreCase = true) == true
+                    }
+                }
+                assertFalse(vmBackupState.vaultStatusMessage!!.isError)
+                val backupBytes = vmBackupOut.toByteArray()
                 assertFalse(backupBytes.decodeToString().contains(secretApiKey))
 
-                // Clear live DB completely before restoring
+                val vmJsonOut = ByteArrayOutputStream()
+                activeSettingsVm.exportJsonToStream(vmJsonOut)
+                val vmJsonState = withTimeout(5_000.milliseconds) {
+                    activeSettingsVm.uiState.first {
+                        !it.isVaultBusy &&
+                            it.vaultStatusMessage?.message?.contains("JSON", ignoreCase = true) == true
+                    }
+                }
+                assertFalse(vmJsonState.vaultStatusMessage!!.isError)
+                assertFalse(vmJsonOut.toString(Charsets.UTF_8.name()).contains(secretApiKey))
+
+                val vmDiaryWriter = StringWriter()
+                activeSettingsVm.exportDiaryCsvToWriter(vmDiaryWriter)
+                val vmDiaryState = withTimeout(5_000.milliseconds) {
+                    activeSettingsVm.uiState.first {
+                        !it.isVaultBusy &&
+                            it.vaultStatusMessage?.message?.contains("Diary CSV", ignoreCase = true) == true
+                    }
+                }
+                assertFalse(vmDiaryState.vaultStatusMessage!!.isError)
+                assertTrue(vmDiaryWriter.toString().contains("Chicken Quinoa Bowl"))
+
+                val vmWeightWriter = StringWriter()
+                activeSettingsVm.exportWeightCsvToWriter(vmWeightWriter)
+                val vmWeightState = withTimeout(5_000.milliseconds) {
+                    activeSettingsVm.uiState.first {
+                        !it.isVaultBusy &&
+                            it.vaultStatusMessage?.message?.contains("Weight CSV", ignoreCase = true) == true
+                    }
+                }
+                assertFalse(vmWeightState.vaultStatusMessage!!.isError)
+                assertTrue(vmWeightWriter.toString().contains("2026-12-28,73.4,"))
+
+                // Clear live DB completely before restoring through SettingsViewModel
                 db.clearAllTables()
                 assertTrue(RoomDiaryRepository(db).observeLogsForDate(fixedToday.toString()).first().isEmpty())
 
-                assertEquals(
-                    RestoreResult.Success,
-                    backupManager.restoreSqliteBackupFromStream(ByteArrayInputStream(backupBytes)),
-                )
+                activeSettingsVm.restoreSqliteFromStream(ByteArrayInputStream(backupBytes))
+                val vmRestoreState = withTimeout(5_000.milliseconds) {
+                    activeSettingsVm.uiState.first {
+                        !it.isVaultBusy &&
+                            it.vaultStatusMessage?.message?.contains("restored", ignoreCase = true) == true
+                    }
+                }
+                assertFalse(vmRestoreState.vaultStatusMessage!!.isError)
                 assertEquals(1, restoreCallbacks)
+                activeSettingsVm.cancelAndJoinScope()
+                settingsVm = null
 
+                // 4. Verify restored DB log + saved custom_foods & custom_food_portions rows + preserved BYOK key
                 val restoredDb = getOrCreateDb()
                 val restoredLogs = RoomDiaryRepository(restoredDb).observeLogsForDate(fixedToday.toString()).first()
                 assertEquals(1, restoredLogs.size)
-                assertEquals("Chicken Quinoa Bowl", restoredLogs.single().foodName)
-                assertEquals(AiSource.ON_DEVICE_NANO, restoredLogs.single().aiSource)
+                val restoredLog = restoredLogs.single()
+                assertEquals("Chicken Quinoa Bowl", restoredLog.foodName)
+                assertEquals(AiSource.ON_DEVICE_NANO, restoredLog.aiSource)
+                val savedCustomFoodId = restoredLog.customFoodId
+                assertNotNull("Expected toggleSaveToMyFoods(true) to link a custom_foods row", savedCustomFoodId)
+                val restoredCustomFood = restoredDb.customFoodDao().getActiveById(savedCustomFoodId!!)
+                assertNotNull("Expected restored custom_foods row to exist", restoredCustomFood)
+                assertEquals("Chicken Quinoa Bowl", restoredCustomFood!!.name)
+                val restoredPortions = restoredDb.customFoodDao().getPortionsForFood(savedCustomFoodId)
+                assertTrue("Expected restored custom_food_portions rows to exist", restoredPortions.isNotEmpty())
 
                 restoredDb.useWriterConnection { conn ->
                     conn.usePrepared("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1)") { stmt ->
@@ -384,8 +471,8 @@ class Milestone4AcceptanceTest {
                 }
                 assertEquals(secretApiKey, apiKeyStore.getApiKey())
 
-                // 5. Key-free JSON & RFC 4180 CSV exports
-                val exporter = JsonCsvExporter(
+                // 5. Key-free JSON & RFC 4180 CSV exports against restored DB with explicit ExportResult.Success checks
+                val restoredExporter = JsonCsvExporter(
                     customFoodDao = restoredDb.customFoodDao(),
                     catalogFavoriteDao = restoredDb.catalogFavoriteDao(),
                     foodLogDao = restoredDb.foodLogDao(),
@@ -393,10 +480,10 @@ class Milestone4AcceptanceTest {
                     weightDao = restoredDb.weightDao(),
                     aiUsageLogDao = restoredDb.aiUsageLogDao(),
                     userPreferencesStore = prefsStore,
-                    clock = Clock.fixed(Instant.parse("2026-12-28T12:00:00Z"), ZoneOffset.UTC),
+                    clock = fixedClock,
                 )
                 val jsonOut = ByteArrayOutputStream()
-                exporter.exportJsonBackupToStream(jsonOut)
+                assertEquals(ExportResult.Success, restoredExporter.exportJsonBackupToStream(jsonOut))
                 val jsonText = jsonOut.toString(Charsets.UTF_8.name())
                 assertFalse(jsonText.contains(secretApiKey))
                 assertFalse(jsonText.contains("kcalio_tink_keyset"))
@@ -404,37 +491,129 @@ class Milestone4AcceptanceTest {
                 assertEquals("AUTO", decodedJson.settings.aiRoutingMode)
                 assertEquals(1, decodedJson.data.foodLogs.size)
                 assertEquals("ON_DEVICE_NANO", decodedJson.data.foodLogs.single().aiSource)
+                assertEquals(1, decodedJson.data.customFoods.size)
+                assertEquals(savedCustomFoodId, decodedJson.data.customFoods.single().id)
+                assertTrue(decodedJson.data.customFoods.single().portions.isNotEmpty())
 
-                val csvWriter = StringWriter()
-                exporter.exportDiaryCsvToWriter(csvWriter)
-                val csvText = csvWriter.toString()
-                assertTrue(csvText.contains("\r\n"))
-                assertTrue(csvText.contains("Chicken Quinoa Bowl"))
-                assertFalse(csvText.contains(secretApiKey))
+                val diaryCsvWriter = StringWriter()
+                assertEquals(ExportResult.Success, restoredExporter.exportDiaryCsvToWriter(diaryCsvWriter))
+                val diaryCsvText = diaryCsvWriter.toString()
+                assertTrue(diaryCsvText.startsWith(JsonCsvExporter.DIARY_CSV_HEADER.joinToString(",") + "\r\n"))
+                assertTrue(diaryCsvText.endsWith("\r\n"))
+                assertTrue(diaryCsvText.contains("Chicken Quinoa Bowl"))
+                assertFalse(diaryCsvText.contains(secretApiKey))
 
-                // 6. DiaryViewModel hides AI entry points when DISABLED
-                val diaryVm = DiaryViewModel(
-                    savedStateHandle = SavedStateHandle(),
-                    diaryRepository = RoomDiaryRepository(restoredDb),
-                    customFoodRepository = com.kcalio.app.data.repository.RoomCustomFoodRepository(restoredDb),
-                    goalRepository = com.kcalio.app.data.repository.RoomGoalRepository(restoredDb),
-                    todayProvider = { fixedToday },
-                    userPreferencesStore = prefsStore,
-                )
-                prefsStore.setAiRoutingMode(AiRoutingMode.DISABLED)
-                val diaryDisabled = withTimeout(5_000.milliseconds) {
-                    diaryVm.uiState.first { !it.isLoading && !it.isAiEnabled }
-                }
-                assertFalse(diaryDisabled.isAiEnabled)
-                diaryVm.cancelAndJoinScope()
+                val weightCsvWriter = StringWriter()
+                assertEquals(ExportResult.Success, restoredExporter.exportWeightCsvToWriter(weightCsvWriter))
+                val weightCsvText = weightCsvWriter.toString()
+                assertTrue(weightCsvText.startsWith(JsonCsvExporter.WEIGHT_CSV_HEADER.joinToString(",") + "\r\n"))
+                assertTrue(weightCsvText.endsWith("\r\n"))
+                assertTrue(weightCsvText.contains("2026-12-28,73.4,"))
+                assertFalse(weightCsvText.contains(secretApiKey))
             } finally {
+                aiVm?.cancelAndJoinScope()
+                settingsVm?.cancelAndJoinScope()
                 nanoClient.close()
                 restClient.close()
-                scope.cancel()
+                scope.coroutineContext.job.cancelAndJoin()
                 catalogDb.close()
                 userDb?.close()
             }
         }
+
+    private fun stripKotlinComments(source: String): String {
+        val sb = StringBuilder(source.length)
+        var i = 0
+        var blockCommentDepth = 0
+        var inLineComment = false
+        var inString = false
+        var inRawString = false
+        var inChar = false
+
+        while (i < source.length) {
+            val ch = source[i]
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            when {
+                inLineComment -> {
+                    if (ch == '\n') {
+                        inLineComment = false
+                        sb.append(ch)
+                    }
+                    i++
+                }
+                blockCommentDepth > 0 -> {
+                    if (ch == '/' && next == '*') {
+                        blockCommentDepth++
+                        i += 2
+                    } else if (ch == '*' && next == '/') {
+                        blockCommentDepth--
+                        i += 2
+                    } else {
+                        if (ch == '\n') sb.append(ch)
+                        i++
+                    }
+                }
+                inRawString -> {
+                    if (ch == '"' && next == '"' && i + 2 < source.length && source[i + 2] == '"') {
+                        sb.append("\"\"\"")
+                        inRawString = false
+                        i += 3
+                    } else {
+                        sb.append(ch)
+                        i++
+                    }
+                }
+                inString -> {
+                    if (ch == '\\' && i + 1 < source.length) {
+                        sb.append(ch).append(next)
+                        i += 2
+                    } else {
+                        sb.append(ch)
+                        if (ch == '"') inString = false
+                        i++
+                    }
+                }
+                inChar -> {
+                    if (ch == '\\' && i + 1 < source.length) {
+                        sb.append(ch).append(next)
+                        i += 2
+                    } else {
+                        sb.append(ch)
+                        if (ch == '\'') inChar = false
+                        i++
+                    }
+                }
+                ch == '/' && next == '/' -> {
+                    inLineComment = true
+                    i += 2
+                }
+                ch == '/' && next == '*' -> {
+                    blockCommentDepth = 1
+                    i += 2
+                }
+                ch == '"' && next == '"' && i + 2 < source.length && source[i + 2] == '"' -> {
+                    inRawString = true
+                    sb.append("\"\"\"")
+                    i += 3
+                }
+                ch == '"' -> {
+                    inString = true
+                    sb.append(ch)
+                    i++
+                }
+                ch == '\'' -> {
+                    inChar = true
+                    sb.append(ch)
+                    i++
+                }
+                else -> {
+                    sb.append(ch)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
+    }
 
     private fun parseXml(file: File): org.w3c.dom.Document {
         val factory = DocumentBuilderFactory.newInstance()

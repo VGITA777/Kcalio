@@ -2,10 +2,10 @@ package com.kcalio.app.ui.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.viewModelScope
 import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
+import com.kcalio.app.data.ai.GeminiClientError
 import com.kcalio.app.data.ai.GeminiCloudClient
 import com.kcalio.app.data.ai.GeminiEstimateResult
 import com.kcalio.app.data.ai.GeminiNanoClient
@@ -17,7 +17,6 @@ import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.local.backup.JsonCsvExporter
 import com.kcalio.app.data.local.backup.WalSafeSqliteBackupManager
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
-import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
@@ -46,17 +45,13 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,20 +61,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.junit.rules.TestWatcher
-import org.junit.runner.Description
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FilterOutputStream
 import java.io.StringWriter
+import java.io.Writer
 import java.time.LocalDate
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
 class SettingsViewModelTest {
 
     @get:Rule
-    val mainDispatcherRule = MainDispatcherRule()
+    val mainDispatcherRule = SettingsMainDispatcherRule()
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -87,10 +85,11 @@ class SettingsViewModelTest {
     @Test
     fun saveAndClearApiKey_updatesStatusAndNeverPersistsRawKeyInSavedStateHandle() = runBlocking {
         val harness = createHarness()
+        val savedStateHandle = SavedStateHandle()
+        var vm: SettingsViewModel? = null
         try {
-            val savedStateHandle = SavedStateHandle()
-            val vm = harness.createViewModel(savedStateHandle = savedStateHandle)
-            val initial = vm.awaitState { !it.apiKeyStatus.isConfigured }
+            vm = harness.createViewModel(savedStateHandle = savedStateHandle)
+            val initial = vm.awaitState { it.isLoaded && !it.apiKeyStatus.isConfigured }
             assertFalse(initial.apiKeyStatus.isConfigured)
 
             // Blank input rejected
@@ -106,6 +105,13 @@ class SettingsViewModelTest {
             assertNotNull(configured.clearKeyInputEventId)
             assertFalse(configured.keyFeedbackIsError)
 
+            // consumeClearKeyInputEvent ignores mismatched ID and clears matching ID
+            val clearEventId = configured.clearKeyInputEventId!!
+            vm.consumeClearKeyInputEvent(clearEventId + 999L)
+            assertEquals(clearEventId, vm.uiState.value.clearKeyInputEventId)
+            vm.consumeClearKeyInputEvent(clearEventId)
+            assertNull(vm.awaitState { it.clearKeyInputEventId == null }.clearKeyInputEventId)
+
             // Verify raw API key is NEVER placed into SavedStateHandle
             val allBundleValues = savedStateHandle.keys().mapNotNull { key ->
                 savedStateHandle.get<Any?>(key)?.toString()
@@ -116,9 +122,8 @@ class SettingsViewModelTest {
             val cleared = vm.awaitState { !it.apiKeyStatus.isConfigured }
             assertNull(cleared.apiKeyStatus.maskedPreview)
             assertEquals("Gemini API key cleared.", cleared.keyFeedbackMessage)
-
-            vm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -151,9 +156,10 @@ class SettingsViewModelTest {
                 }
             },
         )
+        var vm: SettingsViewModel? = null
         try {
-            val vm = harness.createViewModel()
-            vm.awaitState { true }
+            vm = harness.createViewModel()
+            vm.awaitState { it.isLoaded }
 
             // 1. Neither unsaved nor stored key -> immediate error without hitting network
             vm.testConnection(unsavedKeyInput = "")
@@ -186,9 +192,8 @@ class SettingsViewModelTest {
             val storedSuccess = vm.awaitState { it.testConnectionState is TestConnectionUiState.Success }
             assertEquals("gemini-helium", (storedSuccess.testConnectionState as TestConnectionUiState.Success).modelId)
             assertEquals("stored-good-key", observedHeaders.last())
-
-            vm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -196,10 +201,12 @@ class SettingsViewModelTest {
     @Test
     fun modelSelectionAndSavedStateDrafts_groundingToggle_andLiveUsageCounter() = runBlocking {
         val harness = createHarness()
+        val savedStateHandle = SavedStateHandle()
+        var vm1: SettingsViewModel? = null
+        var vm2: SettingsViewModel? = null
         try {
-            val savedStateHandle = SavedStateHandle()
-            val vm1 = harness.createViewModel(savedStateHandle = savedStateHandle)
-            vm1.awaitState { it.aiPreferences.activeModelId == "gemini-helium" }
+            vm1 = harness.createViewModel(savedStateHandle = savedStateHandle)
+            vm1.awaitState { it.isLoaded && it.aiPreferences.activeModelId == "gemini-helium" }
 
             // Preset selection
             vm1.selectPresetModel(GeminiModelPreset.GEMINI_3_5_FLASH_LITE)
@@ -215,11 +222,12 @@ class SettingsViewModelTest {
             vm1.awaitState {
                 it.isCustomModelOptionSelected && it.customModelDraft == "gemini-2.5-pro"
             }
-            vm1.viewModelScope.cancel()
+            vm1.cancelAndJoinScope()
+            vm1 = null
 
-            val vm2 = harness.createViewModel(savedStateHandle = savedStateHandle)
+            vm2 = harness.createViewModel(savedStateHandle = savedStateHandle)
             val restored = vm2.awaitState {
-                it.isCustomModelOptionSelected && it.customModelDraft == "gemini-2.5-pro"
+                it.isLoaded && it.isCustomModelOptionSelected && it.customModelDraft == "gemini-2.5-pro"
             }
             assertEquals("gemini-3.5-flash-lite", restored.aiPreferences.activeModelId)
 
@@ -254,9 +262,9 @@ class SettingsViewModelTest {
                 AiUsageSummary(totalCount = 3, successCount = 2, failureCount = 1),
                 usageState.cloudByokUsage,
             )
-
-            vm2.viewModelScope.cancel()
         } finally {
+            vm1?.cancelAndJoinScope()
+            vm2?.cancelAndJoinScope()
             harness.close()
         }
     }
@@ -273,12 +281,9 @@ class SettingsViewModelTest {
         val prefsStore = UserPreferencesStore(dataStore)
         val keyStore = FakeApiKeyStore()
 
-        val firstEntered = CompletableDeferred<Unit>()
-        val secondEntered = CompletableDeferred<Unit>()
-        val thirdEntered = CompletableDeferred<Unit>()
-        val firstGate = CompletableDeferred<GeminiTestConnectionResult>()
-        val secondGate = CompletableDeferred<GeminiTestConnectionResult>()
-        val thirdGate = CompletableDeferred<GeminiTestConnectionResult>()
+        val entered = Array(5) { CompletableDeferred<Unit>() }
+        val gates = Array(5) { CompletableDeferred<GeminiTestConnectionResult>() }
+        val finished = Array(5) { CompletableDeferred<Unit>() }
         val testCallCount = AtomicInteger(0)
 
         val controlledClient = object : GeminiCloudClient {
@@ -294,19 +299,12 @@ class SettingsViewModelTest {
                 modelId: String,
                 apiKey: String,
             ): GeminiTestConnectionResult {
-                return when (testCallCount.incrementAndGet()) {
-                    1 -> {
-                        firstEntered.complete(Unit)
-                        firstGate.await()
-                    }
-                    2 -> {
-                        secondEntered.complete(Unit)
-                        secondGate.await()
-                    }
-                    else -> {
-                        thirdEntered.complete(Unit)
-                        thirdGate.await()
-                    }
+                val idx = (testCallCount.incrementAndGet() - 1).coerceIn(0, entered.lastIndex)
+                return try {
+                    entered[idx].complete(Unit)
+                    gates[idx].await()
+                } finally {
+                    finished[idx].complete(Unit)
                 }
             }
         }
@@ -318,18 +316,21 @@ class SettingsViewModelTest {
             geminiCloudClient = controlledClient,
             aiUsageRepository = usageRepo,
         )
+        var vmErr: SettingsViewModel? = null
+        var vmFailureRedact: SettingsViewModel? = null
 
         try {
-            vm.awaitState { true }
+            vm.awaitState { it.isLoaded }
 
             // 1. Rapid double-tap synchronously sets Testing before coroutine runs, firing only once
             vm.testConnection(unsavedKeyInput = "double-tap-key-1111")
             vm.testConnection(unsavedKeyInput = "double-tap-key-1111")
             vm.awaitState { it.testConnectionState is TestConnectionUiState.Testing }
-            withTimeout(5_000.milliseconds) { firstEntered.await() }
+            withTimeout(5_000.milliseconds) { entered[0].await() }
             assertEquals(1, testCallCount.get())
 
-            firstGate.complete(GeminiTestConnectionResult.Success)
+            gates[0].complete(GeminiTestConnectionResult.Success)
+            withTimeout(5_000.milliseconds) { finished[0].await() }
             val successState = vm.awaitState { it.testConnectionState is TestConnectionUiState.Success }
             assertEquals("gemini-helium", (successState.testConnectionState as TestConnectionUiState.Success).modelId)
             assertEquals(1, testCallCount.get())
@@ -337,11 +338,12 @@ class SettingsViewModelTest {
             // 2. saveApiKey cancels an in-flight testConnection and prevents stale completion from overwriting Idle
             vm.testConnection(unsavedKeyInput = "inflight-key-2222")
             vm.awaitState { it.testConnectionState is TestConnectionUiState.Testing }
-            withTimeout(5_000.milliseconds) { secondEntered.await() }
+            withTimeout(5_000.milliseconds) { entered[1].await() }
             assertEquals(2, testCallCount.get())
 
             vm.saveApiKey("saved-key-3333")
-            secondGate.complete(GeminiTestConnectionResult.Success)
+            withTimeout(5_000.milliseconds) { finished[1].await() }
+            gates[1].complete(GeminiTestConnectionResult.Success)
             val afterSave = vm.awaitState {
                 it.apiKeyStatus.isConfigured && it.keyFeedbackMessage == "Gemini API key saved securely."
             }
@@ -350,17 +352,47 @@ class SettingsViewModelTest {
             // 3. clearApiKey cancels an in-flight testConnection cleanly
             vm.testConnection(unsavedKeyInput = "")
             vm.awaitState { it.testConnectionState is TestConnectionUiState.Testing }
-            withTimeout(5_000.milliseconds) { thirdEntered.await() }
+            withTimeout(5_000.milliseconds) { entered[2].await() }
             assertEquals(3, testCallCount.get())
 
             vm.clearApiKey()
-            thirdGate.complete(GeminiTestConnectionResult.Success)
+            withTimeout(5_000.milliseconds) { finished[2].await() }
+            gates[2].complete(GeminiTestConnectionResult.Success)
             val afterClear = vm.awaitState {
                 !it.apiKeyStatus.isConfigured && it.keyFeedbackMessage == "Gemini API key cleared."
             }
             assertEquals(TestConnectionUiState.Idle, afterClear.testConnectionState)
 
-            // 4. Unexpected exceptions containing raw API keys are redacted
+            // 4. selectPresetModel cancels an in-flight testConnection cleanly
+            vm.testConnection(unsavedKeyInput = "preset-switch-key-4444")
+            vm.awaitState { it.testConnectionState is TestConnectionUiState.Testing }
+            withTimeout(5_000.milliseconds) { entered[3].await() }
+            assertEquals(4, testCallCount.get())
+
+            vm.selectPresetModel(GeminiModelPreset.GEMINI_3_5_FLASH_LITE)
+            withTimeout(5_000.milliseconds) { finished[3].await() }
+            gates[3].complete(GeminiTestConnectionResult.Success)
+            val afterPreset = vm.awaitState {
+                it.aiPreferences.selectedPreset == GeminiModelPreset.GEMINI_3_5_FLASH_LITE
+            }
+            assertEquals(TestConnectionUiState.Idle, afterPreset.testConnectionState)
+
+            // 5. applyCustomModel cancels an in-flight testConnection cleanly
+            vm.testConnection(unsavedKeyInput = "custom-switch-key-5555")
+            vm.awaitState { it.testConnectionState is TestConnectionUiState.Testing }
+            withTimeout(5_000.milliseconds) { entered[4].await() }
+            assertEquals(5, testCallCount.get())
+
+            vm.updateCustomModelDraft("gemini-2.5-pro")
+            vm.applyCustomModel()
+            withTimeout(5_000.milliseconds) { finished[4].await() }
+            gates[4].complete(GeminiTestConnectionResult.Success)
+            val afterCustom = vm.awaitState {
+                it.aiPreferences.useCustomModel && it.aiPreferences.activeModelId == "gemini-2.5-pro"
+            }
+            assertEquals(TestConnectionUiState.Idle, afterCustom.testConnectionState)
+
+            // 6. Unexpected exceptions containing raw API keys are redacted
             val throwingKeyStore = object : ApiKeyStore by keyStore {
                 override suspend fun saveApiKey(rawKey: String) {
                     throw IllegalStateException("Store failed for key=$rawKey")
@@ -371,14 +403,14 @@ class SettingsViewModelTest {
                     throw IllegalStateException("Transport failed with $apiKey")
                 }
             }
-            val vmErr = SettingsViewModel(
+            vmErr = SettingsViewModel(
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = throwingKeyStore,
                 userPreferencesStore = prefsStore,
                 geminiCloudClient = throwingClient,
                 aiUsageRepository = usageRepo,
             )
-            vmErr.awaitState { true }
+            vmErr.awaitState { it.isLoaded }
             vmErr.saveApiKey("secret-save-key-9999")
             val saveErr = vmErr.awaitState { it.keyFeedbackIsError }
             val saveErrMsg = requireNotNull(saveErr.keyFeedbackMessage)
@@ -391,10 +423,33 @@ class SettingsViewModelTest {
             assertFalse(errMsg.contains("secret-test-key-8888"))
             assertTrue(errMsg.contains("[REDACTED]"))
 
-            vmErr.viewModelScope.cancel()
-            vm.viewModelScope.cancel()
+            // 7. Non-exception GeminiTestConnectionResult.Failure echoing raw API key is also redacted
+            val failingResultClient = object : GeminiCloudClient by controlledClient {
+                override suspend fun testConnection(modelId: String, apiKey: String): GeminiTestConnectionResult {
+                    return GeminiTestConnectionResult.Failure(
+                        GeminiClientError.ServerError(500, "Upstream echoed key=$apiKey"),
+                    )
+                }
+            }
+            vmFailureRedact = SettingsViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = keyStore,
+                userPreferencesStore = prefsStore,
+                geminiCloudClient = failingResultClient,
+                aiUsageRepository = usageRepo,
+            )
+            vmFailureRedact.awaitState { it.isLoaded }
+            vmFailureRedact.testConnection(unsavedKeyInput = "secret-failure-key-7777")
+            val failureErr = vmFailureRedact.awaitState { it.testConnectionState is TestConnectionUiState.Error }
+            val failureMsg = (failureErr.testConnectionState as TestConnectionUiState.Error).message
+            assertFalse(failureMsg.contains("secret-failure-key-7777"))
+            assertTrue(failureMsg.contains("[REDACTED]"))
         } finally {
-            prefsScope.cancel()
+            gates.forEach { it.complete(GeminiTestConnectionResult.Success) }
+            vmFailureRedact?.cancelAndJoinScope()
+            vmErr?.cancelAndJoinScope()
+            vm.cancelAndJoinScope()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             userDb.close()
         }
     }
@@ -562,19 +617,147 @@ class SettingsViewModelTest {
             assertFalse(weightMsg.vaultStatusMessage!!.isError)
             assertTrue(weightWriter.toString().startsWith("date_iso,weight_kg,updated_at\r\n"))
 
+            // 5. isVaultBusy double-tap guard (runs before restore closes exporter's initial DB handle)
+            val firstWriteStarted = CompletableDeferred<Unit>()
+            val releaseWrite = CountDownLatch(1)
+            val backingFirst = ByteArrayOutputStream()
+            val blockingFirst = object : FilterOutputStream(backingFirst) {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    firstWriteStarted.complete(Unit)
+                    check(releaseWrite.await(5, TimeUnit.SECONDS)) { "Timed out waiting to release export" }
+                    super.write(b, off, len)
+                }
+            }
+            val secondOut = ByteArrayOutputStream()
+            vm.exportJsonToStream(blockingFirst)
+            withTimeout(5_000.milliseconds) { firstWriteStarted.await() }
+            assertTrue(vm.awaitState { it.isVaultBusy }.isVaultBusy)
+            vm.exportJsonToStream(secondOut)
+            releaseWrite.countDown()
+            vm.awaitState { !it.isVaultBusy && it.vaultStatusMessage?.message?.contains("JSON") == true }
+            assertTrue(backingFirst.size() > 0)
+            assertEquals(0, secondOut.size())
+
+            // 6. Vault Failure / exception branches on exporter & backup manager (isError == true)
+            val throwingOut = object : java.io.OutputStream() {
+                override fun write(b: Int) {
+                    throw java.io.IOException("disk full")
+                }
+            }
+            val throwingWriter = object : Writer() {
+                override fun write(cbuf: CharArray, off: Int, len: Int) {
+                    throw java.io.IOException("writer failed")
+                }
+                override fun flush() = Unit
+                override fun close() = Unit
+            }
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.exportJsonToStream(throwingOut)
+            assertTrue(vm.awaitState { !it.isVaultBusy && it.vaultStatusMessage != null }.vaultStatusMessage!!.isError)
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.exportDiaryCsvToWriter(throwingWriter)
+            assertTrue(vm.awaitState { !it.isVaultBusy && it.vaultStatusMessage != null }.vaultStatusMessage!!.isError)
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.exportWeightCsvToWriter(throwingWriter)
+            assertTrue(vm.awaitState { !it.isVaultBusy && it.vaultStatusMessage != null }.vaultStatusMessage!!.isError)
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.backupSqliteToStream(throwingOut)
+            assertTrue(vm.awaitState { !it.isVaultBusy && it.vaultStatusMessage != null }.vaultStatusMessage!!.isError)
+
+            // Mutate DB after backup so restore proves actual pre-backup content comes back
+            val mealDate = LocalDate.of(2026, 12, 28)
+            RoomDiaryRepository(currentDb(), nowEpochMs = { 1_735_400_000_001L }).logQuickAdd(
+                date = mealDate,
+                mealSlot = MealSlot.DINNER,
+                foodName = "Post-Backup Meal To Overwrite",
+                kcal = 999.0,
+                proteinG = 50.0,
+                carbsG = 80.0,
+                fatG = 40.0,
+            )
+
             vm.restoreSqliteFromStream(ByteArrayInputStream(backupOut.toByteArray()))
             val restoreMsg = vm.awaitState {
                 !it.isVaultBusy &&
                     it.vaultStatusMessage?.message?.contains("restored", ignoreCase = true) == true
             }
             assertFalse(restoreMsg.vaultStatusMessage!!.isError)
+            val restoredLogs = RoomDiaryRepository(currentDb()).observeLogsForDate(mealDate.toString()).first()
+            assertEquals(listOf("Settings Vault Test Meal"), restoredLogs.map { it.foodName })
 
-            vm.viewModelScope.cancel()
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.restoreSqliteFromStream(ByteArrayInputStream("not-a-sqlite-db".toByteArray()))
+            val corruptRestore = vm.awaitState { !it.isVaultBusy && it.vaultStatusMessage != null }
+            assertTrue(corruptRestore.vaultStatusMessage!!.isError)
         } finally {
+            vm.cancelAndJoinScope()
             nanoClient.close()
             restClient.close()
-            prefsScope.cancel()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             userDb?.close()
+        }
+    }
+
+    @Test
+    fun vaultActions_withNullManagerOrExporter_emitUnavailableErrors() = runBlocking {
+        val harness = createHarness()
+        var vm: SettingsViewModel? = null
+        try {
+            vm = SettingsViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                geminiCloudClient = harness.restClient,
+                aiUsageRepository = harness.usageRepository,
+                backupManager = null,
+                jsonCsvExporter = null,
+            )
+            vm.awaitState { it.isLoaded }
+
+            vm.backupSqliteToStream(ByteArrayOutputStream())
+            val backupErr = vm.awaitState { it.vaultStatusMessage != null }.vaultStatusMessage!!
+            assertTrue(backupErr.isError)
+            assertTrue(backupErr.message.contains("unavailable", ignoreCase = true))
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.restoreSqliteFromStream(ByteArrayInputStream(byteArrayOf()))
+            val restoreErr = vm.awaitState { it.vaultStatusMessage != null }.vaultStatusMessage!!
+            assertTrue(restoreErr.isError)
+            assertTrue(restoreErr.message.contains("unavailable", ignoreCase = true))
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.exportJsonToStream(ByteArrayOutputStream())
+            val jsonErr = vm.awaitState { it.vaultStatusMessage != null }.vaultStatusMessage!!
+            assertTrue(jsonErr.isError)
+            assertTrue(jsonErr.message.contains("unavailable", ignoreCase = true))
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.exportDiaryCsvToWriter(StringWriter())
+            val diaryErr = vm.awaitState { it.vaultStatusMessage != null }.vaultStatusMessage!!
+            assertTrue(diaryErr.isError)
+            assertTrue(diaryErr.message.contains("unavailable", ignoreCase = true))
+
+            vm.dismissVaultMessage()
+            vm.awaitState { it.vaultStatusMessage == null }
+            vm.exportWeightCsvToWriter(StringWriter())
+            val weightErr = vm.awaitState { it.vaultStatusMessage != null }.vaultStatusMessage!!
+            assertTrue(weightErr.isError)
+            assertTrue(weightErr.message.contains("unavailable", ignoreCase = true))
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
         }
     }
 
@@ -583,6 +766,7 @@ class SettingsViewModelTest {
         val harness = createHarness()
         val goalRepo = RoomGoalRepository(harness.userDatabase)
         val today = LocalDate.of(2026, 12, 28)
+        var vm: SettingsViewModel? = null
         try {
             // Seed persisted state BEFORE creating SettingsViewModel (simulating re-entering Settings)
             harness.apiKeyStore.saveApiKey("AIzaPersistedKey1234")
@@ -601,7 +785,7 @@ class SettingsViewModelTest {
             ) as GoalCalculationResult.Success).plan
             goalRepo.saveGoalPlan(plan)
 
-            val vm = SettingsViewModel(
+            vm = SettingsViewModel(
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = harness.apiKeyStore,
                 userPreferencesStore = harness.userPreferencesStore,
@@ -647,121 +831,78 @@ class SettingsViewModelTest {
                 it.isLoaded && it.customModelError == null && it.aiPreferences.activeModelId == "gemini-2.5-pro"
             }
             assertNull(afterApply.customModelError)
-
-            vm.viewModelScope.cancel()
         } finally {
+            vm?.cancelAndJoinScope()
             harness.close()
         }
     }
 
     @Test
     fun nanoStatusChecks_areGatedOutInDisabledAndByokOnlyModes_andRunWhenSwitchingToNanoModes() = runBlocking {
-        val harness = createHarness()
-        val checkStatusCalls = AtomicInteger(0)
-        val downloadCalls = AtomicInteger(0)
-        val countingGateway = object : NanoPromptGateway {
-            override suspend fun checkStatus(): NanoFeatureStatus {
-                checkStatusCalls.incrementAndGet()
-                return NanoFeatureStatus.AVAILABLE
+        suspend fun verifyGatedUntil(targetMode: AiRoutingMode) {
+            val harness = createHarness()
+            val recordedModes = Collections.synchronizedList(mutableListOf<AiRoutingMode>())
+            val checkStatusCalled = CompletableDeferred<Unit>()
+            val downloadCalls = AtomicInteger(0)
+            val recordingGateway = object : NanoPromptGateway {
+                override suspend fun checkStatus(): NanoFeatureStatus {
+                    recordedModes.add(harness.userPreferencesStore.getAiPreferences().routingMode)
+                    checkStatusCalled.complete(Unit)
+                    return NanoFeatureStatus.AVAILABLE
+                }
+                override fun download(): Flow<NanoDownloadEvent> = flow {
+                    downloadCalls.incrementAndGet()
+                    emit(NanoDownloadEvent.Completed)
+                }
+                override suspend fun warmup() = Unit
+                override suspend fun supportsStructuredOutput(): Boolean = true
+                override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+                override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = ""
+                override fun close() = Unit
             }
-            override fun download(): Flow<NanoDownloadEvent> = flow {
-                downloadCalls.incrementAndGet()
-                emit(NanoDownloadEvent.Completed)
+            val nanoClient = GeminiNanoClient(
+                gatewayFactory = { recordingGateway },
+                isAppInForeground = { true },
+                ioDispatcher = Dispatchers.IO,
+            )
+            var vm: SettingsViewModel? = null
+            try {
+                harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.DISABLED)
+                vm = SettingsViewModel(
+                    savedStateHandle = SavedStateHandle(),
+                    apiKeyStore = harness.apiKeyStore,
+                    userPreferencesStore = harness.userPreferencesStore,
+                    geminiCloudClient = harness.restClient,
+                    aiUsageRepository = harness.usageRepository,
+                    geminiNanoClient = nanoClient,
+                )
+                vm.awaitState { it.isLoaded && it.aiPreferences.routingMode == AiRoutingMode.DISABLED }
+                vm.refreshNanoStatus()
+                vm.startNanoDownload()
+
+                vm.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
+                vm.awaitState { it.isLoaded && it.aiPreferences.routingMode == AiRoutingMode.BYOK_ONLY }
+                vm.refreshNanoStatus()
+                vm.startNanoDownload()
+
+                vm.setAiRoutingMode(targetMode)
+                vm.awaitState {
+                    it.isLoaded &&
+                        it.aiPreferences.routingMode == targetMode &&
+                        it.nanoAvailabilityState == NanoAvailabilityState.Available
+                }
+                withTimeout(5_000.milliseconds) { checkStatusCalled.await() }
+                assertEquals(listOf(targetMode), recordedModes.toList())
+                assertEquals(0, downloadCalls.get())
+            } finally {
+                vm?.cancelAndJoinScope()
+                nanoClient.close()
+                harness.close()
             }
-            override suspend fun warmup() = Unit
-            override suspend fun supportsStructuredOutput(): Boolean = true
-            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
-            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = ""
-            override fun close() = Unit
         }
-        val nanoClient = GeminiNanoClient(
-            gatewayFactory = { countingGateway },
-            isAppInForeground = { true },
-            ioDispatcher = Dispatchers.IO,
-        )
 
-        try {
-            // 1. Persisted DISABLED mode: init, refreshNanoStatus, and startNanoDownload must not probe Nano
-            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.DISABLED)
-            val disabledVm = SettingsViewModel(
-                savedStateHandle = SavedStateHandle(),
-                apiKeyStore = harness.apiKeyStore,
-                userPreferencesStore = harness.userPreferencesStore,
-                geminiCloudClient = harness.restClient,
-                aiUsageRepository = harness.usageRepository,
-                geminiNanoClient = nanoClient,
-            )
-            disabledVm.awaitState { it.isLoaded && it.aiPreferences.routingMode == AiRoutingMode.DISABLED }
-            disabledVm.refreshNanoStatus()
-            disabledVm.startNanoDownload()
-            kotlinx.coroutines.delay(50)
-            assertEquals(0, checkStatusCalls.get())
-            assertEquals(0, downloadCalls.get())
-            disabledVm.cancelAndJoinScope()
-
-            // 2. Persisted BYOK_ONLY mode: init and refreshNanoStatus must not probe Nano
-            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
-            val byokVm = SettingsViewModel(
-                savedStateHandle = SavedStateHandle(),
-                apiKeyStore = harness.apiKeyStore,
-                userPreferencesStore = harness.userPreferencesStore,
-                geminiCloudClient = harness.restClient,
-                aiUsageRepository = harness.usageRepository,
-                geminiNanoClient = nanoClient,
-            )
-            byokVm.awaitState { it.isLoaded && it.aiPreferences.routingMode == AiRoutingMode.BYOK_ONLY }
-            byokVm.refreshNanoStatus()
-            byokVm.startNanoDownload()
-            kotlinx.coroutines.delay(50)
-            assertEquals(0, checkStatusCalls.get())
-            assertEquals(0, downloadCalls.get())
-
-            // 3. Switching into NANO_ONLY immediately probes Nano status
-            byokVm.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
-            byokVm.awaitState {
-                it.aiPreferences.routingMode == AiRoutingMode.NANO_ONLY &&
-                    it.nanoAvailabilityState == NanoAvailabilityState.Available
-            }
-            val callsAfterNanoOnly = checkStatusCalls.get()
-            assertTrue("Expected checkStatus() when switching to NANO_ONLY", callsAfterNanoOnly >= 1)
-
-            // 4. Switching into AUTO also refreshes Nano status
-            byokVm.setAiRoutingMode(AiRoutingMode.AUTO)
-            byokVm.awaitState { it.aiPreferences.routingMode == AiRoutingMode.AUTO }
-            val deadline = System.currentTimeMillis() + 2_000L
-            while (checkStatusCalls.get() <= callsAfterNanoOnly && System.currentTimeMillis() < deadline) {
-                kotlinx.coroutines.delay(10)
-            }
-            assertTrue(
-                "Expected checkStatus() when switching to AUTO",
-                checkStatusCalls.get() > callsAfterNanoOnly,
-            )
-
-            byokVm.cancelAndJoinScope()
-        } finally {
-            nanoClient.close()
-            harness.close()
-        }
-    }
-
-    private class FakeApiKeyStore : ApiKeyStore {
-        private var key: String? = null
-        private val _status = MutableStateFlow(ApiKeyStatus())
-        override val status: Flow<ApiKeyStatus> = _status
-        override suspend fun getApiKey(): String? = key
-        override suspend fun hasApiKey(): Boolean = !key.isNullOrBlank()
-        override suspend fun saveApiKey(rawKey: String) {
-            val trimmed = rawKey.trim()
-            key = trimmed
-            _status.value = ApiKeyStatus(
-                isConfigured = true,
-                maskedPreview = if (trimmed.length >= 8) "••••${trimmed.takeLast(4)}" else "••••",
-            )
-        }
-        override suspend fun clearApiKey() {
-            key = null
-            _status.value = ApiKeyStatus()
-        }
+        verifyGatedUntil(AiRoutingMode.AUTO)
+        verifyGatedUntil(AiRoutingMode.NANO_ONLY)
     }
 
     private inner class TestHarness(
@@ -784,9 +925,9 @@ class SettingsViewModelTest {
             )
         }
 
-        fun close() {
+        suspend fun close() {
             restClient.close()
-            prefsScope.cancel()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             userDatabase.close()
         }
     }
@@ -825,20 +966,5 @@ class SettingsViewModelTest {
         predicate: (SettingsUiState) -> Boolean,
     ): SettingsUiState = withTimeout(5_000.milliseconds) {
         uiState.first(predicate)
-    }
-
-    class MainDispatcherRule : TestWatcher() {
-        @OptIn(ExperimentalCoroutinesApi::class)
-        private val testDispatcher = UnconfinedTestDispatcher()
-
-        @OptIn(ExperimentalCoroutinesApi::class)
-        override fun starting(description: Description) {
-            Dispatchers.setMain(testDispatcher)
-        }
-
-        @OptIn(ExperimentalCoroutinesApi::class)
-        override fun finished(description: Description) {
-            Dispatchers.resetMain()
-        }
     }
 }

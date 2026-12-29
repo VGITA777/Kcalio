@@ -6,6 +6,7 @@ import androidx.sqlite.SQLiteException
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import com.kcalio.app.data.local.Fts5QuerySanitizer
+import com.kcalio.app.data.local.TestCatalogAndUserDbFixtures
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,7 +25,7 @@ class CatalogDatabaseTest {
 
     @Test
     fun assetCatalogDb_hasValidIntegrityPragmasSchemaAndZeroSidecars() = runBlocking {
-        val catalogFile = resolveCatalogAssetFile()
+        val catalogFile = TestCatalogAndUserDbFixtures.resolveCatalogAssetFile()
         val assetDir = catalogFile.parentFile!!
         assertNoSidecarFiles(assetDir, catalogFile.name)
 
@@ -53,9 +54,19 @@ class CatalogDatabaseTest {
             rawConn.close()
         }
 
-        // 2. Copy asset to temp folder and open through Room CatalogDatabaseHolder
-        // (TRUNCATE + ReadOnlyCatalogSQLiteDriver) so Room's .lck file never pollutes assets/databases/
+        // 2. Copy asset to temp folder and verify FTS5 integrity-check (rank=1) on writable temp copy
         val tempCopy = copyAssetToTemp(catalogFile)
+        val rwConn = BundledSQLiteDriver().open(tempCopy.absolutePath)
+        try {
+            rwConn.prepare("INSERT INTO `catalog_foods_fts`(`catalog_foods_fts`, rank) VALUES('integrity-check', 1);").use {
+                it.step()
+            }
+        } finally {
+            rwConn.close()
+        }
+
+        // 3. Open temp copy through Room CatalogDatabaseHolder
+        // (TRUNCATE + ReadOnlyCatalogSQLiteDriver) so Room's .lck file never pollutes assets/databases/
         val db = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(tempCopy.absolutePath)
         try {
             val roomJournalMode = db.useReaderConnection { conn ->
@@ -177,10 +188,11 @@ class CatalogDatabaseTest {
                     stmt.getText(0)
                 }
             }
-            val schemaJson = resolveCatalogSchemaFile().readText()
-            assertTrue(
-                "Runtime identity hash $runtimeIdentityHash missing from CatalogDatabase/2.json",
-                schemaJson.contains("\"identityHash\": \"$runtimeIdentityHash\""),
+            val expectedIdentityHash = TestCatalogAndUserDbFixtures.resolveCatalogIdentityHash(version = 2)
+            assertEquals(
+                "Runtime identity hash mismatch vs CatalogDatabase/2.json",
+                expectedIdentityHash,
+                runtimeIdentityHash,
             )
 
             // Verify Foundation + SR Legacy population (> 7,000 foods) and zero §6.2 domain violations
@@ -188,7 +200,7 @@ class CatalogDatabaseTest {
             assertTrue("Expected > 7000 catalog foods, got $totalCount", totalCount > 7000L)
 
             val violations = db.useReaderConnection { conn ->
-                conn.usePrepared(CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL) { stmt ->
+                conn.usePrepared(TestCatalogAndUserDbFixtures.CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL) { stmt ->
                     assertTrue(stmt.step())
                     stmt.getLong(0)
                 }
@@ -196,7 +208,7 @@ class CatalogDatabaseTest {
             assertEquals("Expected zero §6.2 catalog_foods domain violations", 0L, violations)
 
             val portionViolations = db.useReaderConnection { conn ->
-                conn.usePrepared(CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL) { stmt ->
+                conn.usePrepared(TestCatalogAndUserDbFixtures.CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL) { stmt ->
                     assertTrue(stmt.step())
                     stmt.getLong(0)
                 }
@@ -212,48 +224,87 @@ class CatalogDatabaseTest {
 
     @Test
     fun catalogDao_searchFtsSanitizedQueriesAndReadOnlyEnforcement() = runBlocking {
-        val catalogFile = resolveCatalogAssetFile()
-        val assetDir = catalogFile.parentFile!!
-        assertNoSidecarFiles(assetDir, catalogFile.name)
+        val catalogFile = TestCatalogAndUserDbFixtures.resolveCatalogAssetFile()
         val tempCopy = copyAssetToTemp(catalogFile)
         val db = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(tempCopy.absolutePath)
         try {
             val dao = db.catalogDao()
 
-            // Adversarial queries must sanitize and execute without SQLITE_ERROR
-            val adversarialQueries = listOf(
-                "Coca-Cola",
-                "O'Brien's",
-                "10:00",
-                "\"roasted\"",
-                "AND OR NOT *",
-                "Crème Brûlée",
+            // Queries expected to return concrete matching rows in catalog.db
+            val colaResults = dao.searchFts(Fts5QuerySanitizer.sanitize("Coca-Cola")!!, limit = 25)
+            assertTrue("Expected non-empty matches for 'Coca-Cola'", colaResults.isNotEmpty())
+            assertTrue(
+                "Expected Coca-Cola catalog row 171884 in $colaResults",
+                colaResults.any { it.id == 171884L },
             )
-            adversarialQueries.forEach { rawQuery ->
+
+            val obrienResults = dao.searchFts(Fts5QuerySanitizer.sanitize("O'Brien")!!, limit = 25)
+            assertTrue("Expected non-empty matches for 'O'Brien'", obrienResults.isNotEmpty())
+            assertTrue(
+                "Expected O'Brien potatoes rows in $obrienResults",
+                obrienResults.map { it.id }.containsAll(listOf(170453L, 170454L, 170498L)),
+            )
+
+            val roastedResults = dao.searchFts(Fts5QuerySanitizer.sanitize("\"roasted\"")!!, limit = 25)
+            assertTrue("Expected non-empty matches for '\"roasted\"'", roastedResults.isNotEmpty())
+            assertTrue(
+                "Expected all results to match 'roasted'",
+                roastedResults.all {
+                    "roasted" in it.name.lowercase() || "roasted" in it.brand.lowercase()
+                },
+            )
+
+            // Adversarial punctuation/operator/diacritic queries must sanitize and execute without SQLITE_ERROR
+            val nonMatchingAdversarial = listOf(
+                "O'Brien's" to "\"O\"* \"Brien\"* \"s\"*",
+                "10:00" to "\"10\"* \"00\"*",
+                "AND OR NOT *" to "\"AND\"* \"OR\"* \"NOT\"*",
+                "Crème Brûlée" to "\"Crème\"* \"Brûlée\"*",
+            )
+            nonMatchingAdversarial.forEach { (rawQuery, expectedSanitized) ->
                 val sanitized = Fts5QuerySanitizer.sanitize(rawQuery)
                 assertNotNull("Expected non-null sanitized query for '$rawQuery'", sanitized)
+                assertEquals(expectedSanitized, sanitized)
                 val results = dao.searchFts(sanitized!!, limit = 25)
-                assertTrue(results.size <= 25)
+                if (rawQuery == "10:00" || rawQuery == "Crème Brûlée") {
+                    assertTrue("Expected no catalog matches for '$rawQuery'", results.isEmpty())
+                }
             }
 
             // Common USDA Foundation / SR Legacy foods return concrete matches & valid hydration
             val chickenSanitized = Fts5QuerySanitizer.sanitize("chicken")!!
             val chickenMatches = dao.searchFts(chickenSanitized, limit = 20)
             assertTrue("Expected chicken matches in catalog.db", chickenMatches.isNotEmpty())
+            assertTrue(
+                "Expected every chicken match to contain 'chicken' in name or brand",
+                chickenMatches.all {
+                    "chicken" in it.name.lowercase() || "chicken" in it.brand.lowercase()
+                },
+            )
             val firstChicken = chickenMatches.first()
             assertEquals(firstChicken, dao.getById(firstChicken.id))
-            assertTrue(dao.getByIds(chickenMatches.map { it.id }).size == chickenMatches.size)
-            val batchPortions = dao.getPortionsForFoods(chickenMatches.map { it.id })
-            if (firstChicken.defaultUnitLabel != null) {
-                val singlePortions = dao.getPortionsForFood(firstChicken.id)
-                assertTrue("Expected portion rows for ${firstChicken.name}", singlePortions.isNotEmpty())
-                assertEquals(firstChicken.defaultUnitLabel, singlePortions.first().unitLabel)
-                assertEquals(0, singlePortions.first().sortOrder)
-                assertTrue(batchPortions.any { it.catalogFoodId == firstChicken.id })
-            }
+            assertEquals(
+                chickenMatches.map { it.id }.toSet(),
+                dao.getByIds(chickenMatches.map { it.id }).map { it.id }.toSet(),
+            )
+
+            // Unconditionally verify portion hydration on a known chicken entry with portions (167659)
+            val chickenWithPortion = dao.getById(167659L)
+            assertNotNull("Expected catalog food 167659 to exist", chickenWithPortion)
+            assertEquals("cup", chickenWithPortion!!.defaultUnitLabel)
+            val singlePortions = dao.getPortionsForFood(167659L)
+            assertTrue("Expected portion rows for ${chickenWithPortion.name}", singlePortions.isNotEmpty())
+            assertEquals("cup", singlePortions.first().unitLabel)
+            assertEquals(0, singlePortions.first().sortOrder)
+            val batchPortions = dao.getPortionsForFoods(listOf(167659L) + chickenMatches.map { it.id })
+            assertTrue(batchPortions.any { it.catalogFoodId == 167659L })
 
             val appleSanitized = Fts5QuerySanitizer.sanitize("apple")!!
-            assertTrue("Expected apple matches in catalog.db", dao.searchFts(appleSanitized, limit = 20).isNotEmpty())
+            val appleMatches = dao.searchFts(appleSanitized, limit = 20)
+            assertTrue("Expected apple matches in catalog.db", appleMatches.isNotEmpty())
+            assertTrue(
+                appleMatches.all { "apple" in it.name.lowercase() || "apple" in it.brand.lowercase() },
+            )
 
             // Curated Philippine staples and chains are indexed in FTS5 and retrievable
             listOf(
@@ -275,13 +326,32 @@ class CatalogDatabaseTest {
             val browsed = dao.browseAlphabetical(limit = 15)
             assertEquals(15, browsed.size)
 
-            // Verify browseCurated uses PRIMARY KEY range seek (no full-table temp B-Tree sort)
+            // Verify exact CatalogDao.browseCurated query (including LEFT JOIN catalog_food_portions)
+            // uses PRIMARY KEY range seek + unique portion index (no full-table temp B-Tree sort)
             val curated = dao.browseCuratedFirst(limit = 60)
             assertEquals(60, curated.size)
             assertTrue("Expected curated Philippine rows first", curated.all { it.id >= 90_000_000L })
             val planDetails = db.useReaderConnection { conn ->
                 conn.usePrepared(
-                    "EXPLAIN QUERY PLAN SELECT * FROM catalog_foods WHERE id >= 90000000 ORDER BY id ASC LIMIT 60",
+                    """
+                    EXPLAIN QUERY PLAN
+                    SELECT
+                        c.id,
+                        c.name,
+                        c.brand,
+                        c.kcal_per_100g,
+                        c.protein_per_100g,
+                        c.carbs_per_100g,
+                        c.fat_per_100g,
+                        p.unit_label AS default_unit_label,
+                        p.grams_per_unit AS default_grams_per_unit,
+                        p.default_quantity AS default_quantity
+                    FROM catalog_foods c
+                    LEFT JOIN catalog_food_portions p ON p.catalog_food_id = c.id AND p.sort_order = 0
+                    WHERE c.id >= 90000000
+                    ORDER BY c.id ASC
+                    LIMIT 60
+                    """.trimIndent(),
                 ) { stmt ->
                     buildList {
                         while (stmt.step()) add(stmt.getText(3))
@@ -296,6 +366,11 @@ class CatalogDatabaseTest {
                 "Expected PRIMARY KEY range search; got plan: $planDetails",
                 planDetails.contains("SEARCH", ignoreCase = true) &&
                     planDetails.contains("INTEGER PRIMARY KEY", ignoreCase = true),
+            )
+            assertTrue(
+                "Expected idx_catalog_food_portions_food_sort LEFT-JOIN lookup; got plan: $planDetails",
+                planDetails.contains("idx_catalog_food_portions_food_sort", ignoreCase = true) &&
+                    planDetails.contains("LEFT-JOIN", ignoreCase = true),
             )
 
             // Writes on CatalogDatabase must fail with SQLITE_READONLY
@@ -324,49 +399,84 @@ class CatalogDatabaseTest {
         } finally {
             db.close()
         }
-        assertNoSidecarFiles(assetDir, catalogFile.name)
     }
 
     @Test
     fun catalogDatabaseHolder_invalidatesStaleCopyOnRevisionChangeAndKeepsCurrentCopy() {
         val dir = tempFolder.newFolder("catalog_rev_test")
-        val dbFile = File(dir, "catalog.db").apply { writeText("old-catalog-copy") }
-        val lckFile = File(dir, "catalog.db.lck").apply { writeText("lock") }
+        val dbFile = File(dir, "catalog.db")
+        val walFile = File(dir, "catalog.db-wal")
+        val shmFile = File(dir, "catalog.db-shm")
+        val journalFile = File(dir, "catalog.db-journal")
+        val lckFile = File(dir, "catalog.db.lck")
         val stampFile = File(dir, "catalog_asset_revision.txt")
+        val currentRevision = CatalogDatabaseHolder.CATALOG_CONTENT_REVISION
 
-        // Missing stamp -> treated as stale (deletes old local copy & sidecars)
+        fun seedDbAndSidecars(content: String) {
+            dbFile.writeText(content)
+            walFile.writeText("wal")
+            shmFile.writeText("shm")
+            journalFile.writeText("journal")
+            lckFile.writeText("lock")
+        }
+
+        fun assertAllDeleted() {
+            assertFalse(dbFile.exists())
+            assertFalse(walFile.exists())
+            assertFalse(shmFile.exists())
+            assertFalse(journalFile.exists())
+            assertFalse(lckFile.exists())
+        }
+
+        // 1. Missing stamp -> treated as stale (deletes old local copy & all sidecars)
+        seedDbAndSidecars("old-catalog-copy")
         assertTrue(
             CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
                 dbFile = dbFile,
                 stampFile = stampFile,
-                expectedRevision = 3,
+                expectedRevision = currentRevision,
             ),
         )
-        assertFalse(dbFile.exists())
-        assertFalse(lckFile.exists())
+        assertAllDeleted()
 
-        // Recreate DB copy and write matching revision stamp -> preserved untouched
-        dbFile.writeText("fresh-catalog-copy")
-        stampFile.writeText("3")
+        // 2. Corrupt non-integer stamp file -> recovers cleanly by invalidating copy & all sidecars
+        seedDbAndSidecars("corrupt-stamp-copy")
+        stampFile.writeText("not-a-number\n")
+        assertTrue(
+            CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
+                dbFile = dbFile,
+                stampFile = stampFile,
+                expectedRevision = currentRevision,
+            ),
+        )
+        assertAllDeleted()
+
+        // 3. Matching revision stamp -> preserved untouched
+        seedDbAndSidecars("fresh-catalog-copy")
+        stampFile.writeText(currentRevision.toString())
         assertFalse(
             CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
                 dbFile = dbFile,
                 stampFile = stampFile,
-                expectedRevision = 3,
+                expectedRevision = currentRevision,
             ),
         )
         assertTrue(dbFile.exists())
+        assertTrue(walFile.exists())
+        assertTrue(shmFile.exists())
+        assertTrue(journalFile.exists())
+        assertTrue(lckFile.exists())
         assertEquals("fresh-catalog-copy", dbFile.readText())
 
-        // Future revision bump -> invalidates copy again
+        // 4. Future revision bump -> invalidates copy & all sidecars again
         assertTrue(
             CatalogDatabaseHolder.invalidateStaleCatalogCopyIfNeeded(
                 dbFile = dbFile,
                 stampFile = stampFile,
-                expectedRevision = 4,
+                expectedRevision = currentRevision + 1,
             ),
         )
-        assertFalse(dbFile.exists())
+        assertAllDeleted()
     }
 
     private fun copyAssetToTemp(catalogFile: File): File {
@@ -382,51 +492,5 @@ class CatalogDatabaseTest {
         }
         val entries = dir.listFiles()?.map { it.name }?.sorted().orEmpty()
         assertEquals("Expected only $baseName in ${dir.absolutePath}, found $entries", listOf(baseName), entries)
-    }
-
-    private fun resolveCatalogAssetFile(): File {
-        return listOf(
-            File("src/main/assets/databases/catalog.db"),
-            File("app/src/main/assets/databases/catalog.db"),
-        ).firstOrNull { it.isFile }
-            ?: error("Could not locate catalog.db in src/main/assets/databases or app/src/main/assets/databases")
-    }
-
-    private fun resolveCatalogSchemaFile(): File {
-        return listOf(
-            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
-            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
-        ).firstOrNull { it.isFile }
-            ?: error("Could not locate CatalogDatabase schema 2.json")
-    }
-
-    private companion object {
-        // Verbatim §6.2 catalog_foods & catalog_food_portions domain checks (hardened with IS NOT 1 against 3VL NULL)
-        val CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL = """
-            SELECT COUNT(*) FROM catalog_foods
-            WHERE (
-                typeof(id) = 'integer' AND id > 0
-                AND typeof(name) = 'text' AND length(trim(name, char(9, 10, 11, 12, 13, 32))) > 0
-                AND typeof(brand) = 'text'
-                AND typeof(kcal_per_100g) IN ('integer', 'real') AND kcal_per_100g != 9e999 AND kcal_per_100g != -9e999 AND kcal_per_100g >= 0.0 AND kcal_per_100g <= 1e9
-                AND typeof(protein_per_100g) IN ('integer', 'real') AND protein_per_100g != 9e999 AND protein_per_100g != -9e999 AND protein_per_100g >= 0.0 AND protein_per_100g <= 1e9
-                AND typeof(carbs_per_100g) IN ('integer', 'real') AND carbs_per_100g != 9e999 AND carbs_per_100g != -9e999 AND carbs_per_100g >= 0.0 AND carbs_per_100g <= 1e9
-                AND typeof(fat_per_100g) IN ('integer', 'real') AND fat_per_100g != 9e999 AND fat_per_100g != -9e999 AND fat_per_100g >= 0.0 AND fat_per_100g <= 1e9
-            ) IS NOT 1
-        """.trimIndent()
-
-        val CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL = """
-            SELECT COUNT(*) FROM catalog_food_portions
-            WHERE (
-                typeof(id) = 'integer' AND id > 0
-                AND typeof(catalog_food_id) = 'integer' AND catalog_food_id > 0
-                AND typeof(unit_label) = 'text'
-                AND length(trim(unit_label, char(9, 10, 11, 12, 13, 32))) > 0
-                AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
-                AND typeof(grams_per_unit) IN ('integer', 'real') AND grams_per_unit != 9e999 AND grams_per_unit != -9e999 AND grams_per_unit >= 0.1 AND grams_per_unit <= 1e9
-                AND typeof(default_quantity) IN ('integer', 'real') AND default_quantity != 9e999 AND default_quantity != -9e999 AND default_quantity > 0.0 AND default_quantity <= 1e9
-                AND typeof(sort_order) = 'integer' AND sort_order >= 0
-            ) IS NOT 1
-        """.trimIndent()
     }
 }

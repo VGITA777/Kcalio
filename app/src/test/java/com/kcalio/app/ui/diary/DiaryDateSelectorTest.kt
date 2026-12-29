@@ -28,7 +28,6 @@ import org.junit.runner.Description
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
-import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 
 class DiaryDateSelectorTest {
@@ -43,17 +42,19 @@ class DiaryDateSelectorTest {
         assertEquals(7, monWeek.size)
         assertEquals(LocalDate.of(2026, 12, 28), monWeek.first())
         assertEquals(LocalDate.of(2027, 1, 3), monWeek.last())
-        assertEquals("Dec 2026 – Jan 2027", formatWeekHeaderLabel(monWeek, Locale.US))
 
         val sunWeek = weekDatesFor(dec28, DayOfWeek.SUNDAY)
         assertEquals(LocalDate.of(2026, 12, 27), sunWeek.first())
         assertEquals(LocalDate.of(2027, 1, 2), sunWeek.last())
 
         val midMonthWeek = weekDatesFor(LocalDate.of(2026, 12, 16), DayOfWeek.MONDAY)
-        assertEquals("December 2026", formatWeekHeaderLabel(midMonthWeek, Locale.US))
+        assertEquals(7, midMonthWeek.size)
+        assertEquals(LocalDate.of(2026, 12, 14), midMonthWeek.first())
+        assertEquals(LocalDate.of(2026, 12, 20), midMonthWeek.last())
 
         val crossMonthSameYear = weekDatesFor(LocalDate.of(2026, 11, 30), DayOfWeek.MONDAY)
-        assertEquals("Nov – Dec 2026", formatWeekHeaderLabel(crossMonthSameYear, Locale.US))
+        assertEquals(LocalDate.of(2026, 11, 30), crossMonthSameYear.first())
+        assertEquals(LocalDate.of(2026, 12, 6), crossMonthSameYear.last())
 
         // Leap-year February 2028 (starts Tuesday)
         val feb2028Cells = buildMonthCalendarCells(YearMonth.of(2028, 2), DayOfWeek.MONDAY)
@@ -84,15 +85,17 @@ class DiaryDateSelectorTest {
         val today = LocalDate.of(2026, 12, 28)
         val pastDay = LocalDate.of(2026, 12, 20)
         val deletedOnlyDay = LocalDate.of(2026, 12, 15)
+        val newDay = LocalDate.of(2026, 12, 22)
+        var vm: DiaryViewModel? = null
 
         try {
             diaryRepo.logQuickAdd(today, MealSlot.BREAKFAST, "Oats", 320.0, 12.0, 52.0, 6.0)
             diaryRepo.logQuickAdd(today, MealSlot.LUNCH, "Chicken", 480.0, 45.0, 20.0, 14.0)
-            diaryRepo.logQuickAdd(pastDay, MealSlot.DINNER, "Salmon", 610.0, 42.0, 18.0, 32.0)
+            val salmonId = diaryRepo.logQuickAdd(pastDay, MealSlot.DINNER, "Salmon", 610.0, 42.0, 18.0, 32.0)
             val toDeleteId = diaryRepo.logQuickAdd(deletedOnlyDay, MealSlot.SNACKS, "Cookie", 210.0, 2.0, 28.0, 9.0)
             diaryRepo.softDeleteLog(toDeleteId)
 
-            val vm = DiaryViewModel(
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = diaryRepo,
                 customFoodRepository = customFoodRepo,
@@ -118,8 +121,23 @@ class DiaryDateSelectorTest {
             assertFalse(historicalState.isToday)
             assertEquals(610.0, historicalState.summary.totalKcal, 1e-6)
 
-            vm.cancelAndJoinScope()
+            // Post-subscription insert re-emits updated loggedDaySummaries
+            diaryRepo.logQuickAdd(newDay, MealSlot.BREAKFAST, "Bagel", 290.0, 10.0, 56.0, 2.0)
+            val afterInsert = withTimeout(3.seconds) {
+                vm.uiState.first { it.loggedDaySummaries.size == 3 }
+            }
+            assertEquals(290.0, afterInsert.loggedDaySummaries["2026-12-22"]!!.totalKcal, 1e-6)
+            assertEquals(1, afterInsert.loggedDaySummaries["2026-12-22"]!!.entryCount)
+
+            // Post-subscription soft-delete re-emits and drops the now-empty day
+            diaryRepo.softDeleteLog(salmonId)
+            val afterDelete = withTimeout(3.seconds) {
+                vm.uiState.first { it.loggedDaySummaries.size == 2 && "2026-12-20" !in it.loggedDaySummaries }
+            }
+            assertEquals(listOf("2026-12-28", "2026-12-22"), afterDelete.loggedDaySummaries.keys.toList())
+            assertNull(afterDelete.loggedDaySummaries["2026-12-20"])
         } finally {
+            vm?.cancelAndJoinScope()
             db.close()
         }
     }

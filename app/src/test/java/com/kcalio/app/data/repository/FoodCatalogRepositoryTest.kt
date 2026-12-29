@@ -1,7 +1,7 @@
 package com.kcalio.app.data.repository
 
-import androidx.sqlite.driver.bundled.BundledSQLiteDriver
-import com.kcalio.app.data.local.catalog.CatalogDatabase
+import com.kcalio.app.data.local.SeedCatalogFood
+import com.kcalio.app.data.local.TestCatalogAndUserDbFixtures
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.domain.model.CatalogFilter
@@ -19,7 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 import java.time.LocalDate
 
 class FoodCatalogRepositoryTest {
@@ -101,7 +100,6 @@ class FoodCatalogRepositoryTest {
                 listOf(FoodOriginType.CUSTOM to favCustomId, FoodOriginType.CUSTOM to activeCustomId),
                 allCustom.map { it.sourceType to it.id },
             )
-            assertTrue(allCustom.all { it.sourceType == FoodOriginType.CUSTOM })
             val filteredCustom = repo.searchFoods(query = "salad", filter = CatalogFilter.CUSTOM, limit = 60)
             assertEquals(
                 listOf(FoodOriginType.CUSTOM to activeCustomId),
@@ -406,110 +404,6 @@ class FoodCatalogRepositoryTest {
         }
     }
 
-    private data class SeedCatalogFood(
-        val id: Long,
-        val name: String,
-        val brand: String,
-        val kcalPer100g: Double,
-        val proteinPer100g: Double,
-        val carbsPer100g: Double,
-        val fatPer100g: Double,
-        val portions: List<FoodPortion> = emptyList(),
-    )
-
-    private fun resolveCatalogV2IdentityHash(): String {
-        val schemaFile = listOf(
-            File("schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
-            File("app/schemas/com.kcalio.app.data.local.catalog.CatalogDatabase/2.json"),
-        ).firstOrNull { it.isFile }
-        if (schemaFile != null) {
-            val match = Regex("\"identityHash\"\\s*:\\s*\"([a-fA-F0-9]+)\"").find(schemaFile.readText())
-            if (match != null) return match.groupValues[1]
-        }
-        return "62a03fa7535be933c2c1fdf5ecc17ded"
-    }
-
-    private fun createSeededCatalogDb(foods: List<SeedCatalogFood>): File {
-        val dbFile = File(tempFolder.newFolder(), "test_catalog.db")
-        val conn = BundledSQLiteDriver().open(dbFile.absolutePath)
-        val identityHash = resolveCatalogV2IdentityHash()
-        try {
-            val ddlStatements = listOf(
-                "PRAGMA journal_mode = DELETE;",
-                """
-                CREATE TABLE IF NOT EXISTS `catalog_foods` (
-                    `id` INTEGER NOT NULL,
-                    `name` TEXT NOT NULL COLLATE NOCASE,
-                    `brand` TEXT NOT NULL DEFAULT '',
-                    `kcal_per_100g` REAL NOT NULL,
-                    `protein_per_100g` REAL NOT NULL,
-                    `carbs_per_100g` REAL NOT NULL,
-                    `fat_per_100g` REAL NOT NULL,
-                    PRIMARY KEY(`id`)
-                );
-                """.trimIndent(),
-                "CREATE INDEX IF NOT EXISTS `idx_catalog_foods_name` ON `catalog_foods` (`name`);",
-                """
-                CREATE TABLE IF NOT EXISTS `catalog_food_portions` (
-                    `id` INTEGER NOT NULL,
-                    `catalog_food_id` INTEGER NOT NULL,
-                    `unit_label` TEXT NOT NULL,
-                    `grams_per_unit` REAL NOT NULL,
-                    `default_quantity` REAL NOT NULL DEFAULT 1.0,
-                    `sort_order` INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY(`id`),
-                    FOREIGN KEY(`catalog_food_id`) REFERENCES `catalog_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
-                );
-                """.trimIndent(),
-                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_catalog_food_portions_food_sort` ON `catalog_food_portions` (`catalog_food_id`, `sort_order`);",
-                "CREATE VIRTUAL TABLE IF NOT EXISTS `catalog_foods_fts` USING FTS5(`name`, `brand`, tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id`);",
-                "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT);",
-                "INSERT OR REPLACE INTO room_master_table (id, identity_hash) VALUES(42, '$identityHash');",
-                "PRAGMA user_version = 2;",
-            )
-            ddlStatements.forEach { sql ->
-                conn.prepare(sql).use { it.step() }
-            }
-
-            val insertSql = """
-                INSERT INTO catalog_foods(
-                    id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
-            """.trimIndent()
-            val insertPortionSql = """
-                INSERT INTO catalog_food_portions(
-                    id, catalog_food_id, unit_label, grams_per_unit, default_quantity, sort_order
-                ) VALUES (?, ?, ?, ?, ?, ?);
-            """.trimIndent()
-            var nextPortionId = 1L
-            foods.forEach { food ->
-                conn.prepare(insertSql).use { stmt ->
-                    stmt.bindLong(1, food.id)
-                    stmt.bindText(2, food.name)
-                    stmt.bindText(3, food.brand)
-                    stmt.bindDouble(4, food.kcalPer100g)
-                    stmt.bindDouble(5, food.proteinPer100g)
-                    stmt.bindDouble(6, food.carbsPer100g)
-                    stmt.bindDouble(7, food.fatPer100g)
-                    stmt.step()
-                }
-                food.portions.forEach { portion ->
-                    conn.prepare(insertPortionSql).use { stmt ->
-                        stmt.bindLong(1, nextPortionId++)
-                        stmt.bindLong(2, food.id)
-                        stmt.bindText(3, portion.unitLabel)
-                        stmt.bindDouble(4, portion.gramsPerUnit)
-                        stmt.bindDouble(5, portion.defaultQuantity)
-                        stmt.bindLong(6, portion.sortOrder.toLong())
-                        stmt.step()
-                    }
-                }
-            }
-
-            conn.prepare("INSERT INTO `catalog_foods_fts`(`catalog_foods_fts`) VALUES('rebuild');").use { it.step() }
-        } finally {
-            conn.close()
-        }
-        return dbFile
-    }
+    private fun createSeededCatalogDb(foods: List<SeedCatalogFood>) =
+        TestCatalogAndUserDbFixtures.createSeededCatalogDb(tempFolder.newFolder(), foods)
 }

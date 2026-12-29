@@ -22,7 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -56,9 +58,11 @@ class DiaryViewModelTest {
     fun dateNavigation_andSavedStateHandlePersistence_surviveViewModelRecreation() = runBlocking {
         val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val harness = createHarness(db)
+        val savedStateHandle = SavedStateHandle()
+        var vm1: DiaryViewModel? = null
+        var vm2: DiaryViewModel? = null
         try {
-            val savedStateHandle = SavedStateHandle()
-            val vm1 = DiaryViewModel(
+            vm1 = DiaryViewModel(
                 savedStateHandle = savedStateHandle,
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -86,7 +90,7 @@ class DiaryViewModelTest {
             assertEquals("2026-10-10", savedStateHandle.get<String>(DiaryViewModel.SELECTED_DATE_KEY))
 
             // Recreate DiaryViewModel with the same SavedStateHandle (simulating process/config restoration)
-            val vm2 = DiaryViewModel(
+            vm2 = DiaryViewModel(
                 savedStateHandle = savedStateHandle,
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -101,9 +105,9 @@ class DiaryViewModelTest {
             vm2.goToToday()
             val backToday = vm2.awaitState { it.selectedDateIso == "2026-10-15" }
             assertTrue(backToday.isToday)
-            vm1.cancelAndJoinScope()
-            vm2.cancelAndJoinScope()
         } finally {
+            vm1?.cancelAndJoinScope()
+            vm2?.cancelAndJoinScope()
             db.close()
         }
     }
@@ -112,8 +116,9 @@ class DiaryViewModelTest {
     fun quickAddLogging_aggregatesMealSlotSubtotalsAndDailySummary() = runBlocking {
         val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
         try {
-            val vm = DiaryViewModel(
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -148,8 +153,26 @@ class DiaryViewModelTest {
             assertEquals(480.0, bySlot.getValue(MealSlot.LUNCH).totalKcal, 1e-6)
             assertEquals(650.0, bySlot.getValue(MealSlot.DINNER).totalKcal, 1e-6)
             assertEquals(95.0, bySlot.getValue(MealSlot.SNACKS).totalKcal, 1e-6)
-            vm.cancelAndJoinScope()
+
+            // Blank-name quick-add surfaces snackbar error without inserting or throwing
+            state.snackbarEvent?.let { vm.consumeSnackbarEvent(it.id) }
+            vm.awaitState { it.snackbarEvent == null }
+            vm.logQuickAdd(
+                mealSlot = MealSlot.DINNER,
+                foodName = "   ",
+                kcal = 100.0,
+                proteinG = 5.0,
+                carbsG = 10.0,
+                fatG = 2.0,
+            )
+            val errState = vm.awaitState { it.snackbarEvent != null }
+            assertEquals(5, errState.summary.entryCount)
+            assertTrue(
+                "Expected blank-name validation snackbar, got: ${errState.snackbarEvent!!.message}",
+                errState.snackbarEvent!!.message.isNotBlank(),
+            )
         } finally {
+            vm?.cancelAndJoinScope()
             db.close()
         }
     }
@@ -158,8 +181,9 @@ class DiaryViewModelTest {
     fun customFoods_createSearchFavoriteLogAndSnapshotImmunity_reflectedInUiState() = runBlocking {
         val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
         try {
-            val vm = DiaryViewModel(
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -221,13 +245,13 @@ class DiaryViewModelTest {
             }
             assertEquals(1, searchState.customFoodSearchResults.size)
 
-            // Log 200g of Skyr Plain into SNACKS with non-gram portion (2x 100g values)
+            // Log 200g of Skyr Plain into SNACKS with canonical portion unit (plural normalization covered in dedicated test)
             vm.logCustomFood(
                 customFoodId = skyr.id,
                 mealSlot = MealSlot.SNACKS,
                 grams = 200.0,
                 portionQuantity = 1.33,
-                portionUnit = "tubs",
+                portionUnit = "tub",
             )
             val loggedState = vm.awaitState {
                 it.summary.entryCount == 1 &&
@@ -305,8 +329,8 @@ class DiaryViewModelTest {
             assertEquals(1.33, afterHardDeleteEntry.portionQuantity!!, 1e-6)
             assertEquals("tub", afterHardDeleteEntry.portionUnit)
             assertEquals(126.0, hardDeletedState.summary.totalKcal, 1e-6)
-            vm.cancelAndJoinScope()
         } finally {
+            vm?.cancelAndJoinScope()
             db.close()
         }
     }
@@ -315,8 +339,9 @@ class DiaryViewModelTest {
     fun softDeleteAndUndoFoodLog_updateSummaryAndSnackbarEvent() = runBlocking {
         val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
         try {
-            val vm = DiaryViewModel(
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -360,8 +385,8 @@ class DiaryViewModelTest {
             vm.consumeSnackbarEvent(eventId)
             val cleared = vm.awaitState { it.snackbarEvent == null }
             assertNull(cleared.snackbarEvent)
-            vm.cancelAndJoinScope()
         } finally {
+            vm?.cancelAndJoinScope()
             db.close()
         }
     }
@@ -370,6 +395,7 @@ class DiaryViewModelTest {
     fun activeGoalResolution_updatesAsLocalDateCrossesEffectiveDates() = runBlocking {
         val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
         try {
             harness.goalRepo.saveGoalPlan(
                 GoalPlan(
@@ -396,7 +422,7 @@ class DiaryViewModelTest {
                 )
             )
 
-            val vm = DiaryViewModel(
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -423,8 +449,8 @@ class DiaryViewModelTest {
                 it.selectedDateIso == "2026-10-09" && it.activeGoal == null
             }
             assertNull(onOct9.activeGoal)
-            vm.cancelAndJoinScope()
         } finally {
+            vm?.cancelAndJoinScope()
             db.close()
         }
     }
@@ -439,8 +465,12 @@ class DiaryViewModelTest {
             produceFile = { File(tempFolder.newFolder(), "diary_ai_prefs.preferences_pb") },
         )
         val prefsStore = UserPreferencesStore(dataStore)
+        var vm: DiaryViewModel? = null
         try {
-            val vm = DiaryViewModel(
+            // Seed DISABLED first so DataStore hydration is proven to drive isAiEnabled
+            // rather than merely matching the constructor default (true).
+            prefsStore.setAiRoutingMode(AiRoutingMode.DISABLED)
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -449,20 +479,23 @@ class DiaryViewModelTest {
                 userPreferencesStore = prefsStore,
             )
 
-            val initial = vm.awaitState { !it.isLoading }
-            assertTrue(initial.isAiEnabled)
+            val hydratedDisabled = vm.awaitState { !it.isLoading && !it.isAiEnabled }
+            assertFalse(hydratedDisabled.isAiEnabled)
+
+            prefsStore.setAiRoutingMode(AiRoutingMode.BYOK_ONLY)
+            val hydratedEnabled = vm.awaitState { it.isAiEnabled }
+            assertTrue(hydratedEnabled.isAiEnabled)
 
             prefsStore.setAiRoutingMode(AiRoutingMode.DISABLED)
-            val disabled = vm.awaitState { !it.isAiEnabled }
-            assertFalse(disabled.isAiEnabled)
+            val disabledAgain = vm.awaitState { !it.isAiEnabled }
+            assertFalse(disabledAgain.isAiEnabled)
 
             prefsStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
             val reEnabled = vm.awaitState { it.isAiEnabled }
             assertTrue(reEnabled.isAiEnabled)
-
-            vm.cancelAndJoinScope()
         } finally {
-            prefsScope.cancel()
+            vm?.cancelAndJoinScope()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -471,8 +504,9 @@ class DiaryViewModelTest {
     fun quickAddAndCustomFoodPortions_weightlessAndGramNormalization_persistedCorrectly() = runBlocking {
         val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
         try {
-            val vm = DiaryViewModel(
+            vm = DiaryViewModel(
                 savedStateHandle = SavedStateHandle(),
                 diaryRepository = harness.diaryRepo,
                 customFoodRepository = harness.customFoodRepo,
@@ -540,9 +574,82 @@ class DiaryViewModelTest {
             assertEquals(60.0, granola.grams, 1e-6)
             assertNull(granola.portionQuantity)
             assertNull(granola.portionUnit)
-
-            vm.cancelAndJoinScope()
         } finally {
+            vm?.cancelAndJoinScope()
+            db.close()
+        }
+    }
+
+    @Test
+    fun saveGoalPlan_invalidAndRepositoryFailure_emitSnackbarWithoutOverwritingGoal() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
+        try {
+            val failingGoalRepo = object : com.kcalio.app.data.repository.GoalRepository by harness.goalRepo {
+                override suspend fun saveGoalPlan(plan: GoalPlan) {
+                    throw IllegalStateException("goal db write failed")
+                }
+            }
+            vm = DiaryViewModel(
+                savedStateHandle = SavedStateHandle(),
+                diaryRepository = harness.diaryRepo,
+                customFoodRepository = harness.customFoodRepo,
+                goalRepository = failingGoalRepo,
+                todayProvider = { fixedToday },
+            )
+            vm.awaitState { !it.isLoading }
+
+            // 1. Invalid timeframe target -> NonPositiveCalorieTarget snackbar
+            vm.saveGoalPlan(
+                com.kcalio.app.domain.model.GoalCalculationInput.TimeframePlanInput(
+                    sex = com.kcalio.app.domain.model.Sex.MALE,
+                    ageYears = 30,
+                    weightKg = 80.0,
+                    heightCm = 180.0,
+                    activityLevel = com.kcalio.app.domain.model.ActivityLevel.SEDENTARY,
+                    goalDirection = GoalDirection.LOSE,
+                    targetWeightChangeKg = 10.0,
+                    timeframeWeeks = 2,
+                    effectiveDate = fixedToday,
+                ),
+            )
+            val invalidTimeframe = vm.awaitState { it.snackbarEvent != null }
+            assertTrue(invalidTimeframe.snackbarEvent!!.message.contains("above 0"))
+            assertNull(invalidTimeframe.activeGoal)
+            vm.consumeSnackbarEvent(invalidTimeframe.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
+
+            // 2. Invalid body metrics -> snackbar error
+            vm.saveGoalPlan(
+                com.kcalio.app.domain.model.GoalCalculationInput.TimeframePlanInput(
+                    sex = com.kcalio.app.domain.model.Sex.MALE,
+                    ageYears = 0,
+                    weightKg = 80.0,
+                    heightCm = 180.0,
+                    activityLevel = com.kcalio.app.domain.model.ActivityLevel.MODERATE,
+                    goalDirection = GoalDirection.MAINTAIN,
+                    effectiveDate = fixedToday,
+                ),
+            )
+            val invalidMetrics = vm.awaitState { it.snackbarEvent != null }
+            assertEquals("Enter valid age, weight, and height values", invalidMetrics.snackbarEvent!!.message)
+            vm.consumeSnackbarEvent(invalidMetrics.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
+
+            // 3. Repository exception -> snackbar surfaces error cleanly without crashing
+            vm.saveGoalPlan(
+                com.kcalio.app.domain.model.GoalCalculationInput.ManualGoalInput(
+                    kcalTarget = 2000,
+                    goalDirection = GoalDirection.MAINTAIN,
+                    effectiveDate = fixedToday,
+                ),
+            )
+            val repoErr = vm.awaitState { it.snackbarEvent != null }
+            assertEquals("goal db write failed", repoErr.snackbarEvent!!.message)
+            assertNull(repoErr.activeGoal)
+        } finally {
+            vm?.cancelAndJoinScope()
             db.close()
         }
     }

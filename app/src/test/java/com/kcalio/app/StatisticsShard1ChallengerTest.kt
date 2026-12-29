@@ -26,15 +26,9 @@ import com.kcalio.app.domain.usecase.CalculateStatisticsSnapshotUseCase
 import com.kcalio.app.ui.statistics.StatisticsUiState
 import com.kcalio.app.ui.statistics.StatisticsViewModel
 import com.kcalio.app.ui.statistics.StatisticsViewModelTest
-import com.kcalio.app.ui.statistics.charts.ChartAxisScale
 import com.kcalio.app.ui.statistics.charts.ChartPlotBounds
 import com.kcalio.app.ui.statistics.charts.barSlotCenterX
-import com.kcalio.app.ui.statistics.charts.computeCalorieAxisScale
-import com.kcalio.app.ui.statistics.charts.computeMonotoneCubicSegments
-import com.kcalio.app.ui.statistics.charts.computeWeightAxisScale
-import com.kcalio.app.ui.statistics.charts.hitTestBucketIndex
-import com.kcalio.app.ui.statistics.charts.projectY
-import com.kcalio.app.ui.statistics.charts.selectAxisLabelIndices
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -44,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -249,15 +244,22 @@ class StatisticsShard1ChallengerTest {
     fun probe2_exactBoundaryRatiosAcrossNonRoundGoals() {
         val today = LocalDate.of(2026, 3, 30)
         // Probe exact integer multiples where ratio == 0.80, 1.05, 0.95, 1.20, 0.90, 1.10
+        // plus just-outside UNDER_TARGET / OVER_TARGET transitions.
         val targets = listOf(1000, 1500, 1600, 1700, 1800, 1900, 2000, 2100, 2200, 2300, 2400, 2500, 3000)
         for (goalKcal in targets) {
             val cases = listOf(
+                Triple(GoalDirection.LOSE, goalKcal * 0.80 - 0.1, CalorieAdherenceStatus.UNDER_TARGET),
                 Triple(GoalDirection.LOSE, goalKcal * 0.80, CalorieAdherenceStatus.ON_TARGET),
                 Triple(GoalDirection.LOSE, goalKcal * 1.05, CalorieAdherenceStatus.ON_TARGET),
+                Triple(GoalDirection.LOSE, goalKcal * 1.05 + 0.1, CalorieAdherenceStatus.OVER_TARGET),
+                Triple(GoalDirection.GAIN, goalKcal * 0.95 - 0.1, CalorieAdherenceStatus.UNDER_TARGET),
                 Triple(GoalDirection.GAIN, goalKcal * 0.95, CalorieAdherenceStatus.ON_TARGET),
                 Triple(GoalDirection.GAIN, goalKcal * 1.20, CalorieAdherenceStatus.ON_TARGET),
+                Triple(GoalDirection.GAIN, goalKcal * 1.20 + 0.1, CalorieAdherenceStatus.OVER_TARGET),
+                Triple(GoalDirection.MAINTAIN, goalKcal * 0.90 - 0.1, CalorieAdherenceStatus.UNDER_TARGET),
                 Triple(GoalDirection.MAINTAIN, goalKcal * 0.90, CalorieAdherenceStatus.ON_TARGET),
                 Triple(GoalDirection.MAINTAIN, goalKcal * 1.10, CalorieAdherenceStatus.ON_TARGET),
+                Triple(GoalDirection.MAINTAIN, goalKcal * 1.10 + 0.1, CalorieAdherenceStatus.OVER_TARGET),
             )
             for ((dir, kcal, expected) in cases) {
                 val snap = useCase(
@@ -380,59 +382,10 @@ class StatisticsShard1ChallengerTest {
     // =========================================================================
 
     @Test
-    fun probe4_monotoneCubic_stepSawtoothDuplicateXAndExtremeInputs() {
-        // 1. Steep step [0, 0, 100, 100]
-        val stepXs = floatArrayOf(0f, 50f, 100f, 150f)
-        val stepYs = floatArrayOf(0f, 0f, 100f, 100f)
-        val stepOut = FloatArray(3 * 6)
-        assertEquals(3, computeMonotoneCubicSegments(stepXs, stepYs, stepOut))
-        assertAllFiniteAndBounded(stepXs, stepYs, stepOut, 3)
-
-        // 2. Oscillating sawtooth [10, 90, 10, 90, 10]
-        val sawXs = floatArrayOf(0f, 25f, 50f, 75f, 100f)
-        val sawYs = floatArrayOf(10f, 90f, 10f, 90f, 10f)
-        val sawOut = FloatArray(4 * 6)
-        assertEquals(4, computeMonotoneCubicSegments(sawXs, sawYs, sawOut))
-        assertAllFiniteAndBounded(sawXs, sawYs, sawOut, 4)
-
-        // 3. Duplicate X coordinates xs[k] == xs[k+1]
-        val dupXs = floatArrayOf(0f, 40f, 40f, 80f)
-        val dupYs = floatArrayOf(10f, 50f, 90f, 20f)
-        val dupOut = FloatArray(3 * 6)
-        assertEquals(3, computeMonotoneCubicSegments(dupXs, dupYs, dupOut))
-        assertAllFiniteAndBounded(dupXs, dupYs, dupOut, 3)
-
-        // 4. Extreme chart math stress (NaN, Infinity, -Infinity, 1e6f)
+    fun probe4_barSlotCenterX_clampsOutOfRangeIndexToLastSlot() {
+        // Unique chart math stress cases (sawtooth, duplicate X, 1e6f, hitTestBucketIndex) consolidated into ChartViewportMathTest [X-2].
         val bounds = ChartPlotBounds(left = 20f, top = 10f, right = 420f, bottom = 210f)
-        for (v in floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 1_000_000f, -1_000_000f)) {
-            val calScale = computeCalorieAxisScale(v, v)
-            assertTrue(calScale.minValue.isFinite() && calScale.maxValue.isFinite())
-            assertTrue(calScale.ticks.all { it.isFinite() })
-
-            val wtScale = computeWeightAxisScale(v, if (v.isFinite()) v + 10f else 75f)
-            assertTrue(wtScale.minValue.isFinite() && wtScale.maxValue.isFinite())
-            assertTrue(wtScale.ticks.all { it.isFinite() })
-
-            val py = projectY(v, calScale, bounds)
-            assertTrue("projectY($v) was not finite: $py", py.isFinite())
-
-            val hit = hitTestBucketIndex(v, 13, bounds)
-            assertTrue(hit == -1 || hit in 0 until 13)
-        }
-        // Specific huge 1e6f scale checks
-        val hugeCal = computeCalorieAxisScale(1_000_000f, null)
-        assertTrue(hugeCal.maxValue >= 1_000_000f)
-        assertEquals(4, hugeCal.ticks.size)
-
-        val hugeWt = computeWeightAxisScale(0f, 1_000_000f)
-        assertTrue(hugeWt.minValue <= 0f)
-        assertTrue(hugeWt.maxValue >= 1_000_000f)
-        assertTrue(hugeWt.ticks.size >= 3)
-
-        // Negative & NaN scale guards in projectY & selectAxisLabelIndices
-        assertEquals(bounds.bottom, projectY(50f, ChartAxisScale(0f, 0f, floatArrayOf(0f)), bounds), 1e-4f)
-        assertEquals(0, selectAxisLabelIndices(-5, 5).size)
-        assertEquals(13, barSlotCenterX(100, 13, bounds).let { 13 })
+        assertEquals(barSlotCenterX(12, 13, bounds), barSlotCenterX(100, 13, bounds), 1e-4f)
     }
 
     @Test
@@ -507,8 +460,17 @@ class StatisticsShard1ChallengerTest {
                 assertEquals(30, snap.onTargetDaysCount)
                 assertEquals(13, snap.calorieBuckets.size)
                 assertEquals(30, snap.weightTrend.weighInCount)
-                assertNotNull(snap.weightTrend.points.first().rollingAverage7dKg)
+                // Lookback seed (start90 - 3d) is 82.0 and day 0 (start90) is 81.5 -> (82.0 + 81.5) / 2 = 81.75
+                assertEquals(81.75, snap.weightTrend.points.first().rollingAverage7dKg!!, 1e-9)
                 assertEquals(2, snap.topFoods.size)
+                assertEquals("Chicken Bowl", snap.topFoods[0].foodName)
+                assertEquals(30, snap.topFoods[0].logCount)
+                assertEquals(45_000.0, snap.topFoods[0].totalKcal, 1e-9)
+                assertEquals(1_500.0, snap.topFoods[0].avgKcal, 1e-9)
+                assertEquals("Oats", snap.topFoods[1].foodName)
+                assertEquals(30, snap.topFoods[1].logCount)
+                assertEquals(12_000.0, snap.topFoods[1].totalKcal, 1e-9)
+                assertEquals(400.0, snap.topFoods[1].avgKcal, 1e-9)
             } finally {
                 vm.cancelAndJoinScope()
             }
@@ -534,6 +496,8 @@ class StatisticsShard1ChallengerTest {
             weightRepository = weightRepo,
             todayProvider = { LocalDate.of(2026, 3, 30) },
         )
+        val collectJob = launch(Dispatchers.Main.immediate) { vm.uiState.collect {} }
+        val mutatorStarted = CompletableDeferred<Unit>()
         try {
             withTimeout(5_000.milliseconds) {
                 vm.uiState.first { !it.isLoading && it.snapshot != null }
@@ -542,6 +506,7 @@ class StatisticsShard1ChallengerTest {
             // Hammer timeframe/window transitions alongside simultaneous emissions on Dispatchers.Default
             coroutineScope {
                 val uiMutator = async(Dispatchers.Main) {
+                    mutatorStarted.complete(Unit)
                     val frames = StatisticsTimeframe.entries
                     repeat(60) { i ->
                         vm.selectTimeframe(frames[i % frames.size])
@@ -552,6 +517,7 @@ class StatisticsShard1ChallengerTest {
                     vm.resetToCurrentWindow()
                 }
                 val repoEmitter = async(Dispatchers.Default) {
+                    mutatorStarted.await()
                     repeat(60) { i ->
                         diaryRepo.summaries.value = listOf(
                             DailyNutritionSummary(
@@ -598,6 +564,7 @@ class StatisticsShard1ChallengerTest {
             assertEquals(13, settledSnapshot.calorieBuckets.size)
             assertEquals(2, settledSnapshot.weightTrend.weighInCount)
         } finally {
+            collectJob.cancel()
             vm.cancelAndJoinScope()
         }
     }
@@ -608,6 +575,8 @@ class StatisticsShard1ChallengerTest {
         val diaryRepo = RoomDiaryRepository(db)
         val goalRepo = RoomGoalRepository(db)
         val weightRepo = RoomWeightRepository(db)
+        val today = LocalDate.of(2026, 3, 30)
+        val expectedMinOffset = CalculateStatisticsSnapshotUseCase.minWindowOffset(today, StatisticsTimeframe.WEEK)
 
         val handle = SavedStateHandle(
             mapOf(
@@ -620,14 +589,15 @@ class StatisticsShard1ChallengerTest {
             diaryRepository = diaryRepo,
             goalRepository = goalRepo,
             weightRepository = weightRepo,
-            todayProvider = { LocalDate.of(2026, 3, 30) },
+            todayProvider = { today },
         )
         try {
             val state = withTimeout(5_000.milliseconds) {
                 vm.uiState.first { !it.isLoading && it.snapshot != null }
             }
             assertEquals(StatisticsTimeframe.WEEK, state.timeframe)
-            assertTrue(state.windowOffset <= 0)
+            assertEquals(expectedMinOffset, state.windowOffset)
+            assertEquals(expectedMinOffset, state.snapshot!!.windowOffset)
             assertNotNull(state.snapshot)
         } finally {
             vm.cancelAndJoinScope()
@@ -636,7 +606,9 @@ class StatisticsShard1ChallengerTest {
     }
 
     @Test
-    fun probe5_previousWindow_fromIntMinValue_mustNotUnderflowToZero() = runBlocking {
+    fun probe5_previousWindow_fromIntMinValue_mustNotUnderflowToZero() {
+        val today = LocalDate.of(2026, 3, 30)
+        val expectedMinOffset = CalculateStatisticsSnapshotUseCase.minWindowOffset(today, StatisticsTimeframe.WEEK)
         val handle = SavedStateHandle(
             mapOf(StatisticsViewModel.STATS_WINDOW_OFFSET_KEY to Int.MIN_VALUE),
         )
@@ -645,37 +617,14 @@ class StatisticsShard1ChallengerTest {
             diaryRepository = ThreadSafeFakeDiaryRepository(),
             goalRepository = ThreadSafeFakeGoalRepository(),
             weightRepository = ThreadSafeFakeWeightRepository(),
-            todayProvider = { LocalDate.of(2026, 3, 30) },
+            todayProvider = { today },
         )
         try {
             vm.previousWindow()
             val updatedOffset = handle.get<Int>(StatisticsViewModel.STATS_WINDOW_OFFSET_KEY) ?: 0
-            assertTrue(
-                "previousWindow() from Int.MIN_VALUE underflowed to $updatedOffset",
-                updatedOffset < 0,
-            )
+            assertEquals(expectedMinOffset, updatedOffset)
         } finally {
-            vm.cancelAndJoinScope()
-        }
-    }
-
-    private fun assertAllFiniteAndBounded(
-        xs: FloatArray,
-        ys: FloatArray,
-        outSegments: FloatArray,
-        segmentCount: Int,
-    ) {
-        for (k in 0 until segmentCount) {
-            val base = k * 6
-            for (j in 0 until 6) {
-                assertTrue("Non-finite control float at seg=$k idx=$j", outSegments[base + j].isFinite())
-            }
-            val minY = minOf(ys[k], ys[k + 1])
-            val maxY = maxOf(ys[k], ys[k + 1])
-            val cy1 = outSegments[base + 1]
-            val cy2 = outSegments[base + 3]
-            assertTrue("cy1=$cy1 outside [$minY, $maxY]", cy1 in (minY - 1e-4f)..(maxY + 1e-4f))
-            assertTrue("cy2=$cy2 outside [$minY, $maxY]", cy2 in (minY - 1e-4f)..(maxY + 1e-4f))
+            runBlocking { vm.cancelAndJoinScope() }
         }
     }
 

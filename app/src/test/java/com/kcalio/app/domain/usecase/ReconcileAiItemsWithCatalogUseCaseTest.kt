@@ -1,15 +1,16 @@
 package com.kcalio.app.domain.usecase
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.kcalio.app.data.local.catalog.CatalogDao
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
+import com.kcalio.app.data.local.catalog.CatalogFoodWithDefaultPortionRow
+import com.kcalio.app.data.local.catalog.CatalogPortionEntity
 import com.kcalio.app.data.repository.ValidationGuards
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.ParsedFoodItem
 import com.kcalio.app.domain.model.ParsedMealResult
-import com.kcalio.app.domain.model.ReviewMealItem
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -355,87 +356,193 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
     }
 
     @Test
-    fun reviewMealItem_stagingTransitionsAndJsonSerialization() = runBlocking {
-        val catalogFile = createSeededCatalogDb(
+    fun isBetterCandidate_prefersFewerExtraTokensThenExactMatchesThenFtsOrder() = runBlocking {
+        // 1. Fewer extraTokens wins even when longer candidate appears first in FTS order
+        val extraTokensDao = FakeCatalogDao(
+            candidates = listOf(
+                catalogRow(id = 1L, name = "Banana raw fresh organic"), // 3 extra tokens
+                catalogRow(id = 2L, name = "Banana raw"), // 1 extra token -> winner
+            )
+        )
+        val extraWinner = ReconcileAiItemsWithCatalogUseCase(extraTokensDao)(
+            listOf(ParsedFoodItem(name = "Banana", estimatedGrams = 100.0, kcal = 89.0, proteinG = 1.0, carbsG = 23.0, fatG = 0.3))
+        ).single()
+        assertEquals(2L, extraWinner.catalogMatch?.catalogFoodId)
+
+        // 2. Tied extraTokens: more exact token matches wins over prefix-only match even if later in FTS order
+        val exactVsPrefixDao = FakeCatalogDao(
+            candidates = listOf(
+                catalogRow(id = 10L, name = "Oats rolled"), // query "oat" -> prefix match on "oats" (0 exact)
+                catalogRow(id = 11L, name = "Oat flour"), // query "oat" -> exact match on "oat" (1 exact) -> winner
+            )
+        )
+        val exactWinner = ReconcileAiItemsWithCatalogUseCase(exactVsPrefixDao)(
+            listOf(ParsedFoodItem(name = "Oat", estimatedGrams = 50.0, kcal = 190.0, proteinG = 6.0, carbsG = 34.0, fatG = 3.0))
+        ).single()
+        assertEquals(11L, exactWinner.catalogMatch?.catalogFoodId)
+
+        // 3. Tied extraTokens and exactMatchCount: earlier FTS order wins
+        val tieBreakDao = FakeCatalogDao(
+            candidates = listOf(
+                catalogRow(id = 20L, name = "Apple raw"), // ftsOrder 0 -> winner
+                catalogRow(id = 21L, name = "Apple fresh"), // ftsOrder 1
+            )
+        )
+        val tieWinner = ReconcileAiItemsWithCatalogUseCase(tieBreakDao)(
+            listOf(ParsedFoodItem(name = "Apple", estimatedGrams = 100.0, kcal = 52.0, proteinG = 0.3, carbsG = 14.0, fatG = 0.2))
+        ).single()
+        assertEquals(20L, tieWinner.catalogMatch?.catalogFoodId)
+    }
+
+    @Test
+    fun edgeCases_invalidCatalogRows_unitWithoutQuantity_subMinPortion_andPureNumericUnit() = runBlocking {
+        // Invalid catalog rows are skipped; valid row further down wins
+        val mixedRowsDao = FakeCatalogDao(
+            candidates = listOf(
+                catalogRow(id = 0L, name = "Rice"), // id <= 0
+                catalogRow(id = -5L, name = "Rice"), // negative id
+                catalogRow(id = 1L, name = "   "), // blank name
+                catalogRow(id = 2L, name = "Rice", kcal = Double.NaN), // non-finite kcal
+                catalogRow(id = 3L, name = "Rice", protein = -1.0), // negative macro
+                catalogRow(id = 4L, name = "Rice", fat = ValidationGuards.MAX_DOMAIN_REAL + 1.0), // > MAX_DOMAIN_REAL
+                catalogRow(id = 5L, name = "Rice", kcal = 130.0, protein = 2.7, carbs = 28.0, fat = 0.3), // valid winner
+            ),
+            portionsByFoodId = mapOf(
+                5L to listOf(
+                    CatalogPortionEntity(id = 1L, catalogFoodId = 5L, unitLabel = "cup", gramsPerUnit = 160.0, defaultQuantity = 1.0, sortOrder = 0),
+                    CatalogPortionEntity(id = 2L, catalogFoodId = 5L, unitLabel = "bowl", gramsPerUnit = 240.0, defaultQuantity = 1.0, sortOrder = 1),
+                )
+            ),
+        )
+        val useCase = ReconcileAiItemsWithCatalogUseCase(mixedRowsDao)
+
+        val results = useCase(
             listOf(
-                SeedCatalogFood(
-                    id = 4001L,
-                    name = "Rolled Oats",
-                    brand = "Cereal Grains and Pasta",
-                    kcalPer100g = 380.0,
-                    proteinPer100g = 13.0,
-                    carbsPer100g = 68.0,
-                    fatPer100g = 7.0,
+                // servingUnit != null && servingQuantity == null, matching non-default catalog portion ("bowl")
+                ParsedFoodItem(
+                    name = "Rice",
+                    estimatedGrams = 360.0,
+                    kcal = 468.0,
+                    proteinG = 9.7,
+                    carbsG = 100.8,
+                    fatG = 1.1,
+                    servingQuantity = null,
+                    servingUnit = "bowls",
+                ),
+                // servingUnit != null && servingQuantity == null, unknown unit -> falls back to default catalog portion ("cup")
+                ParsedFoodItem(
+                    name = "Rice",
+                    estimatedGrams = 320.0,
+                    kcal = 416.0,
+                    proteinG = 8.6,
+                    carbsG = 89.6,
+                    fatG = 1.0,
+                    servingQuantity = null,
+                    servingUnit = "ladle",
+                ),
+                // gramsPerUnit < 0.1 on AI-detected portion for catalog match -> skips tiny unit, falls back to default portion
+                ParsedFoodItem(
+                    name = "Rice",
+                    estimatedGrams = 1.0,
+                    kcal = 1.3,
+                    proteinG = 0.03,
+                    carbsG = 0.28,
+                    fatG = 0.0,
+                    servingQuantity = 20.0,
+                    servingUnit = "grains",
                 ),
             )
         )
-        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
-        val useCase = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao())
 
-        try {
-            val initial = useCase(
+        assertEquals(5L, results[0].catalogMatch?.catalogFoodId)
+        assertEquals("bowl", results[0].servingUnit)
+        assertEquals(1.5, results[0].servingQuantity!!, 1e-9)
+
+        assertEquals(5L, results[1].catalogMatch?.catalogFoodId)
+        assertEquals("cup", results[1].servingUnit)
+        assertEquals(2.0, results[1].servingQuantity!!, 1e-9)
+
+        assertEquals(5L, results[2].catalogMatch?.catalogFoodId)
+        assertEquals("cup", results[2].servingUnit)
+        assertEquals(1.0 / 160.0, results[2].servingQuantity!!, 1e-9)
+        assertFalse(results[2].availablePortions.any { it.unitLabel == "grain" })
+
+        // Unlinked pure-numeric and fraction (including spaced fraction) servingUnit strings are stripped
+        val unlinkedUseCase = ReconcileAiItemsWithCatalogUseCase(FakeCatalogDao(emptyList()))
+        listOf("2", "0.5", "1/2", "3 / 4", "2 / 3").forEach { numericUnit ->
+            val unlinked = unlinkedUseCase(
                 listOf(
                     ParsedFoodItem(
-                        name = "Rolled Oats",
-                        estimatedGrams = 50.0,
-                        kcal = 190.0,
-                        proteinG = 6.5,
-                        carbsG = 34.0,
-                        fatG = 3.5,
+                        name = "Mystery Food",
+                        estimatedGrams = 100.0,
+                        kcal = 200.0,
+                        proteinG = 10.0,
+                        carbsG = 20.0,
+                        fatG = 8.0,
+                        servingQuantity = 2.0,
+                        servingUnit = numericUnit,
                     )
                 )
             ).single()
+            assertNull("Expected null servingUnit for '$numericUnit'", unlinked.servingUnit)
+            assertNull("Expected null servingQuantity for '$numericUnit'", unlinked.servingQuantity)
+            assertEquals(listOf("g", "oz"), unlinked.availablePortions.map { it.unitLabel })
+        }
+    }
 
-            // Updating grams on unmodified catalog match rescales macros and preserves CATALOG provenance
-            val rescaled = initial.withUpdatedGrams(100.0)
-            assertTrue(rescaled.isUnmodifiedCatalogMatch)
-            assertEquals(AiSource.CATALOG, rescaled.effectiveAiSource)
-            assertEquals(380.0, rescaled.kcal, 1e-9)
-            assertEquals(13.0, rescaled.proteinG, 1e-9)
-            assertFalse(rescaled.canSaveToMyFoods)
-
-            // Updating assumptions or confidence preserves CATALOG provenance
-            val annotated = rescaled.withEditedField(
-                assumptions = "Dry weight",
-                confidence = ConfidenceLevel.HIGH,
+    @Test
+    fun adversarialAndDiacriticQueries_matchValidEntriesAndRejectNonMatches() = runBlocking {
+        // Folded from [P-4] Milestone3ChallengerTest.probe3_realCatalogAsset_ftsAdversarialQueriesAndDiacritics
+        val catalogFile = createSeededCatalogDb(
+            listOf(
+                SeedCatalogFood(6001L, "O'Brien's Corned Beef", "Deli", 251.0, 18.0, 0.5, 19.0),
+                SeedCatalogFood(6002L, "Coca-Cola", "Beverages", 42.0, 0.0, 10.6, 0.0),
+                SeedCatalogFood(6003L, "Jalapeño pepper", "Vegetables", 29.0, 0.91, 6.5, 0.37),
+                SeedCatalogFood(6004L, "Crème brûlée", "Desserts", 292.0, 4.8, 22.0, 21.0),
+                SeedCatalogFood(6005L, "Bananas, raw", "Fruits", 89.0, 1.09, 22.84, 0.33),
             )
-            assertTrue(annotated.isUnmodifiedCatalogMatch)
-            assertEquals(AiSource.CATALOG, annotated.effectiveAiSource)
-            assertEquals("Dry weight", annotated.assumptions)
-            assertEquals(ConfidenceLevel.HIGH, annotated.confidence)
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val reconcile = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao())
 
-            // Editing name or nutrition breaks catalog link -> CLOUD_BYOK & saveable
-            val editedKcal = annotated.withEditedField(kcal = 405.0)
-            assertFalse(editedKcal.isUnmodifiedCatalogMatch)
-            assertTrue(editedKcal.isModifiedFromCatalog)
-            assertEquals(AiSource.CLOUD_BYOK, editedKcal.effectiveAiSource)
-            assertTrue(editedKcal.canSaveToMyFoods)
+        try {
+            val expectedNonMatches = listOf(
+                "",
+                "   ",
+                "*",
+                "OR",
+                "AND OR NOT *",
+                "\"\"",
+                "---",
+                "Coca-Cola 10:00", // missing tokens "10", "00" in "Coca-Cola"
+                "'; DROP TABLE catalog_foods; --",
+            )
+            val nonMatched = reconcile(
+                expectedNonMatches.map { name ->
+                    ParsedFoodItem(name = name, estimatedGrams = 100.0, kcal = 120.0, proteinG = 5.0, carbsG = 15.0, fatG = 4.0)
+                }
+            )
+            nonMatched.forEachIndexed { idx, item ->
+                assertNull("Expected non-match for '${expectedNonMatches[idx]}'", item.catalogMatch)
+            }
 
-            val savedFlagOn = editedKcal.withSaveToMyFoods(true)
-            assertTrue(savedFlagOn.saveToMyFoods)
+            val expectedMatches = listOf(
+                "O'Brien's" to 6001L,
+                "Coca-Cola" to 6002L,
+                Normalizer.normalize("Jalapeño", Normalizer.Form.NFD) to 6003L,
+                Normalizer.normalize("Crème brûlée", Normalizer.Form.NFC) to 6004L,
+            )
+            val matched = reconcile(
+                expectedMatches.map { (name, _) ->
+                    ParsedFoodItem(name = name, estimatedGrams = 100.0, kcal = 120.0, proteinG = 5.0, carbsG = 15.0, fatG = 4.0)
+                }
+            )
+            expectedMatches.forEachIndexed { idx, (name, expectedId) ->
+                assertEquals("Expected catalog match for '$name'", expectedId, matched[idx].catalogMatch?.catalogFoodId)
+            }
 
-            // Dropping grams below 0.1 forces saveToMyFoods = false
-            val tinyGrams = savedFlagOn.withUpdatedGrams(0.05)
-            assertFalse(tinyGrams.canSaveToMyFoods)
-            assertFalse(tinyGrams.saveToMyFoods)
-
-            // Large-grams scale overflow on unmodified catalog match must return item unchanged (no stale macros)
-            val overflowRescale = rescaled.withUpdatedGrams(500_000_000.0)
-            assertEquals(rescaled, overflowRescale)
-            assertEquals(100.0, overflowRescale.estimatedGrams, 1e-9)
-            assertEquals(380.0, overflowRescale.kcal, 1e-9)
-
-            // Out-of-bounds, non-positive, or non-finite grams must return item unchanged
-            assertEquals(rescaled, rescaled.withUpdatedGrams(ValidationGuards.MAX_DOMAIN_REAL + 1.0))
-            assertEquals(rescaled, rescaled.withUpdatedGrams(0.0))
-            assertEquals(rescaled, rescaled.withUpdatedGrams(-10.0))
-            assertEquals(rescaled, rescaled.withUpdatedGrams(Double.NaN))
-            assertEquals(savedFlagOn, savedFlagOn.withUpdatedGrams(ValidationGuards.MAX_DOMAIN_REAL + 1.0))
-
-            // JSON serialization round-trip (SavedStateHandle compatibility)
-            val json = Json.encodeToString(listOf(annotated, savedFlagOn))
-            val decoded = Json.decodeFromString<List<ReviewMealItem>>(json)
-            assertEquals(listOf(annotated, savedFlagOn), decoded)
+            // SQL injection payload left catalog intact
+            assertEquals(5L, catalogDb.catalogDao().countFoods())
         } finally {
             catalogDb.close()
         }
@@ -713,6 +820,43 @@ class ReconcileAiItemsWithCatalogUseCaseTest {
         } finally {
             catalogDb.close()
         }
+    }
+
+    private fun catalogRow(
+        id: Long,
+        name: String,
+        kcal: Double = 100.0,
+        protein: Double = 5.0,
+        carbs: Double = 15.0,
+        fat: Double = 2.0,
+    ) = CatalogFoodWithDefaultPortionRow(
+        id = id,
+        name = name,
+        brand = "",
+        kcalPer100g = kcal,
+        proteinPer100g = protein,
+        carbsPer100g = carbs,
+        fatPer100g = fat,
+        defaultUnitLabel = null,
+        defaultGramsPerUnit = null,
+        defaultQuantity = null,
+    )
+
+    private class FakeCatalogDao(
+        private val candidates: List<CatalogFoodWithDefaultPortionRow>,
+        private val portionsByFoodId: Map<Long, List<CatalogPortionEntity>> = emptyMap(),
+    ) : CatalogDao {
+        override suspend fun searchFts(sanitizedQuery: String, limit: Int): List<CatalogFoodWithDefaultPortionRow> =
+            candidates.take(limit)
+        override suspend fun browseAlphabetical(limit: Int): List<CatalogFoodWithDefaultPortionRow> = emptyList()
+        override suspend fun browseCurated(limit: Int): List<CatalogFoodWithDefaultPortionRow> = emptyList()
+        override suspend fun browseNonCurated(limit: Int): List<CatalogFoodWithDefaultPortionRow> = emptyList()
+        override suspend fun getById(id: Long): CatalogFoodWithDefaultPortionRow? = null
+        override suspend fun getByIds(ids: List<Long>): List<CatalogFoodWithDefaultPortionRow> = emptyList()
+        override suspend fun getPortionsForFood(catalogFoodId: Long): List<CatalogPortionEntity> =
+            portionsByFoodId[catalogFoodId].orEmpty()
+        override suspend fun getPortionsForFoods(catalogFoodIds: List<Long>): List<CatalogPortionEntity> = emptyList()
+        override suspend fun countFoods(): Long = candidates.size.toLong()
     }
 
     private data class SeedCatalogFood(

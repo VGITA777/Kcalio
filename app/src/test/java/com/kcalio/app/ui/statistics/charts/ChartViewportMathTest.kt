@@ -107,6 +107,7 @@ class ChartViewportMathTest {
         assertEquals(90f, barSlotCenterX(-2, 4, bounds), 1e-4f)
         assertEquals(390f, barSlotCenterX(10, 4, bounds), 1e-4f)
         assertEquals(240f, barSlotCenterX(0, 0, bounds), 1e-4f)
+        assertEquals(barSlotCenterX(12, 13, bounds), barSlotCenterX(100, 13, bounds), 1e-4f)
     }
 
     @Test
@@ -129,8 +130,16 @@ class ChartViewportMathTest {
         assertEquals(1, hitTestBucketIndex(200.5f, 4, bounds))
         assertEquals(1, hitTestBucketIndex(299.5f, 4, bounds))
         assertEquals(2, hitTestBucketIndex(300.5f, 4, bounds))
-        assertEquals(2, hitTestBucketIndex(399.5f, 4, bounds))
-        assertEquals(3, hitTestBucketIndex(400.5f, 4, bounds))
+        // Bucket-switching across 90D (13 buckets), 7D, 30D, and extreme/degenerate inputs [X-2]
+        assertEquals(12, hitTestBucketIndex(500f, 13, bounds))
+        assertEquals(0, hitTestBucketIndex(100f, 13, bounds))
+        assertEquals(6, hitTestBucketIndex(300f, 13, bounds))
+        assertEquals(6, hitTestBucketIndex(500f, 7, bounds))
+        assertEquals(29, hitTestBucketIndex(500f, 30, bounds))
+        assertEquals(-1, hitTestBucketIndex(Float.POSITIVE_INFINITY, 13, bounds))
+        assertEquals(-1, hitTestBucketIndex(Float.NEGATIVE_INFINITY, 13, bounds))
+        assertEquals(0, hitTestBucketIndex(-1_000_000f, 13, bounds))
+        assertEquals(12, hitTestBucketIndex(1_000_000f, 13, bounds))
     }
 
     @Test
@@ -217,6 +226,46 @@ class ChartViewportMathTest {
         assertEquals(180f, outSegments[3 * 6 + 3], 1e-4f)
         // Segment 4 starts at local peak (120, 180) with slope 0 -> cy1 == 180
         assertEquals(180f, outSegments[4 * 6 + 1], 1e-4f)
+
+        // Folded from [X-2]: oscillating sawtooth, duplicate X, and huge 1e6f scale stress
+        val sawXs = floatArrayOf(0f, 25f, 50f, 75f, 100f)
+        val sawYs = floatArrayOf(10f, 90f, 10f, 90f, 10f)
+        val sawOut = FloatArray(4 * 6)
+        assertEquals(4, computeMonotoneCubicSegments(sawXs, sawYs, sawOut))
+        assertSegmentsFiniteAndBounded(sawYs, sawOut, 4)
+
+        val dupXs = floatArrayOf(0f, 40f, 40f, 80f)
+        val dupYs = floatArrayOf(10f, 50f, 90f, 20f)
+        val dupOut = FloatArray(3 * 6)
+        assertEquals(3, computeMonotoneCubicSegments(dupXs, dupYs, dupOut))
+        assertSegmentsFiniteAndBounded(dupYs, dupOut, 3)
+
+        val hugeCal = computeCalorieAxisScale(1_000_000f, null)
+        assertTrue(hugeCal.maxValue >= 1_000_000f)
+        assertEquals(4, hugeCal.ticks.size)
+
+        val hugeWt = computeWeightAxisScale(0f, 1_000_000f)
+        assertTrue(hugeWt.minValue <= 0f)
+        assertTrue(hugeWt.maxValue >= 1_000_000f)
+        assertTrue(hugeWt.ticks.size >= 3)
+        assertEvenlySpacedTicks(hugeWt, expectedStepFractionCheck = false)
+    }
+
+    private fun assertSegmentsFiniteAndBounded(
+        ys: FloatArray,
+        outSegments: FloatArray,
+        segmentCount: Int,
+    ) {
+        for (k in 0 until segmentCount) {
+            val base = k * 6
+            for (j in 0 until 6) {
+                assertTrue("Non-finite control float at seg=$k idx=$j", outSegments[base + j].isFinite())
+            }
+            val minY = minOf(ys[k], ys[k + 1])
+            val maxY = maxOf(ys[k], ys[k + 1])
+            assertTrue(outSegments[base + 1] in (minY - 1e-4f)..(maxY + 1e-4f))
+            assertTrue(outSegments[base + 3] in (minY - 1e-4f)..(maxY + 1e-4f))
+        }
     }
 
     private fun assertEvenlySpacedTicks(

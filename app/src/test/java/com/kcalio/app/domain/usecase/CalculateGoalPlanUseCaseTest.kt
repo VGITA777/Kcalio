@@ -434,4 +434,194 @@ class CalculateGoalPlanUseCaseTest {
             ),
         )
     }
+
+    @Test
+    fun timeframePlan_roundingThresholdsValidBodyBoundariesAndHugeGainClamping() {
+        val date = LocalDate.of(2026, 7, 15)
+
+        // 0.4 vs 0.5 rounding check on TDEE (MAINTAIN):
+        // Female weight=60, height=160, age=30, SEDENTARY (1.2):
+        //   BMR = 600 + 1000 - 150 - 161 = 1289.0; TDEE = 1289 * 1.2 = 1546.8 -> 1547
+        // For exact .4: Male weight=70, height=170, age=30, SEDENTARY (1.2):
+        //   BMR = 700 + 1062.5 - 150 + 5 = 1617.5; TDEE = 1617.5 * 1.2 = 1941.0
+        //   Use LOSE delta = 1941.0 - 1900.4 = 40.6 -> targetWeightChangeKg = (40.6 * 7) / 7700 = 0.03690909...
+        val roundDown = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 70.0,
+                heightCm = 170.0,
+                activityLevel = ActivityLevel.SEDENTARY,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = 40.6 / 1100.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1900, roundDown.plan.kcalTarget)
+
+        // Exact .5 rounds up (roundToInt):
+        // Male BMR = 1617.5, TDEE = 1941.0; LOSE delta = 40.5 -> 1900.5 -> 1901
+        val roundUp = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 70.0,
+                heightCm = 170.0,
+                activityLevel = ActivityLevel.SEDENTARY,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = 40.5 / 1100.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1901, roundUp.plan.kcalTarget)
+
+        // Valid body-metric boundaries: age 1/120, weight 1.0/700.0, height 50.0/300.0
+        val boundaryCases = listOf(
+            Triple(1, 1.0, 50.0),
+            Triple(120, 700.0, 300.0),
+        )
+        boundaryCases.forEach { (age, weight, height) ->
+            val res = useCase(
+                GoalCalculationInput.TimeframePlanInput(
+                    sex = Sex.MALE,
+                    ageYears = age,
+                    weightKg = weight,
+                    heightCm = height,
+                    activityLevel = ActivityLevel.MODERATE,
+                    goalDirection = GoalDirection.MAINTAIN,
+                    effectiveDate = date,
+                )
+            )
+            assertTrue(
+                "Expected Success for boundary age=$age, weight=$weight, height=$height, got $res",
+                res is GoalCalculationResult.Success,
+            )
+        }
+
+        // Exact safety warning thresholds:
+        // 1) weeklyRateKg == 1.0 does NOT trigger RapidWeightLossRate
+        // Male 80kg, 180cm, 30, ACTIVE (1.725): BMR=1780, TDEE=3070.5
+        // Lose 2.0 kg in 2 weeks -> rate = 1.0, dailyDelta = 1100 -> kcal = 1971 (>= 1500)
+        val exactRate = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 80.0,
+                heightCm = 180.0,
+                activityLevel = ActivityLevel.ACTIVE,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = 2.0,
+                timeframeWeeks = 2,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1.0, exactRate.plan.weeklyRateKg!!, 1e-9)
+        assertTrue(exactRate.plan.safetyWarnings.isEmpty())
+
+        // Just above 1.0 kg/wk DOES trigger RapidWeightLossRate
+        val aboveRate = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 80.0,
+                heightCm = 180.0,
+                activityLevel = ActivityLevel.ACTIVE,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = 2.02,
+                timeframeWeeks = 2,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1, aboveRate.plan.safetyWarnings.size)
+        assertTrue(aboveRate.plan.safetyWarnings.single() is GoalSafetyWarning.RapidWeightLossRate)
+
+        // 2) Female exact 1200 kcal -> no warning; 1199 kcal -> LowCalorieTarget
+        // Female 60kg, 165cm, 28, SEDENTARY (1.2): TDEE = 1596.3
+        val femaleExact1200 = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.FEMALE,
+                ageYears = 28,
+                weightKg = 60.0,
+                heightCm = 165.0,
+                activityLevel = ActivityLevel.SEDENTARY,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = (1596.3 - 1200.0) / 1100.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1200, femaleExact1200.plan.kcalTarget)
+        assertTrue(femaleExact1200.plan.safetyWarnings.isEmpty())
+
+        val female1199 = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.FEMALE,
+                ageYears = 28,
+                weightKg = 60.0,
+                heightCm = 165.0,
+                activityLevel = ActivityLevel.SEDENTARY,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = (1596.3 - 1199.0) / 1100.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1199, female1199.plan.kcalTarget)
+        assertTrue(female1199.plan.safetyWarnings.single() is GoalSafetyWarning.LowCalorieTarget)
+
+        // 3) Male exact 1500 kcal -> no warning; 1499 kcal -> LowCalorieTarget
+        // Male 80kg, 180cm, 30, SEDENTARY (1.2): TDEE = 2136.0
+        val maleExact1500 = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 80.0,
+                heightCm = 180.0,
+                activityLevel = ActivityLevel.SEDENTARY,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = (2136.0 - 1500.0) / 1100.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1500, maleExact1500.plan.kcalTarget)
+        assertTrue(maleExact1500.plan.safetyWarnings.isEmpty())
+
+        val male1499 = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 80.0,
+                heightCm = 180.0,
+                activityLevel = ActivityLevel.SEDENTARY,
+                goalDirection = GoalDirection.LOSE,
+                targetWeightChangeKg = (2136.0 - 1499.0) / 1100.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(1499, male1499.plan.kcalTarget)
+        assertTrue(male1499.plan.safetyWarnings.single() is GoalSafetyWarning.LowCalorieTarget)
+
+        // Int.MAX_VALUE clamping guard on huge GAIN target (MAX_DOMAIN_REAL kg in 1 week)
+        val hugeGain = useCase(
+            GoalCalculationInput.TimeframePlanInput(
+                sex = Sex.MALE,
+                ageYears = 30,
+                weightKg = 80.0,
+                heightCm = 180.0,
+                activityLevel = ActivityLevel.MODERATE,
+                goalDirection = GoalDirection.GAIN,
+                targetWeightChangeKg = 1_000_000_000.0,
+                timeframeWeeks = 1,
+                effectiveDate = date,
+            )
+        ) as GoalCalculationResult.Success
+        assertEquals(Int.MAX_VALUE, hugeGain.plan.kcalTarget)
+        assertTrue(hugeGain.plan.proteinTargetG >= 0)
+        assertTrue(hugeGain.plan.carbsTargetG >= 0)
+        assertTrue(hugeGain.plan.fatTargetG >= 0)
+    }
 }

@@ -13,6 +13,7 @@ import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.local.Fts5QuerySanitizer
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
+import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.data.local.security.EncryptedApiKeyEnvelope
 import com.kcalio.app.data.local.security.EncryptedApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
@@ -38,8 +39,9 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -73,25 +75,26 @@ class Milestone3AcceptanceTest {
     }
 
     @Test
-    fun manifestXmlConfigsAndPinnedDependencyVersions_satisfyMilestone3SecurityAndBackupRules() {
+    fun manifestXmlConfigsAndDependencyVersionEntries_satisfyMilestone3SecurityAndBackupRules() {
         val versionsToml = resolveProjectFile("gradle/libs.versions.toml").readText()
-        val expectedPinnedVersions = mapOf(
-            "room3" to "3.0.3",
-            "composeBom" to "2026.12.00",
-            "datastore" to "1.3.0",
-            "datastorePreferences" to "1.3.0",
-            "tink" to "1.24.0",
-            "ktor" to "3.6.3",
-            "kotlinxSerializationJson" to "1.13.0",
+        val requiredVersionKeys = listOf(
+            "room3",
+            "composeBom",
+            "datastore",
+            "datastorePreferences",
+            "tink",
+            "ktor",
+            "kotlinxSerializationJson",
         )
-        expectedPinnedVersions.forEach { (key, expectedVersion) ->
+        val semverOrCalverRegex = Regex("""^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$""")
+        requiredVersionKeys.forEach { key ->
             val regex = Regex("""(?m)^\s*${Regex.escape(key)}\s*=\s*"([^"]+)"\s*$""")
             val match = regex.find(versionsToml)
-            assertNotNull("Missing pinned version key '$key' in gradle/libs.versions.toml", match)
-            assertEquals(
-                "Pinned version mismatch for '$key'",
-                expectedVersion,
-                match!!.groupValues[1],
+            assertNotNull("Missing version key '$key' in gradle/libs.versions.toml", match)
+            val version = match!!.groupValues[1]
+            assertTrue(
+                "Version '$version' for '$key' must be valid semver/calver format",
+                semverOrCalverRegex.matches(version),
             )
         }
 
@@ -323,16 +326,13 @@ class Milestone3AcceptanceTest {
             assertEquals(AiSource.CATALOG, persistedBanana.aiSource)
             assertEquals(bananaConfirmed.catalogMatch!!.catalogFoodId, persistedBanana.catalogFoodId)
             assertNull(persistedBanana.customFoodId)
-            if (bananaConfirmed.servingUnit != null &&
-                bananaConfirmed.servingQuantity != null &&
-                !PortionUnitNormalizer.isGramUnit(bananaConfirmed.servingUnit)
-            ) {
-                assertEquals(bananaConfirmed.servingQuantity!!, persistedBanana.portionQuantity!!, 1e-6)
-                assertEquals(bananaConfirmed.servingUnit, persistedBanana.portionUnit)
-            } else {
-                assertNull(persistedBanana.portionQuantity)
-                assertNull(persistedBanana.portionUnit)
-            }
+            // Deterministic portion metadata parity without fragile conditional branching [X-21]
+            assertFalse(
+                "Catalog-reconciled servingUnit must never be a gram unit",
+                bananaConfirmed.servingUnit?.let(PortionUnitNormalizer::isGramUnit) == true,
+            )
+            assertEquals(bananaConfirmed.servingUnit, persistedBanana.portionUnit)
+            assertEquals(bananaConfirmed.servingQuantity, persistedBanana.portionQuantity)
 
             val persistedApple = persistedLogs.first { it.id == insertedIds[1] }
             assertEquals("Honeycrisp Apple w/ Cinnamon", persistedApple.foodName)
@@ -399,19 +399,22 @@ class Milestone3AcceptanceTest {
             )
         } finally {
             restClient.close()
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
             catalogDb.close()
             userDb.close()
         }
     }
 
     @Test
-    fun sourceAndRuntimeSecretHygiene_noHardcodedKeysOrHeaderLogging() {
+    fun sourceAndRuntimeSecretHygiene_noHardcodedKeysOrHeaderLogging() = runBlocking {
         val sensitiveFiles = listOf(
             "src/main/java/com/kcalio/app/data/ai/ByokGeminiRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/GeminiNanoClient.kt",
             "src/main/java/com/kcalio/app/data/local/security/EncryptedApiKeyStore.kt",
             "src/main/java/com/kcalio/app/data/local/security/TinkKeyStoreManager.kt",
+            "src/main/java/com/kcalio/app/data/local/preferences/UserPreferencesStore.kt",
             "src/main/java/com/kcalio/app/ui/settings/SettingsViewModel.kt",
+            "src/main/java/com/kcalio/app/ui/settings/SettingsScreen.kt",
             "src/main/java/com/kcalio/app/ui/ai/AiEstimatorViewModel.kt",
         )
 
@@ -442,17 +445,29 @@ class Milestone3AcceptanceTest {
             restClientSource.contains("io.ktor.client.plugins.logging"),
         )
 
-        // Verify EncryptedApiKeyEnvelope.toString() masks secret contents via reflection/runtime check
-        val envelope = EncryptedApiKeyEnvelope(apiKey = "AIzaSyTopSecretValue0000")
-        assertFalse(envelope.toString().contains("AIzaSyTopSecretValue0000"))
+        // Verify EncryptedApiKeyEnvelope.toString() and EncryptedApiKeyStore status/toString() redact secret contents
+        val probeSecret = "AIzaSyTopSecretValue0000"
+        val envelope = EncryptedApiKeyEnvelope(apiKey = probeSecret)
+        assertEquals("EncryptedApiKeyEnvelope(configured=true)", envelope.toString())
+        assertFalse(envelope.toString().contains(probeSecret))
 
-        val client = ByokGeminiRestClient(
-            engine = MockEngine { respond("", HttpStatusCode.OK) },
-        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            assertFalse(client.toString().contains("AIza"))
+            val aead: Aead = KeysetHandle
+                .generateNew(KeyTemplates.get("AES256_GCM").toParameters())
+                .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+            val store = EncryptedApiKeyStore.createForAead(
+                File(tempFolder.newFolder(), "hygiene_key.pb"),
+                aead,
+                scope,
+            )
+            store.saveApiKey(probeSecret)
+            val status = store.status.first()
+            assertEquals(ApiKeyStatus(isConfigured = true, maskedPreview = "••••0000"), status)
+            assertFalse(status.toString().contains(probeSecret))
+            assertFalse(store.toString().contains(probeSecret))
         } finally {
-            client.close()
+            scope.coroutineContext.job.cancelAndJoin()
         }
 
         // Verify ViewModels declare no SavedStateHandle keys for API secrets

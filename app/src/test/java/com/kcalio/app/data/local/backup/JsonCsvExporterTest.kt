@@ -1,10 +1,19 @@
 package com.kcalio.app.data.local.backup
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room3.withWriteTransaction
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.aead.AeadConfig
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
+import com.kcalio.app.data.local.security.EncryptedApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.local.user.entity.CustomFoodEntity
+import com.kcalio.app.data.local.user.entity.CustomFoodPortionEntity
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
@@ -26,19 +35,24 @@ import com.kcalio.app.domain.model.ThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.io.StringWriter
+import java.io.Writer
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -49,9 +63,18 @@ class JsonCsvExporterTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    companion object {
+        private const val SEEDED_SECRET_API_KEY = "AIzaSySeededSecretApiKey987654"
+
+        @JvmStatic
+        @BeforeClass
+        fun registerTinkAead() {
+            AeadConfig.register()
+        }
+    }
+
     @Test
-    fun jsonExport_includesActiveEntitiesAndNonSecretSettings_excludesSoftDeletedAndSecrets() = runBlocking {
-        val secretApiKey = "AIzaSecretNeverExportKey12345"
+    fun jsonExport_includesActiveEntitiesAndNonSecretSettings_excludesSoftDeletedAndSeededSecrets() = runBlocking {
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val catalogFile = createSeededCatalogDb()
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
@@ -64,6 +87,9 @@ class JsonCsvExporterTest {
         val fixedClock = Clock.fixed(Instant.parse("2026-12-28T10:15:30Z"), ZoneOffset.UTC)
 
         try {
+            // Seed a real Tink AEAD EncryptedApiKeyStore on disk so non-leak assertions are meaningful.
+            val keyFile = seedEncryptedApiKeyStore(prefsScope)
+
             // Configure non-secret profile & AI settings
             prefsStore.updateProfilePreferences(
                 sex = Sex.FEMALE,
@@ -176,8 +202,10 @@ class JsonCsvExporterTest {
             weightRepo.upsertWeight(date2, 63.9)
             weightRepo.softDeleteWeight(date1)
 
-            usageRepo.recordUsage(AiSource.CLOUD_BYOK, success = true)
-            usageRepo.recordUsage(AiSource.ON_DEVICE_NANO, success = false)
+            val usage1ExpectedTs = clockMs + 1
+            val usage1Id = usageRepo.recordUsage(AiSource.CLOUD_BYOK, success = true)
+            val usage2ExpectedTs = clockMs + 1
+            val usage2Id = usageRepo.recordUsage(AiSource.ON_DEVICE_NANO, success = false)
 
             val exporter = JsonCsvExporter(
                 customFoodDao = userDb.customFoodDao(),
@@ -195,7 +223,8 @@ class JsonCsvExporterTest {
             assertEquals(ExportResult.Success, result)
 
             val jsonText = output.toString(Charsets.UTF_8.name())
-            assertFalse(jsonText.contains(secretApiKey))
+            assertTrue(keyFile.exists() && keyFile.length() > 0L)
+            assertFalse(jsonText.contains(SEEDED_SECRET_API_KEY))
             assertFalse(jsonText.contains("AIza"))
             assertFalse(jsonText.contains("kcalio_tink_keyset"))
             assertFalse(jsonText.contains("encrypted_api_key"))
@@ -260,16 +289,32 @@ class JsonCsvExporterTest {
             assertEquals("2026-12-28", decoded.data.weightLogs.single().dateIso)
             assertEquals(63.9, decoded.data.weightLogs.single().weightKg, 1e-6)
 
-            assertEquals(2, decoded.data.aiUsageLogs.size)
+            assertEquals(
+                listOf(
+                    ExportedAiUsageLog(
+                        id = usage1Id,
+                        timestampEpochMs = usage1ExpectedTs,
+                        engine = AiSource.CLOUD_BYOK.name,
+                        success = true,
+                    ),
+                    ExportedAiUsageLog(
+                        id = usage2Id,
+                        timestampEpochMs = usage2ExpectedTs,
+                        engine = AiSource.ON_DEVICE_NANO.name,
+                        success = false,
+                    ),
+                ),
+                decoded.data.aiUsageLogs,
+            )
         } finally {
-            prefsScope.cancel()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             catalogDb.close()
             userDb.close()
         }
     }
 
     @Test
-    fun csvExports_followRfc4180EscapingAndCrlf_excludeSoftDeletedAndSecrets() = runBlocking {
+    fun csvExports_assertAllColumnsOrderingRfc4180Escaping_andExcludeSoftDeletedAndSeededSecrets() = runBlocking {
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefsDataStore = PreferenceDataStoreFactory.create(
@@ -279,6 +324,8 @@ class JsonCsvExporterTest {
         val prefsStore = UserPreferencesStore(prefsDataStore)
 
         try {
+            seedEncryptedApiKeyStore(prefsScope)
+
             var clockMs = 1_735_350_000_000L
             val nextClock = { ++clockMs }
             val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = nextClock)
@@ -288,13 +335,13 @@ class JsonCsvExporterTest {
             diaryRepo.logQuickAdd(
                 date = activeDate,
                 mealSlot = MealSlot.LUNCH,
-                foodName = "Pasta, \"Al Dente\"",
+                foodName = "Pasta, \"Al Dente\" Phở 🍜",
                 kcal = 420.0,
                 proteinG = 15.0,
                 carbsG = 72.0,
                 fatG = 8.0,
                 grams = 250.0,
-                notes = "Line 1\nLine 2, with \"quotes\"",
+                notes = "Line 1\rLine 2\r\nLine 3\nLine 4, with \"quotes\"",
                 portionQuantity = 1.5,
                 portionUnit = "bowls",
             )
@@ -309,9 +356,17 @@ class JsonCsvExporterTest {
             )
             diaryRepo.softDeleteLog(deletedId)
 
+            // Insert weights out of chronological order and soft-delete one to verify ascending order and filtering.
+            val w29Ts = clockMs + 1
+            weightRepo.upsertWeight(LocalDate.of(2026, 12, 29), 74.8)
             weightRepo.upsertWeight(LocalDate.of(2026, 12, 27), 75.5)
+            val w26Ts = clockMs + 1
+            weightRepo.upsertWeight(LocalDate.of(2026, 12, 26), 75.9)
+            val w28Ts = clockMs + 1
             weightRepo.upsertWeight(LocalDate.of(2026, 12, 28), 75.1)
             weightRepo.softDeleteWeight(LocalDate.of(2026, 12, 27))
+
+            val expectedDiaryRow = userDb.foodLogDao().getAllActiveLogsWithSources().single()
 
             val exporter = JsonCsvExporter(
                 customFoodDao = userDb.customFoodDao(),
@@ -323,7 +378,7 @@ class JsonCsvExporterTest {
                 userPreferencesStore = prefsStore,
             )
 
-            // 1. Diary CSV
+            // 1. Diary CSV: all 16 columns + exact header + RFC 4180 escaping (\r, \r\n, \n, quotes, commas, Unicode)
             val diaryWriter = StringWriter()
             assertEquals(ExportResult.Success, exporter.exportDiaryCsvToWriter(diaryWriter))
             val diaryCsv = diaryWriter.toString()
@@ -331,21 +386,40 @@ class JsonCsvExporterTest {
             assertTrue(diaryCsv.startsWith(JsonCsvExporter.DIARY_CSV_HEADER.joinToString(",") + "\r\n"))
             assertTrue(diaryCsv.endsWith("\r\n"))
             assertFalse(diaryCsv.contains("Soft Deleted Entry"))
+            assertFalse(diaryCsv.contains(SEEDED_SECRET_API_KEY))
             assertFalse(diaryCsv.contains("AIza"))
             assertFalse(diaryCsv.contains("kcalio_tink_keyset"))
-            assertTrue(diaryCsv.contains("\"Pasta, \"\"Al Dente\"\"\""))
-            assertTrue(diaryCsv.contains("\"Line 1\nLine 2, with \"\"quotes\"\"\""))
+            assertFalse(diaryCsv.contains("encrypted_api_key"))
+            assertTrue(diaryCsv.contains("\"Pasta, \"\"Al Dente\"\" Phở 🍜\""))
+            assertTrue(diaryCsv.contains("\"Line 1\rLine 2\r\nLine 3\nLine 4, with \"\"quotes\"\"\""))
 
             val parsedDiaryRecords = parseRfc4180Csv(diaryCsv)
             assertEquals(2, parsedDiaryRecords.size)
+            assertEquals(16, parsedDiaryRecords[0].size)
             assertEquals(JsonCsvExporter.DIARY_CSV_HEADER, parsedDiaryRecords[0])
-            assertEquals(listOf("portion_quantity", "portion_unit"), parsedDiaryRecords[0].takeLast(2))
-            assertEquals("Pasta, \"Al Dente\"", parsedDiaryRecords[1][2])
-            assertEquals("Line 1\nLine 2, with \"quotes\"", parsedDiaryRecords[1][11])
-            assertEquals("1.5", parsedDiaryRecords[1][14])
-            assertEquals("bowl", parsedDiaryRecords[1][15])
+            assertEquals(
+                listOf(
+                    "2026-12-28",
+                    "LUNCH",
+                    "Pasta, \"Al Dente\" Phở 🍜",
+                    "250.0",
+                    "420.0",
+                    "15.0",
+                    "72.0",
+                    "8.0",
+                    "MANUAL",
+                    "",
+                    "",
+                    "Line 1\rLine 2\r\nLine 3\nLine 4, with \"quotes\"",
+                    expectedDiaryRow.createdAt.toString(),
+                    expectedDiaryRow.updatedAt.toString(),
+                    "1.5",
+                    "bowl",
+                ),
+                parsedDiaryRecords[1],
+            )
 
-            // 2. Weight CSV
+            // 2. Weight CSV: all 3 columns + ascending multi-row ordering
             val weightWriter = StringWriter()
             assertEquals(ExportResult.Success, exporter.exportWeightCsvToWriter(weightWriter))
             val weightCsv = weightWriter.toString()
@@ -353,18 +427,304 @@ class JsonCsvExporterTest {
             assertTrue(weightCsv.startsWith(JsonCsvExporter.WEIGHT_CSV_HEADER.joinToString(",") + "\r\n"))
             assertTrue(weightCsv.endsWith("\r\n"))
             assertFalse(weightCsv.contains("2026-12-27"))
+            assertFalse(weightCsv.contains(SEEDED_SECRET_API_KEY))
             assertFalse(weightCsv.contains("AIza"))
             assertFalse(weightCsv.contains("kcalio_tink_keyset"))
+            assertFalse(weightCsv.contains("encrypted_api_key"))
 
             val parsedWeightRecords = parseRfc4180Csv(weightCsv)
-            assertEquals(2, parsedWeightRecords.size)
+            assertEquals(4, parsedWeightRecords.size)
+            assertEquals(listOf("date_iso", "weight_kg", "updated_at"), parsedWeightRecords[0])
             assertEquals(JsonCsvExporter.WEIGHT_CSV_HEADER, parsedWeightRecords[0])
-            assertEquals("2026-12-28", parsedWeightRecords[1][0])
-            assertEquals("75.1", parsedWeightRecords[1][1])
+            assertEquals(listOf("2026-12-26", "75.9", w26Ts.toString()), parsedWeightRecords[1])
+            assertEquals(listOf("2026-12-28", "75.1", w28Ts.toString()), parsedWeightRecords[2])
+            assertEquals(listOf("2026-12-29", "74.8", w29Ts.toString()), parsedWeightRecords[3])
         } finally {
-            prefsScope.cancel()
+            prefsScope.coroutineContext.job.cancelAndJoin()
             userDb.close()
         }
+    }
+
+    @Test
+    fun emptyDatabaseExports_emitValidEmptyJsonAndHeaderOnlyCsvs() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "empty_prefs.preferences_pb") },
+            ),
+        )
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-28T00:00:00Z"), ZoneOffset.UTC)
+
+        try {
+            val exporter = JsonCsvExporter(
+                customFoodDao = userDb.customFoodDao(),
+                catalogFavoriteDao = userDb.catalogFavoriteDao(),
+                foodLogDao = userDb.foodLogDao(),
+                goalDao = userDb.goalDao(),
+                weightDao = userDb.weightDao(),
+                aiUsageLogDao = userDb.aiUsageLogDao(),
+                userPreferencesStore = prefsStore,
+                clock = fixedClock,
+            )
+
+            val jsonOut = ByteArrayOutputStream()
+            assertEquals(ExportResult.Success, exporter.exportJsonBackupToStream(jsonOut))
+            val decoded = Json.decodeFromString(KcalioJsonExport.serializer(), jsonOut.toString(Charsets.UTF_8.name()))
+            assertTrue(decoded.data.customFoods.isEmpty())
+            assertTrue(decoded.data.catalogFavorites.isEmpty())
+            assertTrue(decoded.data.foodLogs.isEmpty())
+            assertTrue(decoded.data.dailyGoals.isEmpty())
+            assertTrue(decoded.data.weightLogs.isEmpty())
+            assertTrue(decoded.data.aiUsageLogs.isEmpty())
+
+            val diaryWriter = StringWriter()
+            assertEquals(ExportResult.Success, exporter.exportDiaryCsvToWriter(diaryWriter))
+            assertEquals(
+                JsonCsvExporter.DIARY_CSV_HEADER.joinToString(",") + "\r\n",
+                diaryWriter.toString(),
+            )
+
+            val weightWriter = StringWriter()
+            assertEquals(ExportResult.Success, exporter.exportWeightCsvToWriter(weightWriter))
+            assertEquals(
+                JsonCsvExporter.WEIGHT_CSV_HEADER.joinToString(",") + "\r\n",
+                weightWriter.toString(),
+            )
+        } finally {
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun jsonExport_chunksMoreThan900CustomFoodsWithPortionsWithoutExceedingSqliteBindLimit() = runBlocking {
+        val totalFoods = 905
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "chunk_prefs.preferences_pb") },
+            ),
+        )
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-28T06:00:00Z"), ZoneOffset.UTC)
+
+        try {
+            val customFoodDao = userDb.customFoodDao()
+            userDb.withWriteTransaction {
+                val baseTs = 1_735_300_000_000L
+                val portions = ArrayList<CustomFoodPortionEntity>(totalFoods)
+                for (i in 1..totalFoods) {
+                    val foodId = customFoodDao.insert(
+                        CustomFoodEntity(
+                            name = "Chunk Food $i",
+                            brand = "Batch",
+                            kcalPer100g = 100.0 + (i % 50),
+                            proteinPer100g = 10.0,
+                            carbsPer100g = 10.0,
+                            fatPer100g = 2.0,
+                            isFavorite = false,
+                            createdAt = baseTs + i,
+                            updatedAt = baseTs + i,
+                            deletedAt = null,
+                        ),
+                    )
+                    portions.add(
+                        CustomFoodPortionEntity(
+                            customFoodId = foodId,
+                            unitLabel = "serving",
+                            gramsPerUnit = 50.0 + (i % 10),
+                            defaultQuantity = 1.0,
+                            sortOrder = 0,
+                        ),
+                    )
+                }
+                customFoodDao.insertPortions(portions)
+            }
+
+            val exporter = JsonCsvExporter(
+                customFoodDao = customFoodDao,
+                catalogFavoriteDao = userDb.catalogFavoriteDao(),
+                foodLogDao = userDb.foodLogDao(),
+                goalDao = userDb.goalDao(),
+                weightDao = userDb.weightDao(),
+                aiUsageLogDao = userDb.aiUsageLogDao(),
+                userPreferencesStore = prefsStore,
+                clock = fixedClock,
+            )
+
+            val output = ByteArrayOutputStream()
+            assertEquals(ExportResult.Success, exporter.exportJsonBackupToStream(output))
+            val decoded = Json.decodeFromString(KcalioJsonExport.serializer(), output.toString(Charsets.UTF_8.name()))
+
+            assertEquals(totalFoods, decoded.data.customFoods.size)
+            assertTrue(decoded.data.customFoods.all { it.portions.size == 1 })
+            listOf(1, 900, 901, totalFoods).forEach { index ->
+                val food = decoded.data.customFoods[index - 1]
+                assertEquals("Chunk Food $index", food.name)
+                assertEquals("serving", food.portions.single().unitLabel)
+                assertEquals(50.0 + (index % 10), food.portions.single().gramsPerUnit, 1e-6)
+            }
+        } finally {
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun diaryCsvExport_neutralizesSpreadsheetFormulaPrefixesWithoutCorruptingNumericFields() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "formula_prefs.preferences_pb") },
+            ),
+        )
+
+        try {
+            var clockMs = 1_735_360_000_000L
+            val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = { ++clockMs })
+            val weightRepo = RoomWeightRepository(userDb, nowEpochMs = { ++clockMs })
+            val formulaPayloads = listOf("=SUM(A1)", "+cmd", "-1+1", "@SUM")
+            formulaPayloads.forEach { payload ->
+                diaryRepo.logQuickAdd(
+                    date = LocalDate.of(2026, 12, 28),
+                    mealSlot = MealSlot.SNACKS,
+                    foodName = payload,
+                    kcal = 100.0,
+                    proteinG = 1.0,
+                    carbsG = 10.0,
+                    fatG = 1.0,
+                    grams = 50.0,
+                    notes = payload,
+                    portionQuantity = 1.5,
+                    portionUnit = payload,
+                )
+            }
+            weightRepo.upsertWeight(LocalDate.of(2026, 12, 28), 72.5)
+
+            val exporter = JsonCsvExporter(
+                customFoodDao = userDb.customFoodDao(),
+                catalogFavoriteDao = userDb.catalogFavoriteDao(),
+                foodLogDao = userDb.foodLogDao(),
+                goalDao = userDb.goalDao(),
+                weightDao = userDb.weightDao(),
+                aiUsageLogDao = userDb.aiUsageLogDao(),
+                userPreferencesStore = prefsStore,
+            )
+
+            val writer = StringWriter()
+            assertEquals(ExportResult.Success, exporter.exportDiaryCsvToWriter(writer))
+            val parsed = parseRfc4180Csv(writer.toString())
+            assertEquals(JsonCsvExporter.DIARY_CSV_HEADER, parsed[0])
+            assertEquals(formulaPayloads.size + 1, parsed.size)
+            formulaPayloads.forEachIndexed { idx, rawPayload ->
+                val row = parsed[idx + 1]
+                assertEquals("'$rawPayload", row[2])
+                assertEquals("50.0", row[3])
+                assertEquals("100.0", row[4])
+                assertEquals("1.0", row[5])
+                assertEquals("10.0", row[6])
+                assertEquals("1.0", row[7])
+                assertEquals("'$rawPayload", row[11])
+                assertEquals("1.5", row[14])
+                assertEquals("'${rawPayload.lowercase()}", row[15])
+            }
+
+            val weightWriter = StringWriter()
+            assertEquals(ExportResult.Success, exporter.exportWeightCsvToWriter(weightWriter))
+            val parsedWeights = parseRfc4180Csv(weightWriter.toString())
+            assertEquals(2, parsedWeights.size)
+            assertEquals("72.5", parsedWeights[1][1])
+        } finally {
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun streamAndWriterExports_returnFailureOnIOException() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "io_err_prefs.preferences_pb") },
+            ),
+        )
+
+        try {
+            val exporter = JsonCsvExporter(
+                customFoodDao = userDb.customFoodDao(),
+                catalogFavoriteDao = userDb.catalogFavoriteDao(),
+                foodLogDao = userDb.foodLogDao(),
+                goalDao = userDb.goalDao(),
+                weightDao = userDb.weightDao(),
+                aiUsageLogDao = userDb.aiUsageLogDao(),
+                userPreferencesStore = prefsStore,
+            )
+
+            val failingOutputStream = object : OutputStream() {
+                override fun write(b: Int) {
+                    throw IOException("Disk full")
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    throw IOException("Disk full")
+                }
+            }
+            val jsonFailure = exporter.exportJsonBackupToStream(failingOutputStream)
+            assertTrue("Expected Failure, got $jsonFailure", jsonFailure is ExportResult.Failure)
+            jsonFailure as ExportResult.Failure
+            assertTrue(jsonFailure.message.contains("Disk full"))
+            assertTrue(jsonFailure.cause is IOException)
+
+            val failingDiaryWriter = object : Writer() {
+                override fun write(cbuf: CharArray, off: Int, len: Int) {
+                    throw IOException("Diary write error")
+                }
+
+                override fun flush() = Unit
+                override fun close() = Unit
+            }
+            val diaryFailure = exporter.exportDiaryCsvToWriter(failingDiaryWriter)
+            assertTrue("Expected Failure, got $diaryFailure", diaryFailure is ExportResult.Failure)
+            diaryFailure as ExportResult.Failure
+            assertTrue(diaryFailure.message.contains("Diary write error"))
+            assertTrue(diaryFailure.cause is IOException)
+
+            val failingWeightWriter = object : Writer() {
+                override fun write(cbuf: CharArray, off: Int, len: Int) {
+                    throw IOException("Weight write error")
+                }
+
+                override fun flush() = Unit
+                override fun close() = Unit
+            }
+            val weightFailure = exporter.exportWeightCsvToWriter(failingWeightWriter)
+            assertTrue("Expected Failure, got $weightFailure", weightFailure is ExportResult.Failure)
+            weightFailure as ExportResult.Failure
+            assertTrue(weightFailure.message.contains("Weight write error"))
+            assertTrue(weightFailure.cause is IOException)
+        } finally {
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    private suspend fun seedEncryptedApiKeyStore(scope: CoroutineScope): File {
+        val aead: Aead = KeysetHandle
+            .generateNew(KeyTemplates.get("AES256_GCM").toParameters())
+            .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+        val keyFile = File(tempFolder.newFolder(), EncryptedApiKeyStore.ENCRYPTED_API_KEY_FILE_NAME)
+        val apiKeyStore = EncryptedApiKeyStore.createForAead(keyFile, aead, scope)
+        apiKeyStore.saveApiKey(SEEDED_SECRET_API_KEY)
+        assertEquals(SEEDED_SECRET_API_KEY, apiKeyStore.getApiKey())
+        assertFalse(keyFile.readBytes().decodeToString().contains(SEEDED_SECRET_API_KEY))
+        return keyFile
     }
 
     private fun parseRfc4180Csv(csv: String): List<List<String>> {
@@ -415,6 +775,7 @@ class JsonCsvExporterTest {
                 }
             }
         }
+        assertFalse("Unclosed CSV quote", inQuotes)
         return records
     }
 

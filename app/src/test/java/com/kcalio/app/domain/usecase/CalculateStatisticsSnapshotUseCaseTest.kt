@@ -543,6 +543,101 @@ class CalculateStatisticsSnapshotUseCaseTest {
         assertEquals(750.0, dinner.avgKcalPerLoggedDay, 1e-9)
     }
 
+    @Test
+    fun edgeCases_invalidRowsDuplicatesGoalSwitchTargetFallbackAndIntMinOffset() {
+        // 1. entryCount <= 0 and malformed dateIso ignored; duplicate same-day summaries summed; duplicate weights last-wins
+        val snapshot = useCase(
+            today = today,
+            timeframe = StatisticsTimeframe.WEEK,
+            windowOffset = 0,
+            dailySummaries = listOf(
+                summary("2026-03-29", kcal = 900.0, protein = 60.0, carbs = 90.0, fat = 30.0, entryCount = 1),
+                summary("2026-03-29", kcal = 1100.0, protein = 90.0, carbs = 110.0, fat = 37.0, entryCount = 2),
+                summary("2026-03-30", kcal = 5000.0, entryCount = 0),
+                summary("2026-03-28", kcal = 4000.0, entryCount = -2),
+                summary("not-a-date", kcal = 3000.0, entryCount = 1),
+                summary("2026-13-45", kcal = 3000.0, entryCount = 1),
+            ),
+            goalsUpToEnd = listOf(
+                goal("2026-03-01", GoalDirection.MAINTAIN, kcal = 0, protein = 0, carbs = 0, fat = 0),
+                goal("2026-03-29", GoalDirection.MAINTAIN, kcal = 2000, protein = 150, carbs = 200, fat = 67),
+            ),
+            weightsSeededInRange = listOf(
+                WeightLogEntry("2026-03-27", 80.0),
+                WeightLogEntry("2026-03-27", 79.0), // duplicate same-day weight: last-wins
+                WeightLogEntry("2026-03-30", 78.3), // daysBetween == 3L boundary -> rate = -0.7 / (3/7) = -1.6333...
+            ),
+            mealTotals = emptyList(),
+            topFoods = emptyList(),
+            loggedDatesUpToToday = listOf("2026-03-30", "bad-date", "2026-03-29"),
+        )
+        assertEquals(1, snapshot.loggedDaysCount)
+        assertEquals(2000.0, snapshot.avgDailyKcal, 1e-9)
+        assertEquals(1, snapshot.onTargetDaysCount)
+        assertEquals(2, snapshot.currentStreakDays)
+        assertEquals(2, snapshot.weightTrend.weighInCount)
+        assertEquals(79.0, snapshot.weightTrend.periodStartWeightKg!!, 1e-9)
+        assertEquals(-0.7, snapshot.weightTrend.periodDeltaKg!!, 1e-9)
+        assertEquals(-0.7 / (3.0 / 7.0), snapshot.weightTrend.observedWeeklyRateKg!!, 1e-9)
+
+        // 2. QUARTER mid-bucket goal switch averages logged-day goals and uses last logged direction
+        val start90 = LocalDate.of(2025, 12, 31)
+        val quarterSwitch = useCase(
+            today = today,
+            timeframe = StatisticsTimeframe.QUARTER,
+            windowOffset = 0,
+            dailySummaries = listOf(
+                summary(start90.toString(), kcal = 2000.0),
+                summary(start90.plusDays(4).toString(), kcal = 2400.0),
+            ),
+            goalsUpToEnd = listOf(
+                goal(start90.toString(), GoalDirection.LOSE, kcal = 1800, protein = 140, carbs = 180, fat = 60),
+                goal(start90.plusDays(3).toString(), GoalDirection.GAIN, kcal = 2600, protein = 180, carbs = 300, fat = 75),
+            ),
+            weightsSeededInRange = emptyList(),
+            mealTotals = emptyList(),
+            topFoods = emptyList(),
+            loggedDatesUpToToday = emptyList(),
+        )
+        val week0 = quarterSwitch.calorieBuckets[0]
+        // Avg goal = (1800 + 2600) / 2 = 2200; avgKcal = 2200 -> ratio 1.0 -> ON_TARGET under GAIN
+        assertEquals(2200, week0.goalKcal)
+        assertEquals(CalorieAdherenceStatus.ON_TARGET, week0.status)
+
+        // 3. macroDistribution falls back to effectiveEndGoal targets when loggedDaysCount == 0
+        val emptyWithGoal = useCase(
+            today = today,
+            timeframe = StatisticsTimeframe.WEEK,
+            windowOffset = 0,
+            dailySummaries = emptyList(),
+            goalsUpToEnd = listOf(goal("2026-03-01", GoalDirection.LOSE, kcal = 1800, protein = 145, carbs = 170, fat = 58)),
+            weightsSeededInRange = emptyList(),
+            mealTotals = emptyList(),
+            topFoods = emptyList(),
+            loggedDatesUpToToday = emptyList(),
+        )
+        assertEquals(0, emptyWithGoal.loggedDaysCount)
+        assertEquals(145, emptyWithGoal.macroDistribution.proteinTargetG)
+        assertEquals(170, emptyWithGoal.macroDistribution.carbsTargetG)
+        assertEquals(58, emptyWithGoal.macroDistribution.fatTargetG)
+
+        // 4. Int.MIN_VALUE offset clamps cleanly to minWindowOffset(today, timeframe)
+        val expectedMinOffset = CalculateStatisticsSnapshotUseCase.minWindowOffset(today, StatisticsTimeframe.WEEK)
+        val clampedMin = useCase(
+            today = today,
+            timeframe = StatisticsTimeframe.WEEK,
+            windowOffset = Int.MIN_VALUE,
+            dailySummaries = emptyList(),
+            goalsUpToEnd = emptyList(),
+            weightsSeededInRange = emptyList(),
+            mealTotals = emptyList(),
+            topFoods = emptyList(),
+            loggedDatesUpToToday = emptyList(),
+        )
+        assertEquals(expectedMinOffset, clampedMin.windowOffset)
+        assertTrue(clampedMin.canStepForward)
+    }
+
     private fun summary(
         dateIso: String,
         kcal: Double = 2000.0,

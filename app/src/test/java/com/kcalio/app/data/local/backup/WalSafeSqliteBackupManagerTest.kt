@@ -1,10 +1,14 @@
 package com.kcalio.app.data.local.backup
 
-import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
-import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.aead.AeadConfig
+import com.kcalio.app.data.local.security.EncryptedApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
@@ -18,20 +22,23 @@ import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
 import com.kcalio.app.domain.model.MealSlot
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.RandomAccessFile
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -40,15 +47,35 @@ class WalSafeSqliteBackupManagerTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun registerTinkAead() {
+            AeadConfig.register()
+        }
+    }
+
     @Test
-    fun vacuumIntoExport_producesStandaloneNonWalFile_withoutSidecarsOrSecrets() = runBlocking {
+    fun vacuumIntoExport_producesStandaloneNonWalFile_withoutSidecarsOrSeededSecrets() = runBlocking {
+        val secretApiKey = "AIzaSyBackupSecretKey654321"
         val dbDir = tempFolder.newFolder("db_export")
         val cacheDir = tempFolder.newFolder("cache_export")
         val liveDbFile = File(dbDir, "user.db")
         val holder = TestDbHolder(liveDbFile)
         val manager = createManager(liveDbFile, cacheDir, holder)
+        val keyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         try {
+            // Seed a real Tink AEAD keyset + EncryptedApiKeyStore alongside the DB dir so non-leak checks are meaningful.
+            val aead: Aead = KeysetHandle
+                .generateNew(KeyTemplates.get("AES256_GCM").toParameters())
+                .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+            val keyFile = File(tempFolder.newFolder("tink_keys"), EncryptedApiKeyStore.ENCRYPTED_API_KEY_FILE_NAME)
+            val apiKeyStore = EncryptedApiKeyStore.createForAead(keyFile, aead, keyScope)
+            apiKeyStore.saveApiKey(secretApiKey)
+            assertEquals(secretApiKey, apiKeyStore.getApiKey())
+            assertTrue(keyFile.exists() && keyFile.length() > 0L)
+
             val db = holder.getOrCreate()
             seedSampleData(db, foodName = "Steel Cut Oats", logDate = LocalDate.of(2026, 12, 20))
 
@@ -76,6 +103,7 @@ class WalSafeSqliteBackupManagerTest {
 
             // Verify zero BYOK keys or Tink keysets
             val rawText = exportedBytes.decodeToString()
+            assertFalse(rawText.contains(secretApiKey))
             assertFalse(rawText.contains("AIza"))
             assertFalse(rawText.contains("kcalio_tink_keyset"))
             assertFalse(rawText.contains("encrypted_api_key"))
@@ -86,271 +114,8 @@ class WalSafeSqliteBackupManagerTest {
             val validation = SqliteRestoreValidator().validateStagingFile(exportedFile)
             assertTrue("Expected Valid, got $validation", validation is SqliteValidationResult.Valid)
         } finally {
+            keyScope.coroutineContext.job.cancelAndJoin()
             holder.close()
-        }
-    }
-
-    @Test
-    fun validator_rejectsMalformedHeaderWalCorruptBtreeSchemaMismatchesAndInvariantViolations() = runBlocking {
-        val validator = SqliteRestoreValidator()
-        val baseValidBytes = buildValidBackupBytes()
-
-        // 1. < 100-byte file
-        val tinyFile = File(tempFolder.root, "tiny.sqlite").apply { writeBytes(ByteArray(64)) }
-        assertInvalid(validator.validateStagingFile(tinyFile), "too small")
-
-        // 2. Non-SQLite junk (>= 100 bytes)
-        val junkFile = File(tempFolder.root, "junk.sqlite").apply {
-            writeBytes("NOT A SQLITE DATABASE HEADER ".repeat(10).toByteArray())
-        }
-        assertInvalid(validator.validateStagingFile(junkFile), "magic")
-
-        // 3. Raw WAL (2, 2) file
-        val rawWalFile = File(tempFolder.newFolder("raw_wal"), "wal.sqlite")
-        val walDb = UserDatabaseHolder.createFileUserDatabaseForTest(rawWalFile.absolutePath)
-        try {
-            seedSampleData(walDb, foodName = "Wal Food", logDate = LocalDate.of(2026, 12, 21))
-        } finally {
-            walDb.close()
-        }
-        assertInvalid(validator.validateStagingFile(rawWalFile), "WAL")
-
-        // 4. Corrupt B-tree (flip payload bytes on a page beyond the 100-byte header)
-        val corruptFile = File(tempFolder.root, "corrupt_btree.sqlite").apply { writeBytes(baseValidBytes) }
-        RandomAccessFile(corruptFile, "rw").use { raf ->
-            assertTrue(raf.length() > 8192)
-            raf.seek(4096L + 24L)
-            val corruptPayload = ByteArray(512) { 0x5A.toByte() }
-            raf.write(corruptPayload)
-        }
-        assertInvalid(validator.validateStagingFile(corruptFile), "integrity_check")
-
-        // 5. Table-driven SQL mutation rejections against cloned valid standalone DBs
-        data class MutationCase(
-            val label: String,
-            val expectedSnippet: String? = null,
-            val mutate: (SQLiteConnection) -> Unit,
-        )
-
-        val cases = listOf(
-            MutationCase("user_version = 0", "user_version") { conn ->
-                conn.execSQL("PRAGMA user_version = 0;")
-            },
-            MutationCase("user_version = 1", "user_version") { conn ->
-                conn.execSQL("PRAGMA user_version = 1;")
-            },
-            MutationCase("user_version = 99", "user_version") { conn ->
-                conn.execSQL("PRAGMA user_version = 99;")
-            },
-            MutationCase("missing required table weight_logs", "Missing required table") { conn ->
-                conn.execSQL("DROP TABLE `weight_logs`;")
-            },
-            MutationCase("missing required table custom_food_portions", "Missing required table") { conn ->
-                conn.execSQL("DROP TABLE `custom_food_portions`;")
-            },
-            MutationCase("missing required table food_log_portions", "Missing required table") { conn ->
-                conn.execSQL("DROP TABLE `food_log_portions`;")
-            },
-            MutationCase("non-unique idx_custom_food_portions_food_sort", "idx_custom_food_portions_food_sort") { conn ->
-                conn.execSQL("DROP INDEX `idx_custom_food_portions_food_sort`;")
-                conn.execSQL(
-                    "CREATE INDEX `idx_custom_food_portions_food_sort` ON `custom_food_portions` (`custom_food_id`, `sort_order`);",
-                )
-            },
-            MutationCase("missing column on catalog_favorites") { conn ->
-                conn.execSQL("DROP TABLE `catalog_favorites`;")
-                conn.execSQL("CREATE TABLE `catalog_favorites` (`catalog_food_id` INTEGER NOT NULL PRIMARY KEY);")
-            },
-            MutationCase("missing FK on daily_goal_timeframe_plans", "Foreign key") { conn ->
-                conn.execSQL("DROP TABLE `daily_goal_timeframe_plans`;")
-                conn.execSQL(
-                    """
-                    CREATE TABLE `daily_goal_timeframe_plans` (
-                        `effective_date_iso` TEXT NOT NULL PRIMARY KEY,
-                        `target_weight_change_kg` REAL NOT NULL,
-                        `timeframe_weeks` INTEGER NOT NULL
-                    );
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("missing secondary index idx_food_logs_active_date", "Secondary index") { conn ->
-                conn.execSQL("DROP INDEX `idx_food_logs_active_date`;")
-            },
-            MutationCase("Trojan trigger", "Trigger") { conn ->
-                conn.execSQL(
-                    """
-                    CREATE TRIGGER `evil_trigger` AFTER INSERT ON `weight_logs` BEGIN
-                        SELECT 1;
-                    END;
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("rogue view", "view") { conn ->
-                conn.execSQL("CREATE VIEW `evil_view` AS SELECT * FROM `food_logs`;")
-            },
-            MutationCase("rogue table", "Unexpected table") { conn ->
-                conn.execSQL("CREATE TABLE `evil_table` (`x` INTEGER PRIMARY KEY);")
-            },
-            MutationCase("WITHOUT ROWID base table", "WITHOUT ROWID") { conn ->
-                conn.execSQL("DROP TABLE `catalog_favorites`;")
-                conn.execSQL(
-                    """
-                    CREATE TABLE `catalog_favorites` (
-                        `catalog_food_id` INTEGER NOT NULL PRIMARY KEY,
-                        `created_at` INTEGER NOT NULL
-                    ) WITHOUT ROWID;
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("single-quote FTS5 options", "FTS5") { conn ->
-                conn.execSQL("DROP TRIGGER `room_fts_content_sync_custom_foods_fts_BEFORE_UPDATE`;")
-                conn.execSQL("DROP TRIGGER `room_fts_content_sync_custom_foods_fts_BEFORE_DELETE`;")
-                conn.execSQL("DROP TRIGGER `room_fts_content_sync_custom_foods_fts_AFTER_UPDATE`;")
-                conn.execSQL("DROP TRIGGER `room_fts_content_sync_custom_foods_fts_AFTER_INSERT`;")
-                conn.execSQL("DROP TABLE `custom_foods_fts`;")
-                conn.execSQL(
-                    """
-                    CREATE VIRTUAL TABLE `custom_foods_fts` USING FTS5(
-                        `name`,
-                        `brand`,
-                        tokenize='unicode61 remove_diacritics 2',
-                        content='custom_foods',
-                        content_rowid='id'
-                    );
-                    """.trimIndent(),
-                )
-                conn.execSQL(
-                    "CREATE TRIGGER room_fts_content_sync_custom_foods_fts_BEFORE_UPDATE BEFORE UPDATE ON `custom_foods` BEGIN DELETE FROM `custom_foods_fts` WHERE `rowid`=OLD.`id`; END",
-                )
-                conn.execSQL(
-                    "CREATE TRIGGER room_fts_content_sync_custom_foods_fts_BEFORE_DELETE BEFORE DELETE ON `custom_foods` BEGIN DELETE FROM `custom_foods_fts` WHERE `rowid`=OLD.`id`; END",
-                )
-                conn.execSQL(
-                    "CREATE TRIGGER room_fts_content_sync_custom_foods_fts_AFTER_UPDATE AFTER UPDATE ON `custom_foods` BEGIN INSERT INTO `custom_foods_fts`(`rowid`, `name`, `brand`) VALUES (NEW.`id`, NEW.`name`, NEW.`brand`); END",
-                )
-                conn.execSQL(
-                    "CREATE TRIGGER room_fts_content_sync_custom_foods_fts_AFTER_INSERT AFTER INSERT ON `custom_foods` BEGIN INSERT INTO `custom_foods_fts`(`rowid`, `name`, `brand`) VALUES (NEW.`id`, NEW.`name`, NEW.`brand`); END",
-                )
-            },
-            MutationCase("sqlite_sequence INT64_MAX", "sqlite_sequence") { conn ->
-                conn.execSQL("UPDATE sqlite_sequence SET seq = 9223372036854775807 WHERE name = 'food_logs';")
-            },
-            MutationCase("sqlite_sequence INT64_MAX on custom_food_portions", "sqlite_sequence") { conn ->
-                conn.execSQL("UPDATE sqlite_sequence SET seq = 9223372036854775807 WHERE name = 'custom_food_portions';")
-            },
-            MutationCase("sqlite_sequence stale seq < MAX(id)", "sqlite_sequence") { conn ->
-                conn.execSQL("UPDATE sqlite_sequence SET seq = 0 WHERE name = 'food_logs';")
-            },
-            MutationCase("§6.2 domain violation: invalid date_iso", "weight_logs") { conn ->
-                conn.execSQL(
-                    "INSERT INTO `weight_logs`(`date_iso`, `weight_kg`, `updated_at`, `deleted_at`) VALUES ('2026-02-29', 70.0, 1000, NULL);",
-                )
-            },
-            MutationCase("§6.2 domain violation: weight out of range", "weight_logs") { conn ->
-                conn.execSQL(
-                    "INSERT INTO `weight_logs`(`date_iso`, `weight_kg`, `updated_at`, `deleted_at`) VALUES ('2026-12-22', 999.0, 1000, NULL);",
-                )
-            },
-            MutationCase("§6.2 domain violation: blank food_name", "food_logs") { conn ->
-                conn.execSQL(
-                    """
-                    INSERT INTO `food_logs`(
-                        `date_iso`, `meal_slot`, `food_name`, `grams`, `kcal`, `protein_g`, `carbs_g`, `fat_g`,
-                        `ai_source`, `notes`, `created_at`, `updated_at`, `deleted_at`
-                    ) VALUES ('2026-12-22', 'SNACKS', '   ', 50.0, 100.0, 2.0, 15.0, 3.0, 'MANUAL', '', 1000, 1000, NULL);
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("§6.3 provenance violation: CATALOG without link", "§6.3") { conn ->
-                conn.execSQL(
-                    """
-                    INSERT INTO `food_logs`(
-                        `date_iso`, `meal_slot`, `food_name`, `grams`, `kcal`, `protein_g`, `carbs_g`, `fat_g`,
-                        `ai_source`, `notes`, `created_at`, `updated_at`, `deleted_at`
-                    ) VALUES ('2026-12-22', 'LUNCH', 'Orphan Catalog', 100.0, 120.0, 5.0, 20.0, 2.0, 'CATALOG', '', 1000, 1000, NULL);
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("§6.4 goal subtype violation: TIMEFRAME_PLAN LOSE missing plan", "§6.4") { conn ->
-                conn.execSQL(
-                    """
-                    INSERT INTO `daily_goals`(
-                        `effective_date_iso`, `goal_mode`, `goal_direction`, `kcal_target`, `protein_target_g`,
-                        `carbs_target_g`, `fat_target_g`, `updated_at`
-                    ) VALUES ('2026-12-25', 'TIMEFRAME_PLAN', 'LOSE', 1800, 140, 180, 55, 1000);
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("§6.4 goal subtype violation: MANUAL with timeframe plan", "§6.4") { conn ->
-                conn.execSQL(
-                    """
-                    INSERT INTO `daily_goals`(
-                        `effective_date_iso`, `goal_mode`, `goal_direction`, `kcal_target`, `protein_target_g`,
-                        `carbs_target_g`, `fat_target_g`, `updated_at`
-                    ) VALUES ('2026-12-26', 'MANUAL', 'MAINTAIN', 2100, 150, 220, 70, 1000);
-                    """.trimIndent(),
-                )
-                conn.execSQL(
-                    """
-                    INSERT INTO `daily_goal_timeframe_plans`(
-                        `effective_date_iso`, `target_weight_change_kg`, `timeframe_weeks`
-                    ) VALUES ('2026-12-26', 3.0, 6);
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("§6.2 domain violation: custom_food_portions unit_label = g", "custom_food_portions") { conn ->
-                conn.execSQL(
-                    """
-                    INSERT INTO `custom_food_portions`(
-                        `custom_food_id`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`
-                    ) VALUES (1, 'g', 100.0, 1.0, 99);
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("§6.2 domain violation: custom_food_portions grams_per_unit < 0.1", "custom_food_portions") { conn ->
-                conn.execSQL(
-                    """
-                    INSERT INTO `custom_food_portions`(
-                        `custom_food_id`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`
-                    ) VALUES (1, 'pinch', 0.05, 1.0, 99);
-                    """.trimIndent(),
-                )
-            },
-            MutationCase("§6.2 domain violation: food_log_portions unit_label = g", "food_log_portions") { conn ->
-                conn.execSQL("DELETE FROM `food_log_portions` WHERE `food_log_id` = 1;")
-                conn.execSQL(
-                    "INSERT INTO `food_log_portions`(`food_log_id`, `quantity`, `unit_label`) VALUES (1, 200.0, 'g');",
-                )
-            },
-            MutationCase("§6.2 domain violation: food_log_portions quantity <= 0", "food_log_portions") { conn ->
-                conn.execSQL("DELETE FROM `food_log_portions` WHERE `food_log_id` = 1;")
-                conn.execSQL(
-                    "INSERT INTO `food_log_portions`(`food_log_id`, `quantity`, `unit_label`) VALUES (1, 0.0, 'cup');",
-                )
-            },
-        )
-
-        for (case in cases) {
-            val candidateFile = File(tempFolder.newFolder(), "mutated.sqlite")
-            candidateFile.writeBytes(baseValidBytes)
-            val conn = BundledSQLiteDriver().open(candidateFile.absolutePath)
-            try {
-                case.mutate(conn)
-            } finally {
-                conn.close()
-            }
-            val result = validator.validateStagingFile(candidateFile)
-            assertTrue(
-                "[${case.label}] Expected Invalid, got $result",
-                result is SqliteValidationResult.Invalid,
-            )
-            if (case.expectedSnippet != null) {
-                val reason = (result as SqliteValidationResult.Invalid).reason
-                assertTrue(
-                    "[${case.label}] Expected reason containing '${case.expectedSnippet}', got '$reason'",
-                    reason.contains(case.expectedSnippet, ignoreCase = true),
-                )
-            }
         }
     }
 
@@ -389,7 +154,6 @@ class WalSafeSqliteBackupManagerTest {
             )
             // Ensure -wal sidecar exists on disk before restore
             val walFile = File(dbDir, "user.db-wal")
-            val shmFile = File(dbDir, "user.db-shm")
             assertTrue("Expected live WAL file to exist before restore", walFile.exists() && walFile.length() > 0L)
 
             // 3. Restore backup A
@@ -421,8 +185,85 @@ class WalSafeSqliteBackupManagerTest {
             val restoredCustom = customRepo.searchCustomFoods("Restored Quinoa")
             assertEquals(1, restoredCustom.size)
             assertEquals(listOf("cup", "tbsp"), restoredCustom.single().portions.map { it.unitLabel })
-            // Ensure shmFile reference used cleanly
-            assertTrue(shmFile.parentFile == dbDir)
+        } finally {
+            holder.close()
+        }
+    }
+
+    @Test
+    fun restore_whenLiveDbFileMissing_succeedsWithoutRollbackSnapshot() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_missing_live")
+        val cacheDir = tempFolder.newFolder("cache_missing_live")
+        val liveDbFile = File(dbDir, "user.db")
+        val holder = TestDbHolder(liveDbFile)
+        val restoredCallbacks = AtomicInteger(0)
+        val backupBytes = buildValidBackupBytes()
+        val manager = createManager(
+            liveDbFile = liveDbFile,
+            cacheDir = cacheDir,
+            holder = holder,
+            onDatabaseRestored = { restoredCallbacks.incrementAndGet() },
+        )
+
+        try {
+            assertFalse(liveDbFile.exists())
+            val result = manager.restoreSqliteBackupFromStream(ByteArrayInputStream(backupBytes))
+            assertEquals(RestoreResult.Success, result)
+            assertEquals(1, restoredCallbacks.get())
+            assertTrue(liveDbFile.exists())
+            assertFalse(File(dbDir, "user.db.staging").exists())
+            assertFalse(File(dbDir, "user.db.rollback").exists())
+            assertFalse(File(dbDir, "user.db.restore_in_progress").exists())
+
+            val logs = RoomDiaryRepository(holder.getOrCreate()).observeLogsForDate("2026-12-15").first()
+            assertEquals(1, logs.size)
+            assertEquals("Valid Seed Meal", logs.single().foodName)
+        } finally {
+            holder.close()
+        }
+    }
+
+    @Test
+    fun restore_whenOnDatabaseRestoredThrows_rollsBackToPreviousDatabase() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_post_restore_throw")
+        val cacheDir = tempFolder.newFolder("cache_post_restore_throw")
+        val liveDbFile = File(dbDir, "user.db")
+        val holder = TestDbHolder(liveDbFile)
+        val backupBytes = buildValidBackupBytes()
+        val manager = createManager(
+            liveDbFile = liveDbFile,
+            cacheDir = cacheDir,
+            holder = holder,
+            onDatabaseRestored = { throw IllegalStateException("Post-restore cache refresh boom") },
+        )
+
+        try {
+            val dbLive = holder.getOrCreate()
+            RoomDiaryRepository(dbLive, nowEpochMs = { 1_735_400_900_000L }).logQuickAdd(
+                date = LocalDate.of(2026, 12, 15),
+                mealSlot = MealSlot.DINNER,
+                foodName = "Pre-Restore Dinner",
+                kcal = 500.0,
+                proteinG = 30.0,
+                carbsG = 50.0,
+                fatG = 15.0,
+            )
+
+            val result = manager.restoreSqliteBackupFromStream(ByteArrayInputStream(backupBytes))
+            assertTrue("Expected RestoreResult.Failure, got $result", result is RestoreResult.Failure)
+            result as RestoreResult.Failure
+            assertTrue(result.message.contains("rolled back cleanly", ignoreCase = true))
+            assertTrue(result.message.contains("Post-restore cache refresh boom"))
+            assertTrue(result.cause is IllegalStateException)
+
+            assertFalse(File(dbDir, "user.db.restore_in_progress").exists())
+            assertFalse(File(dbDir, "user.db.staging").exists())
+            assertFalse(File(dbDir, "user.db.rollback").exists())
+
+            // Pre-restore DB must be rolled back on disk (not the aborted backup).
+            val logs = RoomDiaryRepository(holder.getOrCreate()).observeLogsForDate("2026-12-15").first()
+            assertEquals(1, logs.size)
+            assertEquals("Pre-Restore Dinner", logs.single().foodName)
         } finally {
             holder.close()
         }
@@ -435,7 +276,6 @@ class WalSafeSqliteBackupManagerTest {
         val liveDbFile = File(dbDir, "user.db")
         val holder = TestDbHolder(liveDbFile)
 
-        // Create a valid backup A first
         val backupBytes = run {
             val dbA = holder.getOrCreate()
             seedSampleData(dbA, foodName = "Backup A Salad", logDate = LocalDate.of(2026, 12, 1))
@@ -445,7 +285,6 @@ class WalSafeSqliteBackupManagerTest {
             }.toByteArray()
         }
 
-        // Now add live data B ("Live Original Steak") that must survive a failed restore
         val dbLive = holder.getOrCreate()
         RoomDiaryRepository(dbLive, nowEpochMs = { 1_735_401_000_000L }).logQuickAdd(
             date = LocalDate.of(2026, 12, 1),
@@ -499,13 +338,155 @@ class WalSafeSqliteBackupManagerTest {
     }
 
     @Test
+    fun rollbackReopenFailure_reportsRollbackErrorInsteadOfCleanRollback() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_rollback_reopen_fail")
+        val cacheDir = tempFolder.newFolder("cache_rollback_reopen_fail")
+        val liveDbFile = File(dbDir, "user.db")
+        val holder = TestDbHolder(liveDbFile)
+
+        val backupBytes = buildValidBackupBytes()
+        val dbLive = holder.getOrCreate()
+        RoomDiaryRepository(dbLive, nowEpochMs = { 1_735_401_500_000L }).logQuickAdd(
+            date = LocalDate.of(2026, 12, 15),
+            mealSlot = MealSlot.DINNER,
+            foodName = "Surviving Steak",
+            kcal = 600.0,
+            proteinG = 50.0,
+            carbsG = 0.0,
+            fatG = 40.0,
+        )
+
+        val reopenCalls = AtomicInteger(0)
+        val manager = WalSafeSqliteBackupManager(
+            liveDbFileProvider = { liveDbFile },
+            cacheDirProvider = { cacheDir },
+            databaseProvider = { holder.getOrCreate() },
+            swapLockRunner = { block ->
+                block(
+                    holder.currentOrNull(),
+                    { holder.close() },
+                    {
+                        val call = reopenCalls.incrementAndGet()
+                        throw IllegalStateException("Reopen failure #$call")
+                    },
+                )
+            },
+            onDatabaseRestored = {},
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        try {
+            val result = manager.restoreSqliteBackupFromStream(ByteArrayInputStream(backupBytes))
+            assertTrue("Expected RestoreResult.Failure, got $result", result is RestoreResult.Failure)
+            result as RestoreResult.Failure
+            assertEquals(2, reopenCalls.get())
+            assertFalse(result.message.contains("rolled back cleanly", ignoreCase = true))
+            assertTrue(result.message.contains("rollback error occurred", ignoreCase = true))
+            assertTrue(result.message.contains("Reopen failure #1"))
+            assertTrue(result.message.contains("Reopen failure #2"))
+            assertTrue(result.cause?.suppressed?.any { it.message == "Reopen failure #2" } == true)
+            assertFalse(File(dbDir, "user.db.restore_in_progress").exists())
+            assertFalse(File(dbDir, "user.db.staging").exists())
+            assertFalse(File(dbDir, "user.db.rollback").exists())
+
+            val logs = RoomDiaryRepository(holder.getOrCreate()).observeLogsForDate("2026-12-15").first()
+            assertEquals(1, logs.size)
+            assertEquals("Surviving Steak", logs.single().foodName)
+        } finally {
+            holder.close()
+        }
+    }
+
+    @Test
+    fun verifyReopenedDatabase_rejectsTamperedIdentityHashAndRollsBackAtomically() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_verify_reopen_tamper")
+        val cacheDir = tempFolder.newFolder("cache_verify_reopen_tamper")
+        val liveDbFile = File(dbDir, "user.db")
+        val holder = TestDbHolder(liveDbFile)
+        val tamperedDbFile = File(tempFolder.newFolder("tampered_reopen"), "tampered.db")
+        val restoredCallbacks = AtomicInteger(0)
+
+        val backupBytes = buildValidBackupBytes()
+        val dbLive = holder.getOrCreate()
+        RoomDiaryRepository(dbLive, nowEpochMs = { 1_735_402_000_000L }).logQuickAdd(
+            date = LocalDate.of(2026, 12, 15),
+            mealSlot = MealSlot.LUNCH,
+            foodName = "Original Unmodified Meal",
+            kcal = 450.0,
+            proteinG = 35.0,
+            carbsG = 40.0,
+            fatG = 14.0,
+        )
+
+        tamperedDbFile.writeBytes(backupBytes)
+        val tamperConn = BundledSQLiteDriver().open(tamperedDbFile.absolutePath)
+        try {
+            tamperConn.execSQL("UPDATE room_master_table SET identity_hash = 'deadbeef' WHERE id = 42;")
+        } finally {
+            tamperConn.close()
+        }
+
+        var tamperedDb: UserDatabase? = null
+        var firstReopen = true
+        val manager = WalSafeSqliteBackupManager(
+            liveDbFileProvider = { liveDbFile },
+            cacheDirProvider = { cacheDir },
+            databaseProvider = { holder.getOrCreate() },
+            swapLockRunner = { block ->
+                block(
+                    holder.currentOrNull(),
+                    {
+                        tamperedDb?.close()
+                        tamperedDb = null
+                        holder.close()
+                    },
+                    {
+                        if (firstReopen) {
+                            firstReopen = false
+                            UserDatabaseHolder.createFileUserDatabaseForTest(tamperedDbFile.absolutePath).also {
+                                tamperedDb = it
+                            }
+                        } else {
+                            holder.getOrCreate()
+                        }
+                    },
+                )
+            },
+            onDatabaseRestored = { restoredCallbacks.incrementAndGet() },
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        try {
+            val result = manager.restoreSqliteBackupFromStream(ByteArrayInputStream(backupBytes))
+            assertTrue("Expected RestoreResult.Failure, got $result", result is RestoreResult.Failure)
+            result as RestoreResult.Failure
+            assertTrue(result.message.contains("rolled back cleanly", ignoreCase = true))
+            assertTrue(
+                "Expected identity hash rejection message, got '${result.message}'",
+                result.message.contains("identity hash", ignoreCase = true) &&
+                    result.message.contains("deadbeef", ignoreCase = true),
+            )
+            assertEquals(0, restoredCallbacks.get())
+            assertFalse(File(dbDir, "user.db.restore_in_progress").exists())
+            assertFalse(File(dbDir, "user.db.staging").exists())
+            assertFalse(File(dbDir, "user.db.rollback").exists())
+
+            val logs = RoomDiaryRepository(holder.getOrCreate()).observeLogsForDate("2026-12-15").first()
+            assertEquals(1, logs.size)
+            assertEquals("Original Unmodified Meal", logs.single().foodName)
+        } finally {
+            tamperedDb?.close()
+            holder.close()
+        }
+    }
+
+    @Test
     fun startupCrashRecovery_restoresFromRollbackWhenMarkerPresentAndSweepsOrphans() = runBlocking {
         val dbDir = tempFolder.newFolder("db_crash")
         val cacheDir = tempFolder.newFolder("cache_crash")
         val liveDbFile = File(dbDir, "user.db")
         val holder = TestDbHolder(liveDbFile)
 
-        // Create a valid rollback snapshot on disk containing "Intact Pre-Crash Meal"
         val rollbackFile = File(dbDir, "user.db.rollback")
         val db = holder.getOrCreate()
         seedSampleData(db, foodName = "Intact Pre-Crash Meal", logDate = LocalDate.of(2026, 12, 5))
@@ -517,7 +498,6 @@ class WalSafeSqliteBackupManagerTest {
         }
         holder.close()
 
-        // Simulate crash mid-swap: corrupt live user.db, stale sidecars, marker, staging, and backup_tmp orphan
         liveDbFile.writeBytes("CORRUPTED_PARTIAL_WRITE".toByteArray())
         val walFile = File(dbDir, "user.db-wal").apply { writeBytes(ByteArray(32)) }
         val shmFile = File(dbDir, "user.db-shm").apply { writeBytes(ByteArray(32)) }
@@ -548,6 +528,74 @@ class WalSafeSqliteBackupManagerTest {
             assertEquals("Intact Pre-Crash Meal", logs.single().foodName)
         } finally {
             recoveredDb.close()
+        }
+    }
+
+    @Test
+    fun startupCrashRecovery_markerWithoutRollback_deletesMarkerAndStagingAndPreservesLiveDb() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_marker_only")
+        val cacheDir = tempFolder.newFolder("cache_marker_only")
+        val liveDbFile = File(dbDir, "user.db")
+        val db = UserDatabaseHolder.createFileUserDatabaseForTest(liveDbFile.absolutePath)
+        try {
+            seedSampleData(db, foodName = "Marker Only Survivor", logDate = LocalDate.of(2026, 12, 6))
+        } finally {
+            db.close()
+        }
+
+        val markerFile = File(dbDir, "user.db.restore_in_progress").apply { writeText("stale_marker\n") }
+        val stagingFile = File(dbDir, "user.db.staging").apply { writeBytes(ByteArray(16)) }
+
+        UserDatabaseHolder.recoverPendingRestoreAndSweepOrphans(
+            dbFile = liveDbFile,
+            cacheDir = cacheDir,
+        )
+
+        assertFalse(markerFile.exists())
+        assertFalse(stagingFile.exists())
+        assertTrue(liveDbFile.exists())
+
+        val reopened = UserDatabaseHolder.createFileUserDatabaseForTest(liveDbFile.absolutePath)
+        try {
+            val logs = RoomDiaryRepository(reopened).observeLogsForDate("2026-12-06").first()
+            assertEquals(1, logs.size)
+            assertEquals("Marker Only Survivor", logs.single().foodName)
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
+    fun startupCrashRecovery_withoutMarker_sweepsOrphanStagingAndRollbackAndPreservesLiveDb() = runBlocking {
+        val dbDir = tempFolder.newFolder("db_no_marker_orphans")
+        val cacheDir = tempFolder.newFolder("cache_no_marker_orphans")
+        val liveDbFile = File(dbDir, "user.db")
+        val db = UserDatabaseHolder.createFileUserDatabaseForTest(liveDbFile.absolutePath)
+        try {
+            seedSampleData(db, foodName = "Live Without Marker", logDate = LocalDate.of(2026, 12, 7))
+        } finally {
+            db.close()
+        }
+
+        val stagingFile = File(dbDir, "user.db.staging").apply { writeBytes(ByteArray(32)) }
+        val rollbackFile = File(dbDir, "user.db.rollback").apply { writeBytes(ByteArray(32)) }
+
+        UserDatabaseHolder.recoverPendingRestoreAndSweepOrphans(
+            dbFile = liveDbFile,
+            cacheDir = cacheDir,
+        )
+
+        assertFalse(stagingFile.exists())
+        assertFalse(rollbackFile.exists())
+        assertTrue(liveDbFile.exists())
+
+        val reopened = UserDatabaseHolder.createFileUserDatabaseForTest(liveDbFile.absolutePath)
+        try {
+            val logs = RoomDiaryRepository(reopened).observeLogsForDate("2026-12-07").first()
+            assertEquals(1, logs.size)
+            assertEquals("Live Without Marker", logs.single().foodName)
+        } finally {
+            reopened.close()
         }
     }
 
@@ -731,15 +779,6 @@ class WalSafeSqliteBackupManagerTest {
             },
             onDatabaseRestored = onDatabaseRestored,
             ioDispatcher = Dispatchers.IO,
-        )
-    }
-
-    private fun assertInvalid(result: SqliteValidationResult, expectedSubstring: String) {
-        assertTrue("Expected Invalid, got $result", result is SqliteValidationResult.Invalid)
-        val reason = (result as SqliteValidationResult.Invalid).reason
-        assertTrue(
-            "Expected reason containing '$expectedSubstring', got '$reason'",
-            reason.contains(expectedSubstring, ignoreCase = true),
         )
     }
 

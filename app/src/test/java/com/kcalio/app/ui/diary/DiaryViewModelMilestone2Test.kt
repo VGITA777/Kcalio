@@ -6,17 +6,24 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.repository.DiaryRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
+import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.WeightLogEntry
+import com.kcalio.app.domain.model.WeightRollingAverage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -34,6 +41,7 @@ import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import java.io.File
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
 class DiaryViewModelMilestone2Test {
@@ -172,6 +180,14 @@ class DiaryViewModelMilestone2Test {
         val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = nextClock)
         val goalRepo = RoomGoalRepository(userDb, nowEpochMs = nextClock)
         val weightRepo = RoomWeightRepository(userDb, nowEpochMs = nextClock)
+        val deleteCompletions = MutableStateFlow(0)
+        val trackedWeightRepo = object : WeightRepository by weightRepo {
+            override suspend fun softDeleteWeight(date: LocalDate): Int {
+                return weightRepo.softDeleteWeight(date).also {
+                    deleteCompletions.value += 1
+                }
+            }
+        }
 
         val vm = DiaryViewModel(
             savedStateHandle = SavedStateHandle(),
@@ -179,7 +195,7 @@ class DiaryViewModelMilestone2Test {
             customFoodRepository = customRepo,
             goalRepository = goalRepo,
             todayProvider = { fixedToday }, // 2026-10-15 -> window 2026-10-09 .. 2026-10-15
-            weightRepository = weightRepo,
+            weightRepository = trackedWeightRepo,
         )
 
         try {
@@ -213,15 +229,41 @@ class DiaryViewModelMilestone2Test {
             vm.consumeSnackbarEvent(sparseState.snackbarEvent!!.id)
 
             // Invalid weight rejection emits error snackbar without mutating persisted weight
-            vm.upsertWeight(701.0)
-            val invalidLowOrHigh = vm.awaitState { it.snackbarEvent != null }
-            val invalidSnackbar = invalidLowOrHigh.snackbarEvent!!
-            assertTrue(
-                "Expected bounds validation snackbar, got: ${invalidSnackbar.message}",
-                invalidSnackbar.message.contains("weightKg"),
-            )
-            assertEquals(78.4, invalidLowOrHigh.selectedDateWeight?.weightKg!!, 1e-9)
-            vm.consumeSnackbarEvent(invalidSnackbar.id)
+            for (badWeight in listOf(701.0, 0.99, 0.0, Double.NaN)) {
+                vm.upsertWeight(badWeight)
+                val invalidState = vm.awaitState { it.snackbarEvent != null }
+                val invalidSnackbar = invalidState.snackbarEvent!!
+                assertTrue(
+                    "Expected bounds validation snackbar for $badWeight, got: ${invalidSnackbar.message}",
+                    invalidSnackbar.message.contains("weightKg"),
+                )
+                assertEquals(78.4, invalidState.selectedDateWeight?.weightKg!!, 1e-9)
+                vm.consumeSnackbarEvent(invalidSnackbar.id)
+                vm.awaitState { it.snackbarEvent == null }
+            }
+
+            // Exact valid boundaries: 1.0 and 700.0
+            vm.upsertWeight(1.0)
+            val minBoundary = vm.awaitState {
+                it.selectedDateWeight?.weightKg == 1.0 && it.snackbarEvent?.message == "Saved weight 1.0 kg"
+            }
+            vm.consumeSnackbarEvent(minBoundary.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
+
+            vm.upsertWeight(700.0)
+            val maxBoundary = vm.awaitState {
+                it.selectedDateWeight?.weightKg == 700.0 && it.snackbarEvent?.message == "Saved weight 700.0 kg"
+            }
+            vm.consumeSnackbarEvent(maxBoundary.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
+
+            // Restore 78.4 for rolling-average checks below
+            vm.upsertWeight(78.4)
+            val restoredState = vm.awaitState {
+                it.selectedDateWeight?.weightKg == 78.4 && it.snackbarEvent?.message == "Saved weight 78.4 kg"
+            }
+            vm.consumeSnackbarEvent(restoredState.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
 
             // Full 7-day window (2026-10-09 .. 2026-10-15)
             weightRepo.upsertWeight(fixedToday.minusDays(5), 79.8) // 2026-10-10
@@ -245,7 +287,128 @@ class DiaryViewModelMilestone2Test {
             assertEquals(78.6, afterDeleteState.latestWeightAsOfDate?.weightKg!!, 1e-9)
             val sixDayAvg = (80.0 + 79.8 + 79.4 + 79.0 + 78.8 + 78.6) / 6.0
             assertEquals(sixDayAvg, afterDeleteState.sevenDayWeightAverage?.averageKg!!, 1e-9)
+            vm.consumeSnackbarEvent(afterDeleteState.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
+
+            // Soft-delete when no weight entry exists on selectedDate stays safe without emitting removal snackbar
+            vm.softDeleteWeight()
+            withTimeout(5_000.milliseconds) { deleteCompletions.first { it == 2 } }
+            vm.selectDate(fixedToday.minusDays(1))
+            val afterMissingDelete = vm.awaitState { it.selectedDateIso == fixedToday.minusDays(1).toString() }
+            assertNull(afterMissingDelete.snackbarEvent)
         } finally {
+            vm.cancelAndJoinScope()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun softDeleteWeight_emitsSnackbarOnlyWhenDeletedRowCountIsPositive() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val nextClock = { ++clockMs }
+        val customRepo = RoomCustomFoodRepository(userDb, nowEpochMs = nextClock)
+        val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = nextClock)
+        val goalRepo = RoomGoalRepository(userDb, nowEpochMs = nextClock)
+
+        var nextDeletedRowCount = 0
+        val stubWeightRepo = object : WeightRepository {
+            override suspend fun getLatestWeightAsOf(dateIso: String): WeightLogEntry? = null
+            override fun observeWeightForDate(dateIso: String): Flow<WeightLogEntry?> = flowOf(null)
+            override fun observeLatestWeightAsOf(dateIso: String): Flow<WeightLogEntry?> = flowOf(null)
+            override fun observeSevenDayRollingAverage(dateIso: String): Flow<WeightRollingAverage> =
+                flowOf(WeightRollingAverage(dateIso, dateIso, null, 0, emptyList()))
+            override suspend fun upsertWeight(date: LocalDate, weightKg: Double) = Unit
+            override suspend fun softDeleteWeight(date: LocalDate): Int = nextDeletedRowCount
+        }
+
+        val vm = DiaryViewModel(
+            savedStateHandle = SavedStateHandle(),
+            diaryRepository = diaryRepo,
+            customFoodRepository = customRepo,
+            goalRepository = goalRepo,
+            todayProvider = { fixedToday },
+            weightRepository = stubWeightRepo,
+        )
+
+        try {
+            vm.awaitState { !it.isLoading }
+
+            // 0 deleted rows -> no snackbar emitted
+            nextDeletedRowCount = 0
+            vm.softDeleteWeight()
+            assertNull(vm.uiState.value.snackbarEvent)
+
+            // 1 deleted row -> emits "Weight entry removed"
+            nextDeletedRowCount = 1
+            vm.softDeleteWeight()
+            val afterDelete = vm.awaitState { it.snackbarEvent != null }
+            assertEquals("Weight entry removed", afterDelete.snackbarEvent?.message)
+        } finally {
+            vm.cancelAndJoinScope()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun copyYesterdayLogs_doubleTapGuardFiresOnce_andErrorPathResetsBusyStateAndShowsSnackbar() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val nextClock = { ++clockMs }
+        val customRepo = RoomCustomFoodRepository(userDb, nowEpochMs = nextClock)
+        val realDiaryRepo = RoomDiaryRepository(userDb, nowEpochMs = nextClock)
+        val goalRepo = RoomGoalRepository(userDb, nowEpochMs = nextClock)
+
+        val callCount = AtomicInteger(0)
+        val copyEntered = CompletableDeferred<Unit>()
+        val copyGate = CompletableDeferred<Int>()
+        val shouldThrow = CompletableDeferred<Boolean>()
+
+        val controlledDiaryRepo = object : DiaryRepository by realDiaryRepo {
+            override suspend fun copyYesterdayLogs(targetDate: LocalDate): Int {
+                callCount.incrementAndGet()
+                copyEntered.complete(Unit)
+                if (shouldThrow.isCompleted && shouldThrow.await()) {
+                    throw IllegalStateException("copy boom")
+                }
+                return copyGate.await()
+            }
+        }
+
+        val vm = DiaryViewModel(
+            savedStateHandle = SavedStateHandle(),
+            diaryRepository = controlledDiaryRepo,
+            customFoodRepository = customRepo,
+            goalRepository = goalRepo,
+            todayProvider = { fixedToday },
+        )
+
+        try {
+            vm.awaitState { !it.isLoading }
+
+            // 1. Rapid double-tap while first copy is in flight invokes repository only once
+            vm.copyYesterdayLogs()
+            vm.copyYesterdayLogs()
+            vm.awaitState { it.isCopyingYesterday }
+            withTimeout(5_000.milliseconds) { copyEntered.await() }
+            assertEquals(1, callCount.get())
+
+            copyGate.complete(2)
+            val afterSuccess = vm.awaitState { !it.isCopyingYesterday && it.snackbarEvent != null }
+            assertEquals("Copied 2 entries from yesterday", afterSuccess.snackbarEvent?.message)
+            assertEquals(1, callCount.get())
+            vm.consumeSnackbarEvent(afterSuccess.snackbarEvent!!.id)
+            vm.awaitState { it.snackbarEvent == null }
+
+            // 2. Repository error resets isCopyingYesterday and emits error snackbar
+            shouldThrow.complete(true)
+            vm.copyYesterdayLogs()
+            val afterError = vm.awaitState { !it.isCopyingYesterday && it.snackbarEvent != null }
+            assertEquals("copy boom", afterError.snackbarEvent?.message)
+            assertEquals(2, callCount.get())
+        } finally {
+            copyGate.complete(0)
+            shouldThrow.complete(false)
             vm.cancelAndJoinScope()
             userDb.close()
         }

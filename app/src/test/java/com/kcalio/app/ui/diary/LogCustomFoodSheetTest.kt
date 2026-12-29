@@ -219,4 +219,130 @@ class LogCustomFoodSheetTest {
         assertNull(gramEntry.portionQuantity)
         assertNull(gramEntry.portionUnit)
     }
+
+    @Test
+    fun customFoodSheet_rejectsInvalidNamesNutritionServingsAndOverflow() {
+        fun save(
+            name: String = "Valid Food",
+            entryMode: CustomFoodEntryMode = CustomFoodEntryMode.PER_100G,
+            kcalRaw: String = "200",
+            proteinRaw: String = "10",
+            carbsRaw: String = "20",
+            fatRaw: String = "5",
+            rawPrimaryUnit: String = "g",
+            defaultQtyRaw: String = "100",
+            gramsPerUnitRaw: String = "1",
+        ) = buildValidatedCustomFoodSavePayload(
+            name = name,
+            brand = "",
+            entryMode = entryMode,
+            kcalRaw = kcalRaw,
+            proteinRaw = proteinRaw,
+            carbsRaw = carbsRaw,
+            fatRaw = fatRaw,
+            rawPrimaryUnit = rawPrimaryUnit,
+            defaultQtyRaw = defaultQtyRaw,
+            gramsPerUnitRaw = gramsPerUnitRaw,
+            additionalPortions = emptyList(),
+        )
+
+        // Blank name
+        assertTrue(save(name = "   ") is CustomFoodSaveValidationResult.Error)
+        // Negative / malformed kcal
+        assertTrue(save(kcalRaw = "-10") is CustomFoodSaveValidationResult.Error)
+        assertTrue(save(kcalRaw = "abc") is CustomFoodSaveValidationResult.Error)
+        assertTrue(save(kcalRaw = "") is CustomFoodSaveValidationResult.Error)
+        // Negative / malformed macros
+        assertTrue(save(proteinRaw = "-1") is CustomFoodSaveValidationResult.Error)
+        assertTrue(save(carbsRaw = "bad") is CustomFoodSaveValidationResult.Error)
+        assertTrue(save(fatRaw = "-0.5") is CustomFoodSaveValidationResult.Error)
+        // Blank unit / non-positive default quantity
+        assertTrue(save(rawPrimaryUnit = "   ") is CustomFoodSaveValidationResult.Error)
+        assertTrue(save(defaultQtyRaw = "0") is CustomFoodSaveValidationResult.Error)
+        assertTrue(save(defaultQtyRaw = "-2") is CustomFoodSaveValidationResult.Error)
+        // Non-gram unit with gramsPerUnit < 0.1g
+        assertTrue(
+            save(rawPrimaryUnit = "slice", defaultQtyRaw = "1", gramsPerUnitRaw = "0.09")
+                is CustomFoodSaveValidationResult.Error,
+        )
+        // PER_SERVING with totalServingGrams < 0.1g
+        assertTrue(
+            save(
+                entryMode = CustomFoodEntryMode.PER_SERVING,
+                rawPrimaryUnit = "g",
+                defaultQtyRaw = "0.05",
+            ) is CustomFoodSaveValidationResult.Error,
+        )
+        // Exceeding MAX_DOMAIN_NUTRITION (1_000_000_000.0) directly and via PER_SERVING normalization
+        assertTrue(
+            save(kcalRaw = "1000000001") is CustomFoodSaveValidationResult.Error,
+        )
+        assertTrue(
+            save(
+                entryMode = CustomFoodEntryMode.PER_SERVING,
+                kcalRaw = "50000000",
+                rawPrimaryUnit = "g",
+                defaultQtyRaw = "1",
+            ) is CustomFoodSaveValidationResult.Error,
+        )
+    }
+
+    @Test
+    fun quickAddSheet_rejectsInvalidInputsAndParsesCommaDecimal() {
+        fun submit(
+            foodNameRaw: String = "Toast",
+            kcalRaw: String = "150",
+            proteinRaw: String = "5",
+            carbsRaw: String = "25",
+            fatRaw: String = "3",
+            gramsRaw: String = "",
+            portionQtyRaw: String = "",
+            portionUnitRaw: String = "slice",
+        ) = resolveQuickAddSubmission(
+            foodNameRaw = foodNameRaw,
+            kcalRaw = kcalRaw,
+            proteinRaw = proteinRaw,
+            carbsRaw = carbsRaw,
+            fatRaw = fatRaw,
+            gramsRaw = gramsRaw,
+            portionQtyRaw = portionQtyRaw,
+            portionUnitRaw = portionUnitRaw,
+            notesRaw = "",
+        )
+
+        // Blank name
+        assertTrue(submit(foodNameRaw = "   ") is QuickAddValidationResult.Error)
+        // Invalid / negative kcal
+        assertTrue(submit(kcalRaw = "-5") is QuickAddValidationResult.Error)
+        assertTrue(submit(kcalRaw = "xyz") is QuickAddValidationResult.Error)
+        // Invalid / negative macros
+        assertTrue(submit(proteinRaw = "-1") is QuickAddValidationResult.Error)
+        assertTrue(submit(carbsRaw = "oops") is QuickAddValidationResult.Error)
+        assertTrue(submit(fatRaw = "-2") is QuickAddValidationResult.Error)
+        // Invalid / negative grams
+        assertTrue(submit(gramsRaw = "-10") is QuickAddValidationResult.Error)
+        assertTrue(submit(gramsRaw = "bad") is QuickAddValidationResult.Error)
+        // Portion qty <= 0 or invalid
+        assertTrue(submit(portionQtyRaw = "0") is QuickAddValidationResult.Error)
+        assertTrue(submit(portionQtyRaw = "-1.5") is QuickAddValidationResult.Error)
+        assertTrue(submit(portionQtyRaw = "notnum") is QuickAddValidationResult.Error)
+        // Blank unit with non-blank qty
+        assertTrue(submit(portionQtyRaw = "2", portionUnitRaw = "   ") is QuickAddValidationResult.Error)
+
+        // Comma-decimal parsing ("1,5")
+        val commaParsed = submit(
+            kcalRaw = "220,5",
+            proteinRaw = "8,2",
+            carbsRaw = "40,5",
+            fatRaw = "1,5",
+            portionQtyRaw = "1,5",
+            portionUnitRaw = "slices",
+        ) as QuickAddValidationResult.Success
+        assertEquals(220.5, commaParsed.kcal, 1e-6)
+        assertEquals(8.2, commaParsed.proteinG, 1e-6)
+        assertEquals(40.5, commaParsed.carbsG, 1e-6)
+        assertEquals(1.5, commaParsed.fatG, 1e-6)
+        assertEquals(1.5, commaParsed.portionQuantity!!, 1e-6)
+        assertEquals("slice", commaParsed.portionUnit)
+    }
 }

@@ -18,6 +18,7 @@ import com.kcalio.app.domain.model.StatisticsTimeframe
 import com.kcalio.app.domain.model.TopLoggedFoodItem
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
+import com.kcalio.app.domain.usecase.CalculateStatisticsSnapshotUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -68,14 +70,16 @@ class StatisticsViewModelTest {
             weightRepository = weightRepo,
             todayProvider = { fixedToday },
         )
+        val emissions = java.util.Collections.synchronizedList(mutableListOf<StatisticsUiState>())
+        val collectJob = launch(Dispatchers.Main.immediate) { vm.uiState.collect { emissions.add(it) } }
         try {
-            val initial = vm.uiState.value
+            val loaded = vm.awaitState { !it.isLoading && it.snapshot != null }
+            val initial = emissions.first()
             assertTrue(initial.isLoading)
             assertEquals(StatisticsTimeframe.WEEK, initial.timeframe)
             assertEquals(0, initial.windowOffset)
             assertNull(initial.snapshot)
 
-            val loaded = vm.awaitState { !it.isLoading && it.snapshot != null }
             val snapshot = loaded.snapshot!!
             assertFalse(loaded.isLoading)
             assertEquals(StatisticsTimeframe.WEEK, loaded.timeframe)
@@ -89,7 +93,11 @@ class StatisticsViewModelTest {
 
             // Weight query seeds 6 days prior to window start [2026-03-18, 2026-03-30]
             assertEquals("2026-03-18" to "2026-03-30", weightRepo.requestedRanges.last())
+            assertEquals("2026-03-24" to "2026-03-30", diaryRepo.summaryRequestedRanges.last())
+            assertEquals("2026-03-24" to "2026-03-30", diaryRepo.mealSlotRequestedRanges.last())
+            assertEquals("2026-03-24" to "2026-03-30", diaryRepo.topFoodsRequestedRanges.last())
         } finally {
+            collectJob.cancel()
             vm.cancelAndJoinScope()
         }
     }
@@ -137,13 +145,16 @@ class StatisticsViewModelTest {
 
     @Test
     fun windowStepping_clampsAtZeroAndResetsToCurrentWindow() = runBlocking {
+        val diaryRepo = FakeDiaryRepository()
+        val weightRepo = FakeWeightRepository()
         val vm = StatisticsViewModel(
             savedStateHandle = SavedStateHandle(),
-            diaryRepository = FakeDiaryRepository(),
+            diaryRepository = diaryRepo,
             goalRepository = FakeGoalRepository(),
-            weightRepository = FakeWeightRepository(),
+            weightRepository = weightRepo,
             todayProvider = { fixedToday },
         )
+        val collectJob = launch(Dispatchers.Main.immediate) { vm.uiState.collect {} }
         try {
             val start = vm.awaitState { !it.isLoading && it.snapshot != null }
             assertEquals(0, start.windowOffset)
@@ -160,6 +171,10 @@ class StatisticsViewModelTest {
             assertTrue(minusOne.snapshot!!.canStepForward)
             assertEquals("2026-03-17", minusOne.snapshot!!.startDateIso)
             assertEquals("2026-03-23", minusOne.snapshot!!.endDateIso)
+            assertEquals("2026-03-11" to "2026-03-23", weightRepo.requestedRanges.last())
+            assertEquals("2026-03-17" to "2026-03-23", diaryRepo.summaryRequestedRanges.last())
+            assertEquals("2026-03-17" to "2026-03-23", diaryRepo.mealSlotRequestedRanges.last())
+            assertEquals("2026-03-17" to "2026-03-23", diaryRepo.topFoodsRequestedRanges.last())
 
             vm.previousWindow()
             val minusTwo = vm.awaitState { it.snapshot?.windowOffset == -2 }
@@ -167,6 +182,9 @@ class StatisticsViewModelTest {
             assertTrue(minusTwo.snapshot!!.canStepForward)
             assertEquals("2026-03-10", minusTwo.snapshot!!.startDateIso)
             assertEquals("2026-03-16", minusTwo.snapshot!!.endDateIso)
+            assertEquals("2026-03-04" to "2026-03-16", weightRepo.requestedRanges.last())
+            assertEquals("2026-03-10" to "2026-03-16", diaryRepo.mealSlotRequestedRanges.last())
+            assertEquals("2026-03-10" to "2026-03-16", diaryRepo.topFoodsRequestedRanges.last())
 
             // Step forward once -> -1
             vm.nextWindow()
@@ -179,7 +197,49 @@ class StatisticsViewModelTest {
             assertFalse(reset.snapshot!!.canStepForward)
             assertEquals("2026-03-24", reset.snapshot!!.startDateIso)
             assertEquals("2026-03-30", reset.snapshot!!.endDateIso)
+            assertEquals("2026-03-18" to "2026-03-30", weightRepo.requestedRanges.last())
         } finally {
+            collectJob.cancel()
+            vm.cancelAndJoinScope()
+        }
+    }
+
+    @Test
+    fun previousWindow_clampsAtMinOffset_andSelectTimeframeReclampsOffset() = runBlocking {
+        val minWeekOffset = CalculateStatisticsSnapshotUseCase.minWindowOffset(fixedToday, StatisticsTimeframe.WEEK)
+        val minQuarterOffset = CalculateStatisticsSnapshotUseCase.minWindowOffset(fixedToday, StatisticsTimeframe.QUARTER)
+        assertTrue(minWeekOffset < minQuarterOffset)
+
+        val savedStateHandle = SavedStateHandle(
+            mapOf(
+                StatisticsViewModel.STATS_TIMEFRAME_KEY to StatisticsTimeframe.WEEK.name,
+                StatisticsViewModel.STATS_WINDOW_OFFSET_KEY to minWeekOffset,
+            )
+        )
+        val vm = StatisticsViewModel(
+            savedStateHandle = savedStateHandle,
+            diaryRepository = FakeDiaryRepository(),
+            goalRepository = FakeGoalRepository(),
+            weightRepository = FakeWeightRepository(),
+            todayProvider = { fixedToday },
+        )
+        val collectJob = launch(Dispatchers.Main.immediate) { vm.uiState.collect {} }
+        try {
+            val atMinWeek = vm.awaitState { !it.isLoading && it.snapshot != null }
+            assertEquals(minWeekOffset, atMinWeek.windowOffset)
+
+            // Stepping further back at minWindowOffset stays clamped
+            vm.previousWindow()
+            assertEquals(minWeekOffset, savedStateHandle[StatisticsViewModel.STATS_WINDOW_OFFSET_KEY])
+            assertEquals(minWeekOffset, vm.uiState.value.windowOffset)
+
+            // Switching to QUARTER re-clamps effective offset to minQuarterOffset
+            vm.selectTimeframe(StatisticsTimeframe.QUARTER)
+            val reclampedQuarter = vm.awaitState { it.snapshot?.timeframe == StatisticsTimeframe.QUARTER }
+            assertEquals(minQuarterOffset, reclampedQuarter.windowOffset)
+            assertEquals(minQuarterOffset, reclampedQuarter.snapshot!!.windowOffset)
+        } finally {
+            collectJob.cancel()
             vm.cancelAndJoinScope()
         }
     }
@@ -275,16 +335,21 @@ class StatisticsViewModelTest {
             assertNull(empty.avgGoalKcal)
             assertEquals(0, empty.weightTrend.weighInCount)
 
-            // 1. Diary repository emits new food logs
+            // 1. Diary repository emits new food logs (plus out-of-window rows that must be filtered out)
             diaryRepo.summaries.value = listOf(
+                DailyNutritionSummary("2026-03-01", totalKcal = 9999.0, totalProteinG = 100.0, totalCarbsG = 100.0, totalFatG = 100.0, entryCount = 5),
                 DailyNutritionSummary("2026-03-30", totalKcal = 1950.0, totalProteinG = 150.0, totalCarbsG = 195.0, totalFatG = 63.0, entryCount = 3),
             )
-            diaryRepo.mealTotals.value = listOf(
-                MealSlotPeriodTotal(MealSlot.LUNCH, totalKcal = 950.0, entryCount = 2),
-                MealSlotPeriodTotal(MealSlot.DINNER, totalKcal = 1000.0, entryCount = 1),
+            diaryRepo.mealTotalsByDate.value = mapOf(
+                "2026-03-01" to listOf(MealSlotPeriodTotal(MealSlot.BREAKFAST, totalKcal = 5000.0, entryCount = 4)),
+                "2026-03-30" to listOf(
+                    MealSlotPeriodTotal(MealSlot.LUNCH, totalKcal = 950.0, entryCount = 2),
+                    MealSlotPeriodTotal(MealSlot.DINNER, totalKcal = 1000.0, entryCount = 1),
+                ),
             )
-            diaryRepo.topFoods.value = listOf(
-                TopLoggedFoodItem("Chicken Bowl", logCount = 2, totalKcal = 950.0, avgKcal = 475.0),
+            diaryRepo.topFoodsByDate.value = mapOf(
+                "2026-03-01" to listOf(TopLoggedFoodItem("Out Of Window Food", logCount = 9, totalKcal = 9000.0, avgKcal = 1000.0)),
+                "2026-03-30" to listOf(TopLoggedFoodItem("Chicken Bowl", logCount = 2, totalKcal = 950.0, avgKcal = 475.0)),
             )
             diaryRepo.loggedDates.value = listOf("2026-03-30")
 
@@ -346,9 +411,13 @@ class StatisticsViewModelTest {
 
     private class FakeDiaryRepository : DiaryRepository {
         val summaries = MutableStateFlow<List<DailyNutritionSummary>>(emptyList())
-        val mealTotals = MutableStateFlow<List<MealSlotPeriodTotal>>(emptyList())
-        val topFoods = MutableStateFlow<List<TopLoggedFoodItem>>(emptyList())
+        val mealTotalsByDate = MutableStateFlow<Map<String, List<MealSlotPeriodTotal>>>(emptyMap())
+        val topFoodsByDate = MutableStateFlow<Map<String, List<TopLoggedFoodItem>>>(emptyMap())
         val loggedDates = MutableStateFlow<List<String>>(emptyList())
+
+        val summaryRequestedRanges = mutableListOf<Pair<String, String>>()
+        val mealSlotRequestedRanges = mutableListOf<Pair<String, String>>()
+        val topFoodsRequestedRanges = mutableListOf<Pair<String, String>>()
 
         override fun observeLogsForDate(dateIso: String): Flow<List<FoodLogEntry>> = flowOf(emptyList())
 
@@ -358,20 +427,64 @@ class StatisticsViewModelTest {
         override fun observeDailySummariesInRange(
             startDateIso: String,
             endDateIso: String,
-        ): Flow<List<DailyNutritionSummary>> = summaries.map { list ->
-            list.filter { it.dateIso in startDateIso..endDateIso }.sortedBy { it.dateIso }
+        ): Flow<List<DailyNutritionSummary>> {
+            summaryRequestedRanges += startDateIso to endDateIso
+            return summaries.map { list ->
+                list.filter { it.dateIso in startDateIso..endDateIso }.sortedBy { it.dateIso }
+            }
         }
 
         override fun observeMealSlotTotalsInRange(
             startDateIso: String,
             endDateIso: String,
-        ): Flow<List<MealSlotPeriodTotal>> = mealTotals
+        ): Flow<List<MealSlotPeriodTotal>> {
+            mealSlotRequestedRanges += startDateIso to endDateIso
+            return mealTotalsByDate.map { byDate ->
+                byDate.entries
+                    .asSequence()
+                    .filter { (dateIso, _) -> dateIso in startDateIso..endDateIso }
+                    .flatMap { it.value.asSequence() }
+                    .groupBy { it.mealSlot }
+                    .map { (slot, items) ->
+                        MealSlotPeriodTotal(
+                            mealSlot = slot,
+                            totalKcal = items.sumOf { it.totalKcal },
+                            entryCount = items.sumOf { it.entryCount },
+                        )
+                    }
+            }
+        }
 
         override fun observeTopFoodsInRange(
             startDateIso: String,
             endDateIso: String,
             limit: Int,
-        ): Flow<List<TopLoggedFoodItem>> = topFoods.map { it.take(limit) }
+        ): Flow<List<TopLoggedFoodItem>> {
+            topFoodsRequestedRanges += startDateIso to endDateIso
+            return topFoodsByDate.map { byDate ->
+                byDate.entries
+                    .asSequence()
+                    .filter { (dateIso, _) -> dateIso in startDateIso..endDateIso }
+                    .flatMap { it.value.asSequence() }
+                    .groupBy { it.foodName }
+                    .map { (name, items) ->
+                        val count = items.sumOf { it.logCount }
+                        val total = items.sumOf { it.totalKcal }
+                        TopLoggedFoodItem(
+                            foodName = name,
+                            logCount = count,
+                            totalKcal = total,
+                            avgKcal = if (count > 0) total / count else 0.0,
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<TopLoggedFoodItem> { it.logCount }
+                            .thenByDescending { it.totalKcal }
+                            .thenBy { it.foodName }
+                    )
+                    .take(limit)
+            }
+        }
 
         override fun observeLoggedDatesUpTo(endDateIso: String): Flow<List<String>> =
             loggedDates.map { list -> list.filter { it <= endDateIso }.distinct().sortedDescending() }

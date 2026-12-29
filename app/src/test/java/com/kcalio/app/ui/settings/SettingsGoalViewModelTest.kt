@@ -2,14 +2,12 @@ package com.kcalio.app.ui.settings
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.viewModelScope
+import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.ai.EncodedMealImage
 import com.kcalio.app.data.ai.GeminiCloudClient
 import com.kcalio.app.data.ai.GeminiEstimateResult
 import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
-import com.kcalio.app.data.local.security.ApiKeyStatus
-import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
@@ -30,27 +28,19 @@ import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import com.kcalio.app.ui.diary.DiaryViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.junit.rules.TestWatcher
-import org.junit.runner.Description
 import java.io.File
 import java.time.LocalDate
 import kotlin.time.Duration.Companion.seconds
@@ -58,7 +48,7 @@ import kotlin.time.Duration.Companion.seconds
 class SettingsGoalViewModelTest {
 
     @get:Rule
-    val mainDispatcherRule = GoalMainDispatcherRule()
+    val mainDispatcherRule = SettingsMainDispatcherRule()
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -87,7 +77,7 @@ class SettingsGoalViewModelTest {
 
         val vm = SettingsViewModel(
             savedStateHandle = SavedStateHandle(),
-            apiKeyStore = InMemoryApiKeyStore(),
+            apiKeyStore = FakeApiKeyStore(),
             userPreferencesStore = prefsStore,
             geminiCloudClient = NoOpCloudClient(),
             aiUsageRepository = usageRepo,
@@ -98,8 +88,8 @@ class SettingsGoalViewModelTest {
         )
 
         try {
-            // Initially no goal set
-            val initial = vm.awaitState { it.todayDate == today }
+            // Initially no goal set (wait for isLoaded hydration before asserting defaults)
+            val initial = vm.awaitState { it.isLoaded && it.todayDate == today }
             assertNull(initial.activeGoal)
             assertNull(initial.latestWeightKg)
 
@@ -184,10 +174,9 @@ class SettingsGoalViewModelTest {
             val afterInvalid = vm.awaitState { it.goalFeedbackIsError }
             assertTrue(afterInvalid.goalFeedbackMessage!!.contains("above 0"))
             assertEquals(1850, afterInvalid.activeGoal!!.kcalTarget)
-
-            vm.viewModelScope.cancel()
         } finally {
-            dsScope.cancel()
+            vm.cancelAndJoinScope()
+            dsScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -246,10 +235,9 @@ class SettingsGoalViewModelTest {
             assertEquals(1950, savedDiaryGoal.kcalTarget)
             assertEquals(GoalDirection.LOSE, savedDiaryGoal.goalDirection)
             assertTrue(updated.snackbarEvent!!.message.contains("1950"))
-
-            vm.viewModelScope.cancel()
         } finally {
-            dsScope.cancel()
+            vm.cancelAndJoinScope()
+            dsScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -366,6 +354,165 @@ class SettingsGoalViewModelTest {
         assertEquals(180, manualPlan.proteinTargetG)
         assertEquals(260, manualPlan.carbsTargetG)
         assertEquals(70, manualPlan.fatTargetG)
+
+        // TIMEFRAME_PLAN MAINTAIN ignores weightChange/weeks inputs
+        val maintain = evaluateGoalDraft(
+            calculator = calc,
+            mode = GoalMode.TIMEFRAME_PLAN,
+            timeframeDirection = GoalDirection.MAINTAIN,
+            manualDirection = GoalDirection.MAINTAIN,
+            sex = Sex.FEMALE,
+            activityLevel = ActivityLevel.LIGHT,
+            ageRaw = "28",
+            weightRaw = "60",
+            heightRaw = "165",
+            weightChangeRaw = "",
+            weeksRaw = "",
+            manualKcalRaw = "",
+            timeframeCustomMacros = false,
+            manualMacroMode = ManualMacroMode.BALANCED,
+            proteinRaw = "",
+            carbsRaw = "",
+            fatRaw = "",
+            effectiveDate = date,
+        )
+        assertTrue(maintain is GoalDraftEvaluation.Calculated)
+        val maintainPlan = (maintain as GoalDraftEvaluation.Calculated).plan
+        assertEquals(GoalDirection.MAINTAIN, maintainPlan.goalDirection)
+        assertNull(maintainPlan.targetWeightChangeKg)
+        assertNull(maintainPlan.timeframeWeeks)
+
+        // TIMEFRAME_PLAN with custom macros override
+        val timeframeCustom = evaluateGoalDraft(
+            calculator = calc,
+            mode = GoalMode.TIMEFRAME_PLAN,
+            timeframeDirection = GoalDirection.LOSE,
+            manualDirection = GoalDirection.MAINTAIN,
+            sex = Sex.MALE,
+            activityLevel = ActivityLevel.MODERATE,
+            ageRaw = "30",
+            weightRaw = "80",
+            heightRaw = "180",
+            weightChangeRaw = "5",
+            weeksRaw = "10",
+            manualKcalRaw = "",
+            timeframeCustomMacros = true,
+            manualMacroMode = ManualMacroMode.BALANCED,
+            proteinRaw = "170",
+            carbsRaw = "220",
+            fatRaw = "65",
+            effectiveDate = date,
+        )
+        assertTrue(timeframeCustom is GoalDraftEvaluation.Calculated)
+        val tfCustomPlan = (timeframeCustom as GoalDraftEvaluation.Calculated).plan
+        assertEquals(170, tfCustomPlan.proteinTargetG)
+        assertEquals(220, tfCustomPlan.carbsTargetG)
+        assertEquals(65, tfCustomPlan.fatTargetG)
+
+        // InvalidBodyMetrics
+        val invalidBody = evaluateGoalDraft(
+            calculator = calc,
+            mode = GoalMode.TIMEFRAME_PLAN,
+            timeframeDirection = GoalDirection.MAINTAIN,
+            manualDirection = GoalDirection.MAINTAIN,
+            sex = Sex.MALE,
+            activityLevel = ActivityLevel.MODERATE,
+            ageRaw = "abc",
+            weightRaw = "80",
+            heightRaw = "180",
+            weightChangeRaw = "",
+            weeksRaw = "",
+            manualKcalRaw = "",
+            timeframeCustomMacros = false,
+            manualMacroMode = ManualMacroMode.BALANCED,
+            proteinRaw = "",
+            carbsRaw = "",
+            fatRaw = "",
+            effectiveDate = date,
+        )
+        assertEquals(
+            GoalDraftEvaluation.ValidationFailed(GoalValidationError.InvalidBodyMetrics),
+            invalidBody,
+        )
+
+        // InvalidTimeframeParameters
+        val invalidTimeframe = evaluateGoalDraft(
+            calculator = calc,
+            mode = GoalMode.TIMEFRAME_PLAN,
+            timeframeDirection = GoalDirection.LOSE,
+            manualDirection = GoalDirection.MAINTAIN,
+            sex = Sex.MALE,
+            activityLevel = ActivityLevel.MODERATE,
+            ageRaw = "30",
+            weightRaw = "80",
+            heightRaw = "180",
+            weightChangeRaw = "NaN",
+            weeksRaw = "10",
+            manualKcalRaw = "",
+            timeframeCustomMacros = false,
+            manualMacroMode = ManualMacroMode.BALANCED,
+            proteinRaw = "",
+            carbsRaw = "",
+            fatRaw = "",
+            effectiveDate = date,
+        )
+        assertEquals(
+            GoalDraftEvaluation.ValidationFailed(GoalValidationError.InvalidTimeframeParameters),
+            invalidTimeframe,
+        )
+
+        // MANUAL HIGH_PROTEIN preset
+        val manualHp = evaluateGoalDraft(
+            calculator = calc,
+            mode = GoalMode.MANUAL,
+            timeframeDirection = GoalDirection.LOSE,
+            manualDirection = GoalDirection.LOSE,
+            sex = Sex.MALE,
+            activityLevel = ActivityLevel.MODERATE,
+            ageRaw = "",
+            weightRaw = "",
+            heightRaw = "",
+            weightChangeRaw = "",
+            weeksRaw = "",
+            manualKcalRaw = "2000",
+            timeframeCustomMacros = false,
+            manualMacroMode = ManualMacroMode.HIGH_PROTEIN,
+            proteinRaw = "",
+            carbsRaw = "",
+            fatRaw = "",
+            effectiveDate = date,
+        )
+        assertTrue(manualHp is GoalDraftEvaluation.Calculated)
+        val hpPlan = (manualHp as GoalDraftEvaluation.Calculated).plan
+        assertEquals(175, hpPlan.proteinTargetG)
+        assertEquals(175, hpPlan.carbsTargetG)
+        assertEquals(67, hpPlan.fatTargetG)
+
+        // MANUAL invalid CUSTOM macros
+        val invalidCustom = evaluateGoalDraft(
+            calculator = calc,
+            mode = GoalMode.MANUAL,
+            timeframeDirection = GoalDirection.LOSE,
+            manualDirection = GoalDirection.MAINTAIN,
+            sex = Sex.MALE,
+            activityLevel = ActivityLevel.MODERATE,
+            ageRaw = "",
+            weightRaw = "",
+            heightRaw = "",
+            weightChangeRaw = "",
+            weeksRaw = "",
+            manualKcalRaw = "2000",
+            timeframeCustomMacros = false,
+            manualMacroMode = ManualMacroMode.CUSTOM,
+            proteinRaw = "-10",
+            carbsRaw = "200",
+            fatRaw = "60",
+            effectiveDate = date,
+        )
+        assertEquals(
+            GoalDraftEvaluation.ValidationFailed(GoalValidationError.InvalidMacros),
+            invalidCustom,
+        )
     }
 
     @Test
@@ -391,6 +538,11 @@ class SettingsGoalViewModelTest {
 
         assertTrue(isValidWeightChangeInput("0.5"))
         assertTrue(isValidWeightChangeInput("5,0"))
+        assertTrue(isValidWeightChangeInput("1e9"))
+        assertFalse(isValidWeightChangeInput("1000000001"))
+        assertFalse(isValidWeightChangeInput("NaN"))
+        assertFalse(isValidWeightChangeInput("Infinity"))
+        assertFalse(isValidWeightChangeInput("-Infinity"))
         assertFalse(isValidWeightChangeInput("0"))
         assertFalse(isValidWeightChangeInput("-2"))
 
@@ -404,23 +556,6 @@ class SettingsGoalViewModelTest {
         predicate: (SettingsUiState) -> Boolean,
     ): SettingsUiState = withTimeout(3.seconds) {
         uiState.first(predicate)
-    }
-
-    private class InMemoryApiKeyStore : ApiKeyStore {
-        private val _status = MutableStateFlow(ApiKeyStatus())
-        override val status: StateFlow<ApiKeyStatus> = _status
-        private var key: String? = null
-        override suspend fun getApiKey(): String? = key
-        override suspend fun hasApiKey(): Boolean = !key.isNullOrBlank()
-        override suspend fun saveApiKey(rawKey: String) {
-            key = rawKey
-            _status.value = ApiKeyStatus(isConfigured = true, maskedPreview = "••••1234")
-        }
-
-        override suspend fun clearApiKey() {
-            key = null
-            _status.value = ApiKeyStatus()
-        }
     }
 
     private class NoOpCloudClient : GeminiCloudClient {
@@ -438,17 +573,5 @@ class SettingsGoalViewModelTest {
         ): GeminiEstimateResult {
             error("Not used in goal test")
         }
-    }
-}
-
-@OptIn(ExperimentalCoroutinesApi::class)
-class GoalMainDispatcherRule : TestWatcher() {
-    private val dispatcher = UnconfinedTestDispatcher()
-    override fun starting(description: Description) {
-        Dispatchers.setMain(dispatcher)
-    }
-
-    override fun finished(description: Description) {
-        Dispatchers.resetMain()
     }
 }

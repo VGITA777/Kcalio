@@ -1,19 +1,27 @@
 package com.kcalio.app.data.local.preferences
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.kcalio.app.domain.model.ActivityLevel
 import com.kcalio.app.domain.model.AiModelValidation
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.Sex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -26,19 +34,17 @@ class UserPreferencesAiTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private fun createStore(scope: CoroutineScope, fileName: String = "prefs.preferences_pb"): UserPreferencesStore {
-        val dataStore = PreferenceDataStoreFactory.create(
+    private fun createDataStore(scope: CoroutineScope, fileName: String = "prefs.preferences_pb") =
+        PreferenceDataStoreFactory.create(
             scope = scope,
-            produceFile = { File(tempFolder.root, fileName) },
+            produceFile = { File(tempFolder.newFolder(), fileName) },
         )
-        return UserPreferencesStore(dataStore)
-    }
 
     @Test
-    fun defaultsUseGeminiHeliumAndGroundingDisabled() = runBlocking {
+    fun defaultsUseGeminiHeliumGroundingDisabledAndAutoRouting() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val store = createStore(scope)
+            val store = UserPreferencesStore(createDataStore(scope))
             val prefs = store.getAiPreferences()
             assertEquals(
                 AiPreferences(
@@ -46,12 +52,69 @@ class UserPreferencesAiTest {
                     useCustomModel = false,
                     customModelId = "",
                     googleSearchGroundingEnabled = false,
+                    routingMode = AiRoutingMode.AUTO,
                 ),
                 prefs,
             )
             assertEquals("gemini-helium", prefs.activeModelId)
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun setAiRoutingMode_persistsAllEnumValues() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = UserPreferencesStore(createDataStore(scope))
+            for (mode in AiRoutingMode.entries) {
+                store.setAiRoutingMode(mode)
+                assertEquals(mode, store.getAiPreferences().routingMode)
+                assertEquals(mode, store.aiPreferences.first().routingMode)
+            }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun legacyPresetModelIdAndCorruptedValuesFallBackSafely() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore = createDataStore(scope)
+            val store = UserPreferencesStore(dataStore)
+
+            // 1. Legacy preset modelId string resolves to matching GeminiModelPreset (UserPreferencesStore.kt:75)
+            dataStore.edit { prefs ->
+                prefs[stringPreferencesKey("ai_model_preset")] = GeminiModelPreset.GEMINI_3_6_FLASH.modelId
+            }
+            assertEquals(GeminiModelPreset.GEMINI_3_6_FLASH, store.getAiPreferences().selectedPreset)
+
+            // 2. Corrupted enum / invalid custom model ID fall back safely (UserPreferencesStore.kt:80)
+            dataStore.edit { prefs ->
+                prefs[stringPreferencesKey("ai_model_preset")] = "NOT_A_REAL_PRESET"
+                prefs[booleanPreferencesKey("ai_use_custom_model")] = true
+                prefs[stringPreferencesKey("ai_custom_model_id")] = "../evil-model"
+                prefs[stringPreferencesKey("ai_routing_mode")] = "BOGUS_MODE"
+                prefs[stringPreferencesKey("sex")] = "UNKNOWN_SEX"
+                prefs[intPreferencesKey("age_years")] = 999
+                prefs[doublePreferencesKey("height_cm")] = Double.NaN
+                prefs[stringPreferencesKey("activity_level")] = "HYPER"
+            }
+            val aiPrefs = store.getAiPreferences()
+            assertEquals(GeminiModelPreset.GEMINI_HELIUM, aiPrefs.selectedPreset)
+            assertFalse(aiPrefs.useCustomModel)
+            assertEquals("", aiPrefs.customModelId)
+            assertEquals(AiRoutingMode.AUTO, aiPrefs.routingMode)
+            assertEquals("gemini-helium", aiPrefs.activeModelId)
+
+            val profile = store.getProfilePreferences()
+            assertNull(profile.sex)
+            assertNull(profile.ageYears)
+            assertNull(profile.heightCm)
+            assertNull(profile.activityLevel)
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
@@ -59,7 +122,7 @@ class UserPreferencesAiTest {
     fun presetSelectionAndCustomModelSwitchActiveModelId() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val store = createStore(scope)
+            val store = UserPreferencesStore(createDataStore(scope))
 
             store.selectPresetModel(GeminiModelPreset.GEMINI_3_5_FLASH_LITE)
             var prefs = store.aiPreferences.first()
@@ -85,7 +148,7 @@ class UserPreferencesAiTest {
             assertFalse(prefs.useCustomModel)
             assertEquals("gemini-helium", prefs.activeModelId)
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
@@ -93,7 +156,7 @@ class UserPreferencesAiTest {
     fun customModelValidationRejectsUnsafeAndMalformedIds() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val store = createStore(scope)
+            val store = UserPreferencesStore(createDataStore(scope))
             store.selectPresetModel(GeminiModelPreset.GEMINI_3_6_FLASH)
 
             val invalidIds = listOf(
@@ -130,7 +193,46 @@ class UserPreferencesAiTest {
             store.setCustomModel(maxValid)
             assertEquals(maxValid, store.getAiPreferences().activeModelId)
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun updateProfilePreferences_enforcesAgeAndHeightBoundsAndRejectsNonFinite() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = UserPreferencesStore(createDataStore(scope))
+
+            // Boundary valid values: age 1..120, height 50.0..300.0
+            store.updateProfilePreferences(Sex.MALE, ageYears = 1, heightCm = 50.0, activityLevel = ActivityLevel.SEDENTARY)
+            assertEquals(1, store.getProfilePreferences().ageYears)
+            assertEquals(50.0, store.getProfilePreferences().heightCm!!, 1e-6)
+
+            store.updateProfilePreferences(Sex.FEMALE, ageYears = 120, heightCm = 300.0, activityLevel = ActivityLevel.ACTIVE)
+            assertEquals(120, store.getProfilePreferences().ageYears)
+            assertEquals(300.0, store.getProfilePreferences().heightCm!!, 1e-6)
+
+            val invalidAges = listOf(0, -1, 121)
+            for (badAge in invalidAges) {
+                try {
+                    store.updateProfilePreferences(Sex.FEMALE, badAge, 170.0, ActivityLevel.MODERATE)
+                    fail("Expected IllegalArgumentException for ageYears=$badAge")
+                } catch (_: IllegalArgumentException) {
+                    // Expected
+                }
+            }
+
+            val invalidHeights = listOf(49.99, 300.01, -10.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)
+            for (badHeight in invalidHeights) {
+                try {
+                    store.updateProfilePreferences(Sex.FEMALE, 30, badHeight, ActivityLevel.MODERATE)
+                    fail("Expected IllegalArgumentException for heightCm=$badHeight")
+                } catch (_: IllegalArgumentException) {
+                    // Expected
+                }
+            }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
@@ -138,7 +240,7 @@ class UserPreferencesAiTest {
     fun groundingToggleAndProfilePreferencesCoexistIndependently() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val store = createStore(scope)
+            val store = UserPreferencesStore(createDataStore(scope))
 
             store.updateProfilePreferences(
                 sex = Sex.FEMALE,
@@ -164,7 +266,7 @@ class UserPreferencesAiTest {
             assertFalse(store.getAiPreferences().googleSearchGroundingEnabled)
             assertEquals("gemini-helium", store.getAiPreferences().activeModelId)
         } finally {
-            scope.cancel()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 }

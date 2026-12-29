@@ -58,6 +58,8 @@ class PortionUnitNormalizerTest {
     fun normalizeUnitLabel_stripsIsolatedLeadingCountsAndPreservesCustomUnits() {
         assertEquals("slice", PortionUnitNormalizer.normalizeUnitLabel("2 slices"))
         assertEquals("cup", PortionUnitNormalizer.normalizeUnitLabel("1.5 cups"))
+        assertEquals("cup", PortionUnitNormalizer.normalizeUnitLabel("2 / 3 cups"))
+        assertEquals("2 / 3", PortionUnitNormalizer.normalizeUnitLabel("2 / 3"))
         assertEquals("plate", PortionUnitNormalizer.normalizeUnitLabel("  Plates  "))
         assertEquals("glass", PortionUnitNormalizer.normalizeUnitLabel("glasses"))
         assertEquals("glass", PortionUnitNormalizer.normalizeUnitLabel("glass"))
@@ -202,6 +204,8 @@ class PortionUnitNormalizerTest {
         assertThrows(IllegalArgumentException::class.java) { ValidationGuards.requireNonGramUnitLabel("cup\u0000") }
         assertThrows(IllegalArgumentException::class.java) { ValidationGuards.requireNonGramUnitLabel("0.5") }
         assertThrows(IllegalArgumentException::class.java) { ValidationGuards.requireNonGramUnitLabel("1/2") }
+        assertThrows(IllegalArgumentException::class.java) { ValidationGuards.requireNonGramUnitLabel("2 / 3") }
+        assertThrows(IllegalArgumentException::class.java) { ValidationGuards.requireNonGramUnitLabel("3 / 4") }
 
         val valid = ValidationGuards.requirePortionList(
             listOf(
@@ -328,5 +332,128 @@ class PortionUnitNormalizerTest {
         assertEquals(2.0, scaledModified.servingQuantity!!, 1e-9)
         assertEquals("piece", scaledModified.servingUnit)
         assertEquals(288.0, scaledModified.kcal, 1e-9)
+
+        // Guard branches: invalid newGrams return this unchanged
+        listOf(
+            0.0,
+            -10.0,
+            Double.NaN,
+            Double.POSITIVE_INFINITY,
+            Double.NEGATIVE_INFINITY,
+            ValidationGuards.MAX_DOMAIN_REAL + 1.0,
+        ).forEach { badGrams ->
+            assertEquals("Expected unchanged for badGrams=$badGrams", doubled, doubled.withUpdatedPortion(2.0, "piece", badGrams))
+            assertEquals("Expected unchanged for gram badGrams=$badGrams", doubled, doubled.withUpdatedPortion(100.0, "g", badGrams))
+        }
+
+        // Guard branches: invalid quantity on non-gram unit returns this unchanged
+        listOf(
+            0.0,
+            -2.0,
+            Double.NaN,
+            Double.POSITIVE_INFINITY,
+            Double.NEGATIVE_INFINITY,
+            ValidationGuards.MAX_DOMAIN_REAL + 1.0,
+        ).forEach { badQty ->
+            assertEquals("Expected unchanged for badQty=$badQty", doubled, doubled.withUpdatedPortion(badQty, "piece", 100.0))
+        }
+
+        // Guard branch: blank / whitespace unit returns this unchanged
+        listOf("", "   \t\n ").forEach { blankUnit ->
+            assertEquals("Expected unchanged for blankUnit='$blankUnit'", doubled, doubled.withUpdatedPortion(2.0, blankUnit, 100.0))
+        }
+
+        // Guard branch: gram unit ignores quantity and still clears servingQuantity/servingUnit
+        val gramIgnoresQty = doubled.withUpdatedPortion(quantity = Double.NaN, unit = "grams", newGrams = 100.0)
+        assertNull(gramIgnoresQty.servingQuantity)
+        assertNull(gramIgnoresQty.servingUnit)
+        assertEquals(100.0, gramIgnoresQty.estimatedGrams, 1e-9)
+
+        // Guard branch: macro-scaling overflow on non-gram and gram units returns this unchanged
+        val highCalItem = ReviewMealItem(
+            localId = "high-cal",
+            name = "Extreme Density",
+            estimatedGrams = 1.0,
+            kcal = ValidationGuards.MAX_DOMAIN_REAL / 2.0,
+            proteinG = 0.0,
+            carbsG = 0.0,
+            fatG = 0.0,
+            servingQuantity = 1.0,
+            servingUnit = "scoop",
+        )
+        assertEquals(highCalItem, highCalItem.withUpdatedPortion(quantity = 3.0, unit = "scoops", newGrams = 3.0))
+        assertEquals(highCalItem, highCalItem.withUpdatedPortion(quantity = 3.0, unit = "g", newGrams = 3.0))
+
+        // Guard branch: unmodified catalog macro overflow returns this unchanged
+        val highCalCatalog = ReviewMealItem(
+            localId = "high-cat",
+            name = "Extreme Catalog Density",
+            estimatedGrams = 100.0,
+            kcal = ValidationGuards.MAX_DOMAIN_REAL,
+            proteinG = 0.0,
+            carbsG = 0.0,
+            fatG = 0.0,
+            catalogMatch = CatalogMatchSnapshot(
+                catalogFoodId = 10L,
+                originalName = "Extreme Catalog Density",
+                kcalPer100g = ValidationGuards.MAX_DOMAIN_REAL,
+                proteinPer100g = 0.0,
+                carbsPer100g = 0.0,
+                fatPer100g = 0.0,
+            ),
+            servingQuantity = 1.0,
+            servingUnit = "serving",
+        )
+        assertEquals(highCalCatalog, highCalCatalog.withUpdatedPortion(quantity = 2.0, unit = "servings", newGrams = 200.0))
+        assertEquals(highCalCatalog, highCalCatalog.withUpdatedPortion(quantity = 200.0, unit = "g", newGrams = 200.0))
+    }
+
+    @Test
+    fun legacyServingToPortions_handlesAllFallbackAndGuardBranches() {
+        // Non-finite or sub-0.1g -> empty
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("1 slice", 0.05))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("1 slice", 0.0))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("1 slice", -10.0))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("1 slice", Double.NaN))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("1 slice", Double.POSITIVE_INFINITY))
+
+        // Exceeds MAX_DOMAIN_REAL -> empty
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("100g", ValidationGuards.MAX_DOMAIN_REAL + 1.0))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("1 bowl", ValidationGuards.MAX_DOMAIN_REAL + 1.0))
+
+        // Parseable non-gram serving label
+        val slices = legacyServingToPortions("2 slices", 100.0)
+        assertEquals(1, slices.size)
+        assertEquals("slice", slices[0].unitLabel)
+        assertEquals(50.0, slices[0].gramsPerUnit, 1e-9)
+        assertEquals(2.0, slices[0].defaultQuantity, 1e-9)
+        assertEquals(0, slices[0].sortOrder)
+
+        // Parseable label where perUnit < 0.1 falls back to "serving"
+        val subMinPerUnit = legacyServingToPortions("20 pinches", 1.0)
+        assertEquals(1, subMinPerUnit.size)
+        assertEquals("serving", subMinPerUnit[0].unitLabel)
+        assertEquals(1.0, subMinPerUnit[0].gramsPerUnit, 1e-9)
+        assertEquals(1.0, subMinPerUnit[0].defaultQuantity, 1e-9)
+
+        // Blank or "100g" at ~100g -> empty (default universal gram)
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("", 100.0))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("   ", 100.0))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("100g", 100.0))
+        assertEquals(emptyList<FoodPortion>(), legacyServingToPortions("100G", 100.005))
+
+        // "100g" with non-100g weight -> fallback to "serving"
+        val nonHundredGram = legacyServingToPortions("100g", 150.0)
+        assertEquals(1, nonHundredGram.size)
+        assertEquals("serving", nonHundredGram[0].unitLabel)
+        assertEquals(150.0, nonHundredGram[0].gramsPerUnit, 1e-9)
+        assertEquals(1.0, nonHundredGram[0].defaultQuantity, 1e-9)
+
+        // Unparseable label with non-100g -> fallback to "serving"
+        val blankNonHundred = legacyServingToPortions("   ", 250.0)
+        assertEquals(1, blankNonHundred.size)
+        assertEquals("serving", blankNonHundred[0].unitLabel)
+        assertEquals(250.0, blankNonHundred[0].gramsPerUnit, 1e-9)
+        assertEquals(1.0, blankNonHundred[0].defaultQuantity, 1e-9)
     }
 }

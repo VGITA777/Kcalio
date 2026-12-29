@@ -1,6 +1,7 @@
 package com.kcalio.app.domain.usecase
 
 import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
 import com.kcalio.app.data.local.Fts5QuerySanitizer
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
@@ -199,7 +200,7 @@ class ConfirmAiMealLogUseCaseTest {
     }
 
     @Test
-    fun rejectsGramsBelowMinServingWhenSaveToMyFoodsIsTrue_andRollsBackOnInvalidItem() = runBlocking {
+    fun rejectsInvalidItemsBeforeTransaction_andAllowsSubMinGramsWithoutSaveToMyFoods() = runBlocking {
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         var clockMs = 1_700_000_000_000L
         val useCase = ConfirmAiMealLogUseCase(userDb, nowEpochMs = { ++clockMs })
@@ -255,7 +256,7 @@ class ConfirmAiMealLogUseCaseTest {
             }
 
             // 4. Multi-item batch with valid item 1 (saveToMyFoods = true) and invalid item 2
-            //    must roll back completely with zero partial writes
+            //    fails pre-transaction validation (before withWriteTransaction) with zero writes
             val validFirstItem = ReviewMealItem(
                 localId = "valid-1",
                 included = true,
@@ -293,12 +294,212 @@ class ConfirmAiMealLogUseCaseTest {
             assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
 
-            // 5. Sub-0.1g item WITHOUT saveToMyFoods IS valid (> 0.0) under §6.3
+            // 5. originEngine = MANUAL or CATALOG rejected on non-catalog-matched items
+            listOf(AiSource.MANUAL, AiSource.CATALOG).forEach { badEngine ->
+                try {
+                    useCase(
+                        logDate,
+                        MealSlot.LUNCH,
+                        listOf(validFirstItem.copy(originEngine = badEngine, saveToMyFoods = false)),
+                    )
+                    fail("Expected IllegalArgumentException for originEngine=$badEngine")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+            }
+
+            // 6. catalogFoodId <= 0 rejected for unmodified catalog match
+            listOf(0L, -1L).forEach { badId ->
+                val badCatalogItem = ReviewMealItem(
+                    localId = "bad-cat-$badId",
+                    included = true,
+                    name = "Bad Catalog",
+                    estimatedGrams = 100.0,
+                    kcal = 100.0,
+                    proteinG = 5.0,
+                    carbsG = 10.0,
+                    fatG = 3.0,
+                    originEngine = AiSource.CLOUD_BYOK,
+                    catalogMatch = CatalogMatchSnapshot(
+                        catalogFoodId = badId,
+                        originalName = "Bad Catalog",
+                        kcalPer100g = 100.0,
+                        proteinPer100g = 5.0,
+                        carbsPer100g = 10.0,
+                        fatPer100g = 3.0,
+                    ),
+                )
+                try {
+                    useCase(logDate, MealSlot.LUNCH, listOf(badCatalogItem))
+                    fail("Expected IllegalArgumentException for catalogFoodId=$badId")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+            }
+
+            // 7. NUL character in assumptions rejected
+            try {
+                useCase(
+                    logDate,
+                    MealSlot.LUNCH,
+                    listOf(validFirstItem.copy(assumptions = "bad\u0000note", saveToMyFoods = false)),
+                )
+                fail("Expected IllegalArgumentException for NUL in assumptions")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+
+            // 8. Sub-0.1g item WITHOUT saveToMyFoods IS valid (> 0.0) under §6.3
             val validPinch = subMinServingItem.copy(saveToMyFoods = false)
             val ids = useCase(logDate, MealSlot.SNACKS, listOf(validPinch))
             assertEquals(1, ids.size)
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
             assertEquals(0L, userDb.countFoodLogPortionViolations())
+        } finally {
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun inTransactionSqliteFailure_rollsBackPriorInsertedLogsSourcesAndCustomFoods() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val useCase = ConfirmAiMealLogUseCase(userDb, nowEpochMs = { ++clockMs })
+        val logDate = LocalDate.of(2026, 11, 8)
+
+        try {
+            userDb.useWriterConnection { conn ->
+                conn.usePrepared(
+                    """
+                    CREATE TEMP TRIGGER force_confirm_rollback
+                    BEFORE INSERT ON food_logs
+                    WHEN NEW.food_name = 'TRIGGER_ROLLBACK'
+                    BEGIN
+                        SELECT RAISE(ABORT, 'forced tx failure');
+                    END;
+                    """.trimIndent()
+                ) { it.step() }
+            }
+
+            val catalogFirst = ReviewMealItem(
+                localId = "tx-cat-1",
+                included = true,
+                name = "Bananas, raw",
+                estimatedGrams = 100.0,
+                kcal = 89.0,
+                proteinG = 1.09,
+                carbsG = 22.84,
+                fatG = 0.33,
+                originEngine = AiSource.CLOUD_BYOK,
+                catalogMatch = CatalogMatchSnapshot(
+                    catalogFoodId = 173944L,
+                    originalName = "Bananas, raw",
+                    kcalPer100g = 89.0,
+                    proteinPer100g = 1.09,
+                    carbsPer100g = 22.84,
+                    fatPer100g = 0.33,
+                ),
+            )
+            val savedCustomSecond = ReviewMealItem(
+                localId = "tx-cust-2",
+                included = true,
+                name = "Homemade Shake",
+                estimatedGrams = 300.0,
+                kcal = 320.0,
+                proteinG = 28.0,
+                carbsG = 32.0,
+                fatG = 8.0,
+                originEngine = AiSource.CLOUD_BYOK,
+                saveToMyFoods = true,
+                servingQuantity = 1.0,
+                servingUnit = "glass",
+            )
+            val failingThird = ReviewMealItem(
+                localId = "tx-fail-3",
+                included = true,
+                name = "TRIGGER_ROLLBACK",
+                estimatedGrams = 100.0,
+                kcal = 150.0,
+                proteinG = 10.0,
+                carbsG = 15.0,
+                fatG = 5.0,
+                originEngine = AiSource.CLOUD_BYOK,
+            )
+
+            try {
+                useCase(logDate, MealSlot.BREAKFAST, listOf(catalogFirst, savedCustomSecond, failingThird))
+                fail("Expected SQLite abort exception from temporary trigger")
+            } catch (e: Exception) {
+                assertTrue(
+                    "Expected forced tx failure message, got: ${e.message}",
+                    e.message?.contains("forced tx failure") == true,
+                )
+            }
+
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_catalog_sources"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_custom_sources"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
+        } finally {
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun buildCustomFoodPortions_skipsInvalidDuplicateAndGramExtraPortions() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val useCase = ConfirmAiMealLogUseCase(userDb, nowEpochMs = { ++clockMs })
+        val logDate = LocalDate.of(2026, 11, 9)
+
+        try {
+            val itemWithMixedExtraPortions = ReviewMealItem(
+                localId = "mixed-extra",
+                included = true,
+                name = "Custom Granola",
+                estimatedGrams = 60.0,
+                kcal = 270.0,
+                proteinG = 6.0,
+                carbsG = 40.0,
+                fatG = 9.0,
+                originEngine = AiSource.CLOUD_BYOK,
+                catalogMatch = CatalogMatchSnapshot(
+                    catalogFoodId = 50001L,
+                    originalName = "Granola",
+                    kcalPer100g = 450.0,
+                    proteinPer100g = 10.0,
+                    carbsPer100g = 66.0,
+                    fatPer100g = 15.0,
+                    portions = listOf(
+                        FoodPortion(unitLabel = "   ", gramsPerUnit = 30.0, defaultQuantity = 1.0, sortOrder = 0),
+                        FoodPortion(unitLabel = "bad\u0000unit", gramsPerUnit = 30.0, defaultQuantity = 1.0, sortOrder = 1),
+                        FoodPortion(unitLabel = "grams", gramsPerUnit = 1.0, defaultQuantity = 50.0, sortOrder = 2),
+                        FoodPortion(unitLabel = "pinch", gramsPerUnit = 0.05, defaultQuantity = 1.0, sortOrder = 3),
+                        FoodPortion(unitLabel = "nanUnit", gramsPerUnit = Double.NaN, defaultQuantity = 1.0, sortOrder = 4),
+                        FoodPortion(unitLabel = "hugeUnit", gramsPerUnit = 1_000_000_001.0, defaultQuantity = 1.0, sortOrder = 5),
+                        FoodPortion(unitLabel = "zeroQty", gramsPerUnit = 25.0, defaultQuantity = 0.0, sortOrder = 6),
+                        FoodPortion(unitLabel = "infQty", gramsPerUnit = 25.0, defaultQuantity = Double.POSITIVE_INFINITY, sortOrder = 7),
+                        FoodPortion(unitLabel = "CUPS", gramsPerUnit = 60.0, defaultQuantity = 1.0, sortOrder = 8), // dup of primary "cup"
+                        FoodPortion(unitLabel = "bowl", gramsPerUnit = 120.0, defaultQuantity = 1.0, sortOrder = 9), // valid
+                        FoodPortion(unitLabel = "bowls", gramsPerUnit = 150.0, defaultQuantity = 1.0, sortOrder = 10), // dup of "bowl"
+                    ),
+                ),
+                isModifiedFromCatalog = true,
+                saveToMyFoods = true,
+                servingQuantity = 1.0,
+                servingUnit = "cup",
+            )
+
+            val insertedIds = useCase(logDate, MealSlot.BREAKFAST, listOf(itemWithMixedExtraPortions))
+            val log = RoomDiaryRepository(userDb).observeLogsForDate(logDate.toString()).first().single { it.id == insertedIds.single() }
+            val savedPortions = userDb.customFoodDao().getPortionsForFood(log.customFoodId!!)
+
+            assertEquals(listOf("cup", "bowl"), savedPortions.map { it.unitLabel })
+            assertEquals(listOf(0, 1), savedPortions.map { it.sortOrder })
+            assertEquals(60.0, savedPortions[0].gramsPerUnit, 1e-9)
+            assertEquals(120.0, savedPortions[1].gramsPerUnit, 1e-9)
         } finally {
             userDb.close()
         }

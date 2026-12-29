@@ -2,6 +2,14 @@ package com.kcalio.app.domain.model
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
+import com.kcalio.app.ui.theme.BotanicalSageDarkColorScheme
+import com.kcalio.app.ui.theme.BotanicalSageLightColorScheme
+import com.kcalio.app.ui.theme.CoastalSlateDarkColorScheme
+import com.kcalio.app.ui.theme.CoastalSlateLightColorScheme
+import com.kcalio.app.ui.theme.PlumOrchardDarkColorScheme
+import com.kcalio.app.ui.theme.PlumOrchardLightColorScheme
+import com.kcalio.app.ui.theme.TerracottaHarvestDarkColorScheme
+import com.kcalio.app.ui.theme.TerracottaHarvestLightColorScheme
 import com.kcalio.app.ui.theme.resolveKcalioColorScheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,7 +18,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -62,28 +69,44 @@ class ThemePreferencesTest {
     }
 
     @Test
-    fun resolveKcalioColorScheme_providesDistinctLightAndDarkSchemesForEveryCuratedPalette() {
-        val curated = listOf(
-            AppColorPalette.BOTANICAL_SAGE,
-            AppColorPalette.TERRACOTTA_HARVEST,
-            AppColorPalette.COASTAL_SLATE,
-            AppColorPalette.PLUM_ORCHARD,
+    fun resolveKcalioColorScheme_matchesExpectedSchemesAndFallsBackForDynamicWithoutContext() {
+        val expectedSchemes = listOf(
+            Triple(AppColorPalette.BOTANICAL_SAGE, BotanicalSageLightColorScheme, BotanicalSageDarkColorScheme),
+            Triple(AppColorPalette.TERRACOTTA_HARVEST, TerracottaHarvestLightColorScheme, TerracottaHarvestDarkColorScheme),
+            Triple(AppColorPalette.COASTAL_SLATE, CoastalSlateLightColorScheme, CoastalSlateDarkColorScheme),
+            Triple(AppColorPalette.PLUM_ORCHARD, PlumOrchardLightColorScheme, PlumOrchardDarkColorScheme),
         )
-        val lightPrimaries = curated.map { palette ->
-            resolveKcalioColorScheme(palette = palette, darkTheme = false, context = null).primary
-        }
-        val darkPrimaries = curated.map { palette ->
-            resolveKcalioColorScheme(palette = palette, darkTheme = true, context = null).primary
-        }
-        assertEquals(curated.size, lightPrimaries.toSet().size)
-        assertEquals(curated.size, darkPrimaries.toSet().size)
 
-        curated.forEach { palette ->
+        expectedSchemes.forEach { (palette, expectedLight, expectedDark) ->
             val light = resolveKcalioColorScheme(palette = palette, darkTheme = false, context = null)
             val dark = resolveKcalioColorScheme(palette = palette, darkTheme = true, context = null)
-            assertNotEquals(light.surface, dark.surface)
-            assertNotEquals(light.primary, dark.primary)
+
+            assertEquals("$palette light primary", expectedLight.primary, light.primary)
+            assertEquals("$palette light surface", expectedLight.surface, light.surface)
+            assertEquals("$palette light primaryContainer", expectedLight.primaryContainer, light.primaryContainer)
+            assertEquals("$palette light tertiary", expectedLight.tertiary, light.tertiary)
+
+            assertEquals("$palette dark primary", expectedDark.primary, dark.primary)
+            assertEquals("$palette dark surface", expectedDark.surface, dark.surface)
+            assertEquals("$palette dark primaryContainer", expectedDark.primaryContainer, dark.primaryContainer)
+            assertEquals("$palette dark tertiary", expectedDark.tertiary, dark.tertiary)
         }
+
+        // DYNAMIC with context == null falls back to Botanical Sage (Theme.kt:48-54)
+        val dynamicLightFallback = resolveKcalioColorScheme(
+            palette = AppColorPalette.DYNAMIC,
+            darkTheme = false,
+            context = null,
+        )
+        val dynamicDarkFallback = resolveKcalioColorScheme(
+            palette = AppColorPalette.DYNAMIC,
+            darkTheme = true,
+            context = null,
+        )
+        assertEquals(BotanicalSageLightColorScheme.primary, dynamicLightFallback.primary)
+        assertEquals(BotanicalSageLightColorScheme.surface, dynamicLightFallback.surface)
+        assertEquals(BotanicalSageDarkColorScheme.primary, dynamicDarkFallback.primary)
+        assertEquals(BotanicalSageDarkColorScheme.surface, dynamicDarkFallback.surface)
     }
 
     @Test

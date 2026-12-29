@@ -1,6 +1,5 @@
 package com.kcalio.app
 
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -20,24 +19,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.viewmodel.ViewModelStoreProvider
-import androidx.navigation3.runtime.NavBackStack
-import androidx.navigation3.runtime.NavEntry
-import androidx.navigation3.runtime.NavKey
-import com.kcalio.app.domain.model.CalorieAdherenceStatus
-import com.kcalio.app.domain.model.CalorieBucketPoint
 import com.kcalio.app.ui.components.WindowBreakpoints
-import com.kcalio.app.ui.navigation.AppNavigationState
-import com.kcalio.app.ui.navigation.AppNavigator
-import com.kcalio.app.ui.navigation.Route
-import com.kcalio.app.ui.statistics.charts.ChartPlotBounds
 import com.kcalio.app.ui.statistics.charts.chartAccessibilitySemantics
 import com.kcalio.app.ui.statistics.charts.chartScrubGestures
-import com.kcalio.app.ui.statistics.charts.hitTestBucketIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -48,10 +32,9 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.LocalDate
+import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
@@ -62,194 +45,7 @@ import kotlin.coroutines.startCoroutine
 class AppNavigationShard2ChallengerTest {
 
     // =========================================================================
-    // 1. AppNavigationState & AppNavigator Edge Cases
-    // =========================================================================
-
-    @Test
-    fun probe1_restoreSeededStack_initializesDiarySettingsAndPopsCleanly() {
-        val state = createNavigationState(
-            initialSeedRoutes = mapOf(
-                Route.Diary to listOf(Route.Diary, Route.Settings),
-            ),
-        )
-        val navigator = AppNavigator(state)
-
-        assertEquals(Route.Diary, state.topLevelRoute)
-        assertEquals(
-            listOf<NavKey>(Route.Diary, Route.Settings),
-            state.backStacks.getValue(Route.Diary).toList(),
-        )
-        assertEquals(Route.Settings, navigator.currentTopRoute)
-        assertFalse(navigator.isTopLevelRoute)
-        assertEquals(listOf<NavKey>(Route.Diary), state.getTopLevelRoutesInUse())
-
-        // goBack() pops Settings back to Diary root
-        assertTrue(navigator.goBack())
-        assertEquals(listOf<NavKey>(Route.Diary), state.backStacks.getValue(Route.Diary).toList())
-        assertEquals(Route.Diary, navigator.currentTopRoute)
-        assertTrue(navigator.isTopLevelRoute)
-
-        // Second goBack() at Diary root returns false (system exit)
-        assertFalse(navigator.goBack())
-    }
-
-    @Test
-    fun probe1_rapidTabSwitchingAndReselectOnSubRoute_popsWithoutEmittingReselectUntilAtRoot() =
-        runTest(UnconfinedTestDispatcher()) {
-            val state = createNavigationState()
-            val navigator = AppNavigator(state)
-            val reselected = mutableListOf<Route>()
-            val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                navigator.reselectEvents.collect { reselected.add(it) }
-            }
-
-            // Rapid tab switching: Diary -> Stats -> Foods -> Stats -> Diary -> Stats
-            navigator.selectTopLevel(Route.Statistics)
-            navigator.selectTopLevel(Route.Foods)
-            navigator.selectTopLevel(Route.Statistics)
-            navigator.selectTopLevel(Route.Diary)
-            navigator.selectTopLevel(Route.Statistics)
-            assertEquals(Route.Statistics, state.topLevelRoute)
-            assertTrue(reselected.isEmpty())
-
-            // Push Settings onto Statistics stack
-            assertTrue(navigator.pushDistinct(Route.Settings))
-            assertFalse(navigator.isTopLevelRoute)
-            assertEquals(Route.Settings, navigator.currentTopRoute)
-
-            // First tap on Statistics tab while Settings is pushed: pops Settings to Statistics root, ZERO reselectEvents
-            navigator.selectTopLevel(Route.Statistics)
-            assertEquals(Route.Statistics, navigator.currentTopRoute)
-            assertTrue(navigator.isTopLevelRoute)
-            assertTrue("Reselect must NOT emit when popping sub-route", reselected.isEmpty())
-
-            // Second tap on Statistics tab while already at root: emits Route.Statistics
-            navigator.selectTopLevel(Route.Statistics)
-            assertEquals(listOf<Route>(Route.Statistics), reselected)
-
-            collectJob.cancel()
-        }
-
-    @Test
-    fun probe1_crossTabOpenInDiary_popsExistingDiarySubRoutesAndPreservesTargetDateHandoff() {
-        // Case A: Diary has [Diary, Catalog(...)] while user is on Statistics
-        val stateA = createNavigationState(
-            initialSeedRoutes = mapOf(
-                Route.Diary to listOf(Route.Diary, Route.Catalog(targetDateIso = "2026-12-20")),
-            ),
-        )
-        val navA = AppNavigator(stateA)
-        navA.selectTopLevel(Route.Statistics)
-        assertEquals(Route.Statistics, navA.currentTopRoute)
-
-        // Simulate AppNavDisplay.navigateToDiaryDate("2026-12-25")
-        val pendingDiaryDateIso = "2026-12-25"
-        navA.selectTopLevel(Route.Diary)
-        while (!navA.isTopLevelRoute) {
-            if (!navA.popSafely()) break
-        }
-        assertEquals(Route.Diary, stateA.topLevelRoute)
-        assertEquals(Route.Diary, navA.currentTopRoute)
-        assertTrue(navA.isTopLevelRoute)
-        assertEquals(listOf<NavKey>(Route.Diary), stateA.backStacks.getValue(Route.Diary).toList())
-        assertEquals("2026-12-25", pendingDiaryDateIso)
-
-        // Case B: Diary has deep sub-stack [Diary, AiEstimator, Settings] while user is on Statistics
-        val stateB = createNavigationState(
-            initialSeedRoutes = mapOf(
-                Route.Diary to listOf(Route.Diary, Route.AiEstimator(), Route.Settings),
-            ),
-        )
-        val navB = AppNavigator(stateB)
-        navB.selectTopLevel(Route.Statistics)
-        navB.selectTopLevel(Route.Diary)
-        while (!navB.isTopLevelRoute) {
-            if (!navB.popSafely()) break
-        }
-        assertEquals(Route.Diary, navB.currentTopRoute)
-        assertTrue(navB.isTopLevelRoute)
-        assertEquals(listOf<NavKey>(Route.Diary), stateB.backStacks.getValue(Route.Diary).toList())
-    }
-
-    @Test
-    fun probe1_getTopLevelRoutesInUseAndPopSafelyGuards() {
-        val state = createNavigationState()
-        val navigator = AppNavigator(state)
-
-        assertEquals(listOf<NavKey>(Route.Diary), state.getTopLevelRoutesInUse())
-
-        navigator.selectTopLevel(Route.Statistics)
-        assertEquals(listOf<NavKey>(Route.Diary, Route.Statistics), state.getTopLevelRoutesInUse())
-
-        navigator.selectTopLevel(Route.Foods)
-        assertEquals(listOf<NavKey>(Route.Diary, Route.Foods), state.getTopLevelRoutesInUse())
-
-        // Push Catalog on Foods, test popSafely mismatch vs match
-        assertTrue(navigator.pushDistinct(Route.Catalog()))
-        assertFalse(navigator.popSafely(expectedTop = Route.Settings))
-        assertEquals(Route.Catalog(), navigator.currentTopRoute)
-        assertTrue(navigator.popSafely(expectedTop = Route.Catalog()))
-        assertEquals(Route.Foods, navigator.currentTopRoute)
-
-        // Cannot pop root
-        assertFalse(navigator.popSafely(expectedTop = Route.Foods))
-        assertFalse(navigator.popSafely())
-    }
-
-    @Test
-    fun probe1_simultaneousSettingsAcrossAllTabs_isolatesBackStacksAndViewModelStoreProviders() {
-        val state = createNavigationState(
-            initialSeedRoutes = mapOf(
-                Route.Diary to listOf(Route.Diary, Route.Settings),
-                Route.Statistics to listOf(Route.Statistics, Route.Settings),
-                Route.Foods to listOf(Route.Foods, Route.Settings),
-            ),
-        )
-
-        // All 3 stacks simultaneously hold Route.Settings
-        assertEquals(listOf<NavKey>(Route.Diary, Route.Settings), state.backStacks.getValue(Route.Diary).toList())
-        assertEquals(listOf<NavKey>(Route.Statistics, Route.Settings), state.backStacks.getValue(Route.Statistics).toList())
-        assertEquals(listOf<NavKey>(Route.Foods, Route.Settings), state.backStacks.getValue(Route.Foods).toList())
-
-        // Verify ViewModelStoreProvider keys matching AppNavigationState.toDecoratedEntries isolate SettingsViewModels
-        val rootStore = ViewModelStore()
-        val databaseGeneration = 1L
-        val settingsContentKey = NavEntry<NavKey>(Route.Settings) {}.contentKey
-
-        val tabProviders = listOf(Route.Diary, Route.Statistics, Route.Foods).associateWith { topRoute ->
-            ViewModelStoreProvider(
-                parentKey = "kcalio_nav_gen_${databaseGeneration}_${topRoute::class.qualifiedName}",
-                parentStore = rootStore,
-            )
-        }
-
-        val diarySettingsStore = tabProviders.getValue(Route.Diary).getOrCreate(settingsContentKey)
-        val statsSettingsStore = tabProviders.getValue(Route.Statistics).getOrCreate(settingsContentKey)
-        val foodsSettingsStore = tabProviders.getValue(Route.Foods).getOrCreate(settingsContentKey)
-
-        val diaryVm = ViewModelProvider.create(diarySettingsStore)[DummySettingsViewModel::class.java]
-        val statsVm = ViewModelProvider.create(statsSettingsStore)[DummySettingsViewModel::class.java]
-        val foodsVm = ViewModelProvider.create(foodsSettingsStore)[DummySettingsViewModel::class.java]
-
-        assertNotEquals("Diary and Stats Settings VMs must be isolated", diaryVm.instanceId, statsVm.instanceId)
-        assertNotEquals("Stats and Foods Settings VMs must be isolated", statsVm.instanceId, foodsVm.instanceId)
-        assertNotEquals("Diary and Foods Settings VMs must be isolated", diaryVm.instanceId, foodsVm.instanceId)
-
-        // Generation increment creates a separate namespace without colliding with gen 1
-        val gen2DiaryProvider = ViewModelStoreProvider(
-            parentKey = "kcalio_nav_gen_2_${Route.Diary::class.qualifiedName}",
-            parentStore = rootStore,
-        )
-        val gen2DiaryVm = ViewModelProvider.create(
-            gen2DiaryProvider.getOrCreate(settingsContentKey),
-        )[DummySettingsViewModel::class.java]
-        assertNotEquals(diaryVm.instanceId, gen2DiaryVm.instanceId)
-
-        rootStore.clear()
-    }
-
-    // =========================================================================
-    // 2. Chart Gesture & Semantics Probes
+    // 1. Chart Gesture & Semantics Probes
     // =========================================================================
 
     @Test
@@ -265,7 +61,6 @@ class AppNavigationShard2ChallengerTest {
                 plotLeftPxProvider = { 20f },
                 plotRightPxProvider = { 320f },
                 onSelectIndex = { selected.add(it) },
-                onClearSelection = {},
             )
 
             val element = extractModifierElement(modifier)
@@ -316,11 +111,10 @@ class AppNavigationShard2ChallengerTest {
         val leftProvider = { 20f }
         val rightProvider = { 320f }
         val onSelect: (Int) -> Unit = {}
-        val onClear: () -> Unit = {}
 
-        val mod30 = Modifier.chartScrubGestures(30, leftProvider, rightProvider, onSelect, onClear)
-        val mod7 = Modifier.chartScrubGestures(7, leftProvider, rightProvider, onSelect, onClear)
-        val mod30Same = Modifier.chartScrubGestures(30, leftProvider, rightProvider, onSelect, onClear)
+        val mod30 = Modifier.chartScrubGestures(30, leftProvider, rightProvider, onSelect)
+        val mod7 = Modifier.chartScrubGestures(7, leftProvider, rightProvider, onSelect)
+        val mod30Same = Modifier.chartScrubGestures(30, leftProvider, rightProvider, onSelect)
 
         val elem30 = extractModifierElement(mod30)
         val elem7 = extractModifierElement(mod7)
@@ -330,14 +124,25 @@ class AppNavigationShard2ChallengerTest {
         assertNotEquals(elem30, elem7)
 
         val node = elem30.create()
+        val resetCalls = installResetPointerInputSpy(node)
+
+        // Updating with identical bucketCount (30 -> 30) must NOT reset pointer input handler.
+        elem30Same.update(node)
+        assertEquals(0, resetCalls.get())
+
+        // Updating bucketCount (30 -> 7 -> 0 -> 13) must invoke resetPointerInputHandler() each time.
         elem7.update(node)
-        // Updating back to 0 and 13 must not throw
+        assertEquals(1, resetCalls.get())
+
         extractModifierElement(
-            Modifier.chartScrubGestures(0, leftProvider, rightProvider, onSelect, onClear),
+            Modifier.chartScrubGestures(0, leftProvider, rightProvider, onSelect),
         ).update(node)
+        assertEquals(2, resetCalls.get())
+
         extractModifierElement(
-            Modifier.chartScrubGestures(13, leftProvider, rightProvider, onSelect, onClear),
+            Modifier.chartScrubGestures(13, leftProvider, rightProvider, onSelect),
         ).update(node)
+        assertEquals(3, resetCalls.get())
     }
 
     @Test
@@ -357,6 +162,7 @@ class AppNavigationShard2ChallengerTest {
         )
         applySemanticsToConfig(mod, config)
 
+        assertEquals(listOf("Calories chart"), config[SemanticsProperties.ContentDescription])
         val actions = config[SemanticsActions.CustomActions]
         assertEquals(2, actions.size) // Previous + Next (no Clear when null)
 
@@ -364,7 +170,26 @@ class AppNavigationShard2ChallengerTest {
         assertTrue(actions[1].action())
         assertEquals(0, selectedIndex)
 
-        // At 0: Previous returns false; Next -> 1
+        // From null: Previous -> last bucket (12)
+        val configNullPrev = SemanticsConfiguration()
+        var nullPrevSelected: Int? = null
+        applySemanticsToConfig(
+            Modifier.chartAccessibilitySemantics(
+                contentDescription = "Calories chart",
+                bucketCount = 13,
+                selectedIndex = null,
+                previousLabel = "Previous",
+                nextLabel = "Next",
+                clearLabel = "Clear",
+                onSelectIndex = { nullPrevSelected = it },
+                onClearSelection = { nullPrevSelected = null },
+            ),
+            configNullPrev,
+        )
+        assertTrue(configNullPrev[SemanticsActions.CustomActions][0].action())
+        assertEquals(12, nullPrevSelected)
+
+        // At 0: Previous returns false; Next -> 1; Clear -> null
         val configAt0 = SemanticsConfiguration()
         applySemanticsToConfig(
             Modifier.chartAccessibilitySemantics(
@@ -380,6 +205,7 @@ class AppNavigationShard2ChallengerTest {
             ),
             configAt0,
         )
+        assertEquals(listOf("Calories chart"), configAt0[SemanticsProperties.ContentDescription])
         val actionsAt0 = configAt0[SemanticsActions.CustomActions]
         assertEquals(3, actionsAt0.size)
         assertEquals("Day 0", configAt0[SemanticsProperties.StateDescription])
@@ -388,6 +214,30 @@ class AppNavigationShard2ChallengerTest {
         assertEquals(1, selectedIndex)
         assertTrue(actionsAt0[2].action()) // Clear -> null
         assertEquals(null, selectedIndex)
+
+        // At last bucket (12): Next returns false; Previous -> 11
+        var atLastSelected: Int? = 12
+        val configAtLast = SemanticsConfiguration()
+        applySemanticsToConfig(
+            Modifier.chartAccessibilitySemantics(
+                contentDescription = "Calories chart",
+                bucketCount = 13,
+                selectedIndex = atLastSelected,
+                previousLabel = "Previous",
+                nextLabel = "Next",
+                clearLabel = "Clear",
+                onSelectIndex = { atLastSelected = it },
+                onClearSelection = { atLastSelected = null },
+                selectedDescription = "Day 12",
+            ),
+            configAtLast,
+        )
+        val actionsAtLast = configAtLast[SemanticsActions.CustomActions]
+        assertEquals(listOf("Calories chart"), configAtLast[SemanticsProperties.ContentDescription])
+        assertEquals("Day 12", configAtLast[SemanticsProperties.StateDescription])
+        assertFalse(actionsAtLast[1].action()) // Next at last
+        assertTrue(actionsAtLast[0].action()) // Previous -> 11
+        assertEquals(11, atLastSelected)
 
         // Single-bucket series (count == 1)
         var singleSel: Int? = 0
@@ -405,13 +255,14 @@ class AppNavigationShard2ChallengerTest {
             ),
             singleConfig,
         )
+        assertEquals(listOf("Single bucket"), singleConfig[SemanticsProperties.ContentDescription])
         val singleActions = singleConfig[SemanticsActions.CustomActions]
         assertFalse(singleActions[0].action())
         assertFalse(singleActions[1].action())
         assertTrue(singleActions[2].action())
         assertEquals(null, singleSel)
 
-        // bucketCount == 0 emits zero custom actions
+        // bucketCount == 0 emits content description and zero custom actions
         val emptyConfig = SemanticsConfiguration()
         applySemanticsToConfig(
             Modifier.chartAccessibilitySemantics(
@@ -426,27 +277,12 @@ class AppNavigationShard2ChallengerTest {
             ),
             emptyConfig,
         )
+        assertEquals(listOf("Empty chart"), emptyConfig[SemanticsProperties.ContentDescription])
         assertFalse(emptyConfig.contains(SemanticsActions.CustomActions))
     }
 
-    @Test
-    fun probe2_bucketSwitching_hitTestAndGetOrNullBoundsSafetyAcross90d7d30dAndDegenerateInputs() {
-        val bounds = ChartPlotBounds(left = 40f, top = 10f, right = 340f, bottom = 180f)
-        val bucket30 = (0 until 30).map { dummyBucket(it) }
-        val selected25 = 25
-        assertNotNull(bucket30.getOrNull(selected25))
-
-        // Switching to 7D (7 buckets) or 90D (13 buckets): hitTest clamps within [0, count - 1]
-        assertEquals(0, hitTestBucketIndex(-100f, 7, bounds))
-        assertEquals(6, hitTestBucketIndex(10_000f, 7, bounds))
-        assertEquals(12, hitTestBucketIndex(10_000f, 13, bounds))
-        assertEquals(-1, hitTestBucketIndex(150f, 0, bounds))
-        assertEquals(-1, hitTestBucketIndex(Float.NaN, 7, bounds))
-        assertEquals(-1, hitTestBucketIndex(150f, 7, ChartPlotBounds(40f, 10f, 40f, 180f)))
-    }
-
     // =========================================================================
-    // 3. Adaptive Breakpoints & WideNavigationRail Layout Thresholds
+    // 2. Adaptive Breakpoints & WideNavigationRail Layout Thresholds
     // =========================================================================
 
     @Test
@@ -496,44 +332,7 @@ class AppNavigationShard2ChallengerTest {
     // Helpers
     // =========================================================================
 
-    private fun createNavigationState(
-        initialSeedRoutes: Map<Route, List<Route>> = emptyMap(),
-    ): AppNavigationState {
-        val topLevelRoute = mutableStateOf<NavKey>(Route.Diary)
-        val topLevelRoutes = listOf(Route.Diary, Route.Statistics, Route.Foods)
-        val backStacks: Map<NavKey, NavBackStack<NavKey>> = topLevelRoutes.associateWith { key ->
-            val seed = initialSeedRoutes[key].orEmpty()
-            if (seed.isNotEmpty()) {
-                NavBackStack(*seed.toTypedArray())
-            } else {
-                NavBackStack(key)
-            }
-        }
-        return AppNavigationState(
-            startRoute = Route.Diary,
-            topLevelRoute = topLevelRoute,
-            backStacks = backStacks,
-        )
-    }
-
-    private fun dummyBucket(idx: Int): CalorieBucketPoint {
-        val day = LocalDate.of(2026, 3, 1).plusDays(idx.toLong()).toString()
-        return CalorieBucketPoint(
-            startDateIso = day,
-            endDateIso = day,
-            avgKcal = 2000.0,
-            totalKcal = 2000.0,
-            goalKcal = 2000,
-            loggedDaysCount = 1,
-            totalDaysCount = 1,
-            avgProteinG = 150.0,
-            avgCarbsG = 200.0,
-            avgFatG = 67.0,
-            status = CalorieAdherenceStatus.ON_TARGET,
-        )
-    }
-
-    @Suppress("UNCHECKED_CAST")
+    @Suppress("UNCHECKED_CAST", "ModifierFactoryExtensionFunction", "ModifierFactoryReturnType")
     private fun extractModifierElement(modifier: Modifier): ModifierNodeElement<Modifier.Node> {
         var found: ModifierNodeElement<Modifier.Node>? = null
         modifier.any { elem ->
@@ -553,6 +352,27 @@ class AppNavigationShard2ChallengerTest {
         return pointerNode.pointerInputEventHandler
     }
 
+    private fun installResetPointerInputSpy(node: Modifier.Node): AtomicInteger {
+        val field = node.javaClass.getDeclaredField("pointerInputNode").apply { isAccessible = true }
+        val realNode = field.get(node) as SuspendingPointerInputModifierNode
+        val resetCalls = AtomicInteger(0)
+        val spy = Proxy.newProxyInstance(
+            SuspendingPointerInputModifierNode::class.java.classLoader,
+            arrayOf(SuspendingPointerInputModifierNode::class.java),
+        ) { _, method, args ->
+            if (method.name == "resetPointerInputHandler") {
+                resetCalls.incrementAndGet()
+            }
+            if (args != null) {
+                method.invoke(realNode, *args)
+            } else {
+                method.invoke(realNode)
+            }
+        } as SuspendingPointerInputModifierNode
+        field.set(node, spy)
+        return resetCalls
+    }
+
     private fun applySemanticsToConfig(modifier: Modifier, config: SemanticsConfiguration) {
         modifier.foldIn(Unit) { _, element ->
             val propMethod = element.javaClass.methods.firstOrNull { it.name == "getSemanticsConfiguration" }
@@ -563,14 +383,6 @@ class AppNavigationShard2ChallengerTest {
                     config[key as androidx.compose.ui.semantics.SemanticsPropertyKey<Any?>] = value
                 }
             }
-        }
-    }
-
-    class DummySettingsViewModel : ViewModel() {
-        val instanceId: Int = nextId.incrementAndGet()
-
-        companion object {
-            private val nextId = AtomicInteger(0)
         }
     }
 

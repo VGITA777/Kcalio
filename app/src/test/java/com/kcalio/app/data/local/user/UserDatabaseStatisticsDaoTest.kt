@@ -8,14 +8,20 @@ import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.TopLoggedFoodItem
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.time.LocalDate
+import kotlin.time.Duration.Companion.seconds
 
 class UserDatabaseStatisticsDaoTest {
 
@@ -96,30 +102,30 @@ class UserDatabaseStatisticsDaoTest {
                 fatG = 16.0,
             )
 
-            val summaries = diaryRepo.observeDailySummariesInRange("2026-03-10", "2026-03-16").first()
-            assertEquals(3, summaries.size)
-            assertEquals(listOf("2026-03-10", "2026-03-13", "2026-03-16"), summaries.map { it.dateIso })
+            withCollectedFlow(diaryRepo.observeDailySummariesInRange("2026-03-10", "2026-03-16")) { awaitNext ->
+                val summaries = awaitNext { it.size == 3 }
+                assertEquals(listOf("2026-03-10", "2026-03-13", "2026-03-16"), summaries.map { it.dateIso })
 
-            val mar10 = summaries[0]
-            assertEquals(750.0, mar10.totalKcal, 1e-9)
-            assertEquals(50.0, mar10.totalProteinG, 1e-9)
-            assertEquals(70.0, mar10.totalCarbsG, 1e-9)
-            assertEquals(28.0, mar10.totalFatG, 1e-9)
-            assertEquals(2, mar10.entryCount)
+                val mar10 = summaries[0]
+                assertEquals(750.0, mar10.totalKcal, 1e-9)
+                assertEquals(50.0, mar10.totalProteinG, 1e-9)
+                assertEquals(70.0, mar10.totalCarbsG, 1e-9)
+                assertEquals(28.0, mar10.totalFatG, 1e-9)
+                assertEquals(2, mar10.entryCount)
 
-            val mar13 = summaries[1]
-            assertEquals(520.0, mar13.totalKcal, 1e-9)
-            assertEquals(1, mar13.entryCount)
+                val mar13 = summaries[1]
+                assertEquals(520.0, mar13.totalKcal, 1e-9)
+                assertEquals(1, mar13.entryCount)
 
-            val mar16 = summaries[2]
-            assertEquals(95.0, mar16.totalKcal, 1e-9)
-            assertEquals(1, mar16.entryCount)
+                val mar16 = summaries[2]
+                assertEquals(95.0, mar16.totalKcal, 1e-9)
+                assertEquals(1, mar16.entryCount)
 
-            // Undo soft-delete reactively restores Mar 13 totals
-            diaryRepo.undoSoftDeleteLog(deletedLogId)
-            val afterUndo = diaryRepo.observeDailySummariesInRange("2026-03-10", "2026-03-16").first()
-            assertEquals(870.0, afterUndo[1].totalKcal, 1e-9)
-            assertEquals(2, afterUndo[1].entryCount)
+                // Undo soft-delete reactively re-emits updated Mar 13 totals on active collector
+                diaryRepo.undoSoftDeleteLog(deletedLogId)
+                val afterUndo = awaitNext { it.size == 3 && it[1].entryCount == 2 }
+                assertEquals(870.0, afterUndo[1].totalKcal, 1e-9)
+            }
         } finally {
             db.close()
         }
@@ -143,20 +149,24 @@ class UserDatabaseStatisticsDaoTest {
             assertEquals(1, weightRepo.softDeleteWeight(LocalDate.of(2026, 4, 12)))
 
             // DAO emits descending; repository emits ascending
-            val daoRows = weightDao.observeWeightsInRange("2026-04-10", "2026-04-16").first()
+            val daoRows = withTimeout(5.seconds) {
+                weightDao.observeWeightsInRange("2026-04-10", "2026-04-16").first()
+            }
             assertEquals(listOf("2026-04-16", "2026-04-14", "2026-04-10"), daoRows.map { it.dateIso })
 
-            val repoEntries = weightRepo.observeWeightsInRange("2026-04-10", "2026-04-16").first()
-            assertEquals(listOf("2026-04-10", "2026-04-14", "2026-04-16"), repoEntries.map { it.dateIso })
-            assertEquals(listOf(79.0, 78.3, 78.0), repoEntries.map { it.weightKg })
+            withCollectedFlow(weightRepo.observeWeightsInRange("2026-04-10", "2026-04-16")) { awaitNext ->
+                val repoEntries = awaitNext { it.size == 3 }
+                assertEquals(listOf("2026-04-10", "2026-04-14", "2026-04-16"), repoEntries.map { it.dateIso })
+                assertEquals(listOf(79.0, 78.3, 78.0), repoEntries.map { it.weightKg })
 
-            // Re-upserting resurrects soft-deleted date
-            weightRepo.upsertWeight(LocalDate.of(2026, 4, 12), 78.5)
-            val afterResurrect = weightRepo.observeWeightsInRange("2026-04-10", "2026-04-16").first()
-            assertEquals(
-                listOf("2026-04-10", "2026-04-12", "2026-04-14", "2026-04-16"),
-                afterResurrect.map { it.dateIso },
-            )
+                // Re-upserting resurrects soft-deleted date and re-emits ascending
+                weightRepo.upsertWeight(LocalDate.of(2026, 4, 12), 78.5)
+                val afterResurrect = awaitNext { it.size == 4 }
+                assertEquals(
+                    listOf("2026-04-10", "2026-04-12", "2026-04-14", "2026-04-16"),
+                    afterResurrect.map { it.dateIso },
+                )
+            }
         } finally {
             db.close()
         }
@@ -187,17 +197,27 @@ class UserDatabaseStatisticsDaoTest {
             )
             diaryRepo.softDeleteLog(deletedSnack)
 
-            val totalsBySlot = diaryRepo.observeMealSlotTotalsInRange("2026-05-02", "2026-05-08")
-                .first()
-                .associateBy { it.mealSlot }
+            withCollectedFlow(diaryRepo.observeMealSlotTotalsInRange("2026-05-02", "2026-05-08")) { awaitNext ->
+                val totalsBySlot = awaitNext { it.size == 2 }.associateBy { it.mealSlot }
+                assertEquals(setOf(MealSlot.BREAKFAST, MealSlot.LUNCH), totalsBySlot.keys)
+                assertEquals(400.0, totalsBySlot.getValue(MealSlot.BREAKFAST).totalKcal, 1e-9)
+                assertEquals(2, totalsBySlot.getValue(MealSlot.BREAKFAST).entryCount)
+                assertEquals(610.0, totalsBySlot.getValue(MealSlot.LUNCH).totalKcal, 1e-9)
+                assertEquals(1, totalsBySlot.getValue(MealSlot.LUNCH).entryCount)
+                assertNull(totalsBySlot[MealSlot.DINNER])
+                assertNull(totalsBySlot[MealSlot.SNACKS])
 
-            assertEquals(setOf(MealSlot.BREAKFAST, MealSlot.LUNCH), totalsBySlot.keys)
-            assertEquals(400.0, totalsBySlot.getValue(MealSlot.BREAKFAST).totalKcal, 1e-9)
-            assertEquals(2, totalsBySlot.getValue(MealSlot.BREAKFAST).entryCount)
-            assertEquals(610.0, totalsBySlot.getValue(MealSlot.LUNCH).totalKcal, 1e-9)
-            assertEquals(1, totalsBySlot.getValue(MealSlot.LUNCH).entryCount)
-            assertNull(totalsBySlot[MealSlot.DINNER])
-            assertNull(totalsBySlot[MealSlot.SNACKS])
+                // Post-mutation re-emission: undo deleted snack -> SNACKS slot appears
+                diaryRepo.undoSoftDeleteLog(deletedSnack)
+                val afterUndo = awaitNext { it.size == 3 }.associateBy { it.mealSlot }
+                assertEquals(250.0, afterUndo.getValue(MealSlot.SNACKS).totalKcal, 1e-9)
+                assertEquals(1, afterUndo.getValue(MealSlot.SNACKS).entryCount)
+
+                // Post-mutation re-emission: insert DINNER -> DINNER slot appears
+                diaryRepo.logQuickAdd(LocalDate.of(2026, 5, 8), MealSlot.DINNER, "Pasta", 540.0, 18.0, 80.0, 14.0)
+                val afterDinner = awaitNext { it.size == 4 }.associateBy { it.mealSlot }
+                assertEquals(540.0, afterDinner.getValue(MealSlot.DINNER).totalKcal, 1e-9)
+            }
         } finally {
             db.close()
         }
@@ -234,25 +254,38 @@ class UserDatabaseStatisticsDaoTest {
             diaryRepo.logQuickAdd(start.plusDays(5), MealSlot.SNACKS, "Apple", 150.0, 0.5, 38.0, 0.3)
 
             // Group 5: 1 log
-            diaryRepo.logQuickAdd(end, MealSlot.DINNER, "Zucchini Soup", 200.0, 6.0, 20.0, 10.0)
+            val soupId = diaryRepo.logQuickAdd(end, MealSlot.DINNER, "Zucchini Soup", 200.0, 6.0, 20.0, 10.0)
 
-            val topAll = diaryRepo.observeTopFoodsInRange(start.toString(), end.toString(), limit = 10).first()
-            assertEquals(5, topAll.size)
+            withCollectedFlow(diaryRepo.observeTopFoodsInRange(start.toString(), end.toString(), limit = 10)) { awaitNext ->
+                val topAll = awaitNext { it.size == 5 }
 
-            // Verify order: Greek Yogurt (3) -> Chicken Wrap (2, 600) -> Apple (2, 300, 'a') -> Banana (2, 300, 'b') -> Zucchini Soup (1)
-            assertEquals(
-                listOf("greek yogurt", "chicken wrap", "apple", "banana", "zucchini soup"),
-                topAll.map { it.foodName.lowercase() },
-            )
-            val yogurt: TopLoggedFoodItem = topAll[0]
-            assertEquals(3, yogurt.logCount)
-            assertEquals(450.0, yogurt.totalKcal, 1e-9)
-            assertEquals(150.0, yogurt.avgKcal, 1e-9)
-            assertEquals(2, topAll[1].logCount)
-            assertEquals(600.0, topAll[1].totalKcal, 1e-9)
+                // Verify order: Greek Yogurt (3) -> Chicken Wrap (2, 600) -> Apple (2, 300, 'a') -> Banana (2, 300, 'b') -> Zucchini Soup (1)
+                assertEquals(
+                    listOf("greek yogurt", "chicken wrap", "apple", "banana", "zucchini soup"),
+                    topAll.map { it.foodName.lowercase() },
+                )
+                // Verify MIN(food_name) preserves original casing (SQLite BINARY collation: 'GREEK YOGURT' < 'Greek Yogurt' < 'greek yogurt')
+                val yogurt: TopLoggedFoodItem = topAll[0]
+                assertEquals("GREEK YOGURT", yogurt.foodName)
+                assertEquals(3, yogurt.logCount)
+                assertEquals(450.0, yogurt.totalKcal, 1e-9)
+                assertEquals(150.0, yogurt.avgKcal, 1e-9)
+                assertEquals("Chicken Wrap", topAll[1].foodName)
+                assertEquals(2, topAll[1].logCount)
+                assertEquals(600.0, topAll[1].totalKcal, 1e-9)
+                assertEquals("Apple", topAll[2].foodName)
+                assertEquals("Banana", topAll[3].foodName)
+
+                // Verify post-mutation re-emission: soft-deleting Zucchini Soup removes it from emitted top list
+                diaryRepo.softDeleteLog(soupId)
+                val afterDelete = awaitNext { it.size == 4 }
+                assertTrue(afterDelete.none { it.foodName.equals("Zucchini Soup", ignoreCase = true) })
+            }
 
             // Verify limit truncation
-            val top2 = diaryRepo.observeTopFoodsInRange(start.toString(), end.toString(), limit = 2).first()
+            val top2 = withTimeout(5.seconds) {
+                diaryRepo.observeTopFoodsInRange(start.toString(), end.toString(), limit = 2).first()
+            }
             assertEquals(2, top2.size)
             assertEquals(listOf("greek yogurt", "chicken wrap"), top2.map { it.foodName.lowercase() })
         } finally {
@@ -276,7 +309,7 @@ class UserDatabaseStatisticsDaoTest {
                     proteinTargetG = 165,
                     carbsTargetG = 220,
                     fatTargetG = 73,
-                )
+                ),
             )
             goalRepo.saveGoalPlan(
                 GoalPlan(
@@ -289,7 +322,7 @@ class UserDatabaseStatisticsDaoTest {
                     fatTargetG = 58,
                     targetWeightChangeKg = 4.0,
                     timeframeWeeks = 8,
-                )
+                ),
             )
             goalRepo.saveGoalPlan(
                 GoalPlan(
@@ -302,18 +335,38 @@ class UserDatabaseStatisticsDaoTest {
                     fatTargetG = 75,
                     targetWeightChangeKg = 3.0,
                     timeframeWeeks = 12,
-                )
+                ),
             )
 
-            val upToJul15 = goalRepo.observeGoalsUpTo("2026-07-15").first()
-            assertEquals(listOf("2026-07-01", "2026-07-15"), upToJul15.map { it.effectiveDateIso })
-            assertEquals(4.0, upToJul15[0].targetWeightChangeKg!!, 1e-9)
-            assertEquals(8, upToJul15[0].timeframeWeeks)
-            assertNull(upToJul15[1].targetWeightChangeKg)
-            assertNull(upToJul15[1].timeframeWeeks)
-            assertEquals(2200, upToJul15[1].kcalTarget)
+            withCollectedFlow(goalRepo.observeGoalsUpTo("2026-07-15")) { awaitNext ->
+                val upToJul15 = awaitNext { it.size == 2 }
+                assertEquals(listOf("2026-07-01", "2026-07-15"), upToJul15.map { it.effectiveDateIso })
+                assertEquals(4.0, upToJul15[0].targetWeightChangeKg!!, 1e-9)
+                assertEquals(8, upToJul15[0].timeframeWeeks)
+                assertNull(upToJul15[1].targetWeightChangeKg)
+                assertNull(upToJul15[1].timeframeWeeks)
+                assertEquals(2200, upToJul15[1].kcalTarget)
 
-            val upToJun30 = goalRepo.observeGoalsUpTo("2026-06-30").first()
+                // Post-mutation re-emission: add an intermediate goal effective 2026-07-10
+                goalRepo.saveGoalPlan(
+                    GoalPlan(
+                        effectiveDateIso = "2026-07-10",
+                        goalMode = GoalMode.MANUAL,
+                        goalDirection = GoalDirection.LOSE,
+                        kcalTarget = 1950,
+                        proteinTargetG = 155,
+                        carbsTargetG = 195,
+                        fatTargetG = 60,
+                    ),
+                )
+                val updated = awaitNext { it.size == 3 }
+                assertEquals(listOf("2026-07-01", "2026-07-10", "2026-07-15"), updated.map { it.effectiveDateIso })
+                assertEquals(1950, updated[1].kcalTarget)
+            }
+
+            val upToJun30 = withTimeout(5.seconds) {
+                goalRepo.observeGoalsUpTo("2026-06-30").first()
+            }
             assertTrue(upToJun30.isEmpty())
         } finally {
             db.close()
@@ -347,8 +400,15 @@ class UserDatabaseStatisticsDaoTest {
             // Future day beyond endDateIso -> excluded
             diaryRepo.logQuickAdd(LocalDate.of(2026, 8, 20), MealSlot.BREAKFAST, "Future", 300.0, 12.0, 40.0, 9.0)
 
-            val dates = diaryRepo.observeLoggedDatesUpTo("2026-08-15").first()
-            assertEquals(listOf("2026-08-12", "2026-08-10"), dates)
+            withCollectedFlow(diaryRepo.observeLoggedDatesUpTo("2026-08-15")) { awaitNext ->
+                val dates = awaitNext { it.size == 2 }
+                assertEquals(listOf("2026-08-12", "2026-08-10"), dates)
+
+                // Post-mutation re-emission: undo soft-delete restores 2026-08-11
+                diaryRepo.undoSoftDeleteLog(deletedOnlyId)
+                val afterUndo = awaitNext { it.size == 3 }
+                assertEquals(listOf("2026-08-12", "2026-08-11", "2026-08-10"), afterUndo)
+            }
         } finally {
             db.close()
         }
@@ -361,15 +421,51 @@ class UserDatabaseStatisticsDaoTest {
         val goalRepo = RoomGoalRepository(db)
         val weightRepo = RoomWeightRepository(db)
         try {
+            // Malformed start/end dates & reversed ranges
             assertThrowsIllegalArg { diaryRepo.observeDailySummariesInRange("2026-3-1", "2026-03-10") }
+            assertThrowsIllegalArg { diaryRepo.observeDailySummariesInRange("2026-03-01", "2026-3-10") }
             assertThrowsIllegalArg { diaryRepo.observeDailySummariesInRange("2026-03-10", "2026-03-01") }
+            assertThrowsIllegalArg { diaryRepo.observeMealSlotTotalsInRange("2026-03-01", "2026-02-30") }
             assertThrowsIllegalArg { diaryRepo.observeMealSlotTotalsInRange("2026-03-10", "2026-03-01") }
+            assertThrowsIllegalArg { diaryRepo.observeTopFoodsInRange("2026-03-01", "not-a-date", limit = 5) }
+            assertThrowsIllegalArg { diaryRepo.observeTopFoodsInRange("2026-03-10", "2026-03-01", limit = 5) }
             assertThrowsIllegalArg { diaryRepo.observeTopFoodsInRange("2026-03-01", "2026-03-10", limit = 0) }
+            assertThrowsIllegalArg { diaryRepo.observeTopFoodsInRange("2026-03-01", "2026-03-10", limit = -1) }
             assertThrowsIllegalArg { diaryRepo.observeLoggedDatesUpTo("invalid-date") }
             assertThrowsIllegalArg { goalRepo.observeGoalsUpTo("2026-02-30") }
+            assertThrowsIllegalArg { goalRepo.observeGoalsUpTo("2026-7-1") }
+            assertThrowsIllegalArg { weightRepo.observeWeightsInRange("2026-03-01", "2026-3-10") }
             assertThrowsIllegalArg { weightRepo.observeWeightsInRange("2026-03-10", "2026-03-01") }
         } finally {
             db.close()
+        }
+    }
+
+    private suspend fun <T> withCollectedFlow(
+        flow: Flow<T>,
+        block: suspend (awaitMatching: suspend ((T) -> Boolean) -> T) -> Unit,
+    ) {
+        val emissions = Channel<T>(Channel.UNLIMITED)
+        kotlinx.coroutines.coroutineScope {
+            val collectorJob = launch {
+                flow.collect { value -> emissions.send(value) }
+            }
+            try {
+                val awaitMatching: suspend ((T) -> Boolean) -> T = { predicate ->
+                    withTimeout(5.seconds) {
+                        while (true) {
+                            val item = emissions.receive()
+                            if (predicate(item)) return@withTimeout item
+                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        error("unreachable")
+                    }
+                }
+                block(awaitMatching)
+            } finally {
+                collectorJob.cancelAndJoin()
+                emissions.close()
+            }
         }
     }
 

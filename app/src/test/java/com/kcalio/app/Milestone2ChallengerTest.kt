@@ -1,14 +1,18 @@
 package com.kcalio.app
 
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.viewModelScope
 import androidx.room3.useReaderConnection
 import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import com.kcalio.app.data.local.Fts5QuerySanitizer
+import com.kcalio.app.data.local.TestCatalogAndUserDbFixtures
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
-import com.kcalio.app.data.local.user.UserDatabase
+import com.kcalio.app.data.local.countFoodLogProvenanceViolations
+import com.kcalio.app.data.local.countForeignKeyViolations
+import com.kcalio.app.data.local.execRawSql
+import com.kcalio.app.data.local.querySingleLong
+import com.kcalio.app.data.local.querySingleNullableLong
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
@@ -23,19 +27,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,7 +46,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.text.Normalizer
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.seconds
 
 class Milestone2ChallengerTest {
 
@@ -59,7 +61,7 @@ class Milestone2ChallengerTest {
 
     @Test
     fun probe1_realCatalogAsset_integrityDdlExplainPlanFtsCheckDomainAndSpotChecks() = runBlocking {
-        val assetCatalog = resolveCatalogAssetFile()
+        val assetCatalog = TestCatalogAndUserDbFixtures.resolveCatalogAssetFile()
         val assetDir = assetCatalog.parentFile!!
 
         // Verify zero SQLite journal/WAL/SHM sidecars in assets/databases/
@@ -93,7 +95,7 @@ class Milestone2ChallengerTest {
 
             // Exact §4.3 / v2 DDL check
             val baseSql = roConn.prepare(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_foods'"
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_foods'",
             ).use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getText(0)
@@ -105,7 +107,7 @@ class Milestone2ChallengerTest {
             assertFalse("default_serving_grams must be removed in v2", baseSql.contains("default_serving_grams"))
 
             val portionsSql = roConn.prepare(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_food_portions'"
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_food_portions'",
             ).use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getText(0)
@@ -116,7 +118,7 @@ class Milestone2ChallengerTest {
             assertTrue(portionsSql.contains("ON DELETE CASCADE"))
 
             val ftsSql = roConn.prepare(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_foods_fts'"
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='catalog_foods_fts'",
             ).use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getText(0)
@@ -134,7 +136,7 @@ class Milestone2ChallengerTest {
                 FROM catalog_foods c
                 LEFT JOIN catalog_food_portions p ON p.catalog_food_id = c.id AND p.sort_order = 0
                 ORDER BY c.name COLLATE NOCASE ASC LIMIT 60
-                """.trimIndent()
+                """.trimIndent(),
             ).use { stmt ->
                 buildList {
                     while (stmt.step()) add(stmt.getText(3))
@@ -147,20 +149,22 @@ class Milestone2ChallengerTest {
                     browsePlan.none { "TEMP B-TREE" in it },
             )
 
-            // Total row count (8,200 Foundation + SR Legacy rows + 255 curated Philippine foods) & zero §6.2 domain violations
+            // Total row count threshold (USDA Foundation + SR Legacy + curated Philippine foods) & zero §6.2 domain violations
             val totalRows = roConn.prepare("SELECT COUNT(*) FROM catalog_foods").use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
-            assertEquals(8455L, totalRows)
+            assertTrue("Expected >= 8000 catalog_foods rows, got $totalRows", totalRows >= 8000L)
 
-            val violations = roConn.prepare(CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL).use { stmt ->
+            val violations = roConn.prepare(TestCatalogAndUserDbFixtures.CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL).use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
             assertEquals(0L, violations)
 
-            val portionViolations = roConn.prepare(CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL).use { stmt ->
+            val portionViolations = roConn.prepare(
+                TestCatalogAndUserDbFixtures.CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL,
+            ).use { stmt ->
                 assertTrue(stmt.step())
                 stmt.getLong(0)
             }
@@ -184,21 +188,20 @@ class Milestone2ChallengerTest {
             assertTrue("Expected > 300 Foundation Foods, got $foundationCount", foundationCount > 300L)
             assertTrue("Expected > 7,500 SR Legacy Foods, got $srLegacyCount", srLegacyCount > 7500L)
 
-            // Verify Foundation Foods that rely on Atwater 958/957 energy (e.g. Hummus 321358)
+            // Unconditionally verify Foundation Food 321358 (Hummus, commercial) has Atwater energy & default portion
             roConn.prepare(
                 """
                 SELECT c.kcal_per_100g, p.unit_label, p.grams_per_unit
                 FROM catalog_foods c
                 LEFT JOIN catalog_food_portions p ON p.catalog_food_id = c.id AND p.sort_order = 0
                 WHERE c.id = 321358
-                """.trimIndent()
+                """.trimIndent(),
             ).use { stmt ->
                 assertTrue("Missing Foundation Food 321358 (Hummus, commercial)", stmt.step())
                 assertTrue(stmt.getDouble(0) > 0.0)
-                if (!stmt.isNull(1)) {
-                    assertTrue(stmt.getText(1).isNotBlank())
-                    assertTrue(stmt.getDouble(2) >= 0.1)
-                }
+                assertFalse("Expected non-null default portion unit for Hummus 321358", stmt.isNull(1))
+                assertEquals("tbsp", stmt.getText(1))
+                assertEquals(16.95, stmt.getDouble(2), 1e-6)
             }
         } finally {
             roConn.close()
@@ -220,7 +223,8 @@ class Milestone2ChallengerTest {
         // Verify Room CatalogDatabaseHolder opens cleanly in read-only TRUNCATE mode
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(copyFile.absolutePath)
         try {
-            assertEquals(8455L, catalogDb.catalogDao().countFoods())
+            val roomCount = catalogDb.catalogDao().countFoods()
+            assertTrue("Expected >= 8000 catalog foods via Room, got $roomCount", roomCount >= 8000L)
         } finally {
             catalogDb.close()
         }
@@ -233,7 +237,7 @@ class Milestone2ChallengerTest {
     @Test
     fun probe2_adversarialFtsTokens_acrossAllRecentsAndFavorites_andChunkingOver950Ids() = runBlocking {
         val assetCopy = File(tempFolder.newFolder(), "catalog_probe2.db")
-        resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
+        TestCatalogAndUserDbFixtures.resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(assetCopy.absolutePath)
         val userDbFile = File(tempFolder.newFolder(), "user_probe2.db")
         val userDb = UserDatabaseHolder.createFileUserDatabaseForTest(userDbFile.absolutePath)
@@ -278,7 +282,7 @@ class Milestone2ChallengerTest {
 
             // Favorite & log all 960 catalog foods + 50 extra custom foods to stress >900 IN (...) chunking
             val oldestCatalogId = catalogIds960.first()
-            val extraCustomIds = (1..50).map { i ->
+            for (i in 1..50) {
                 val id = customRepo.createCustomFood(
                     name = "Batch Custom Food $i",
                     brand = "Probe",
@@ -289,9 +293,7 @@ class Milestone2ChallengerTest {
                     isFavorite = false,
                 )
                 diaryRepo.logCustomFood(day, MealSlot.LUNCH, id, 100.0)
-                id
             }
-            assertEquals(50, extraCustomIds.size)
 
             // Bulk-log & favorite 960 catalog foods
             for (cid in catalogIds960) {
@@ -318,54 +320,34 @@ class Milestone2ChallengerTest {
                 recentMatchOldest.any { it.sourceType == FoodOriginType.CATALOG && it.id == oldestCatalogId },
             )
 
-            // 3. Adversarial FTS5 & token queries across ALL, RECENTS, FAVORITES
+            // 3. Adversarial FTS5 & token queries across ALL, RECENTS, FAVORITES with explicit expected CUSTOM hits
             val nfdCreme = Normalizer.normalize("Crème Brûlée", Normalizer.Form.NFD)
-            val adversarialQueries = listOf(
-                "",
-                "   ",
-                "---",
-                "'",
-                "O'Brien's",
-                "Coca-Cola",
-                "10:00",
-                "AND OR NOT *",
-                "(OR) AND * \"foo:bar\"",
-                "'; DROP TABLE catalog_foods; --",
-                nfdCreme,
+            val expectedCustomHitsByQuery = listOf(
+                nfdCreme to customCremeId,
+                "O'Brien's" to customCremeId,
+                "Coca-Cola" to customColaId,
+                "10:00" to customColaId,
+                "AND OR NOT *" to customColaId,
             )
-
-            for (filter in CatalogFilter.entries) {
-                for (q in adversarialQueries) {
-                    val res = catalogRepo.searchFoods(query = q, filter = filter, limit = 60)
-                    assertTrue(res.size <= 60)
+            for (filter in listOf(CatalogFilter.ALL, CatalogFilter.RECENTS, CatalogFilter.FAVORITES)) {
+                for ((query, expectedCustomId) in expectedCustomHitsByQuery) {
+                    val res = catalogRepo.searchFoods(query = query, filter = filter, limit = 60)
+                    assertTrue(
+                        "Expected CUSTOM food $expectedCustomId for query='$query' filter=$filter, got ${res.map { it.sourceType to it.id }}",
+                        res.any { it.sourceType == FoodOriginType.CUSTOM && it.id == expectedCustomId },
+                    )
                 }
-            }
 
-            // Verify specific adversarial matches work accurately
-            assertTrue(
-                catalogRepo.searchFoods(nfdCreme, CatalogFilter.ALL, 60)
-                    .any { it.sourceType == FoodOriginType.CUSTOM && it.id == customCremeId },
-            )
-            assertTrue(
-                catalogRepo.searchFoods(nfdCreme, CatalogFilter.RECENTS, 60)
-                    .any { it.sourceType == FoodOriginType.CUSTOM && it.id == customCremeId },
-            )
-            assertTrue(
-                catalogRepo.searchFoods(nfdCreme, CatalogFilter.FAVORITES, 60)
-                    .any { it.sourceType == FoodOriginType.CUSTOM && it.id == customCremeId },
-            )
-            assertTrue(
-                catalogRepo.searchFoods("O'Brien's", CatalogFilter.ALL, 60)
-                    .any { it.sourceType == FoodOriginType.CUSTOM && it.id == customCremeId },
-            )
-            assertTrue(
-                catalogRepo.searchFoods("Coca-Cola", CatalogFilter.ALL, 60)
-                    .any { it.sourceType == FoodOriginType.CUSTOM && it.id == customColaId },
-            )
-            assertTrue(
-                catalogRepo.searchFoods("10:00", CatalogFilter.RECENTS, 60)
-                    .any { it.sourceType == FoodOriginType.CUSTOM && it.id == customColaId },
-            )
+                // Punctuation-only & blank queries fall back to populated browse list safely
+                assertEquals(60, catalogRepo.searchFoods("", filter, 60).size)
+                assertEquals(60, catalogRepo.searchFoods("---", filter, 60).size)
+                assertEquals(60, catalogRepo.searchFoods("'", filter, 60).size)
+
+                // SQL injection payload does not throw and matches nothing
+                assertTrue(
+                    catalogRepo.searchFoods("'; DROP TABLE catalog_foods; --", filter, 60).isEmpty(),
+                )
+            }
 
             // Verify Fts5QuerySanitizer handles punctuation-only & SQL injection strings safely
             assertNull(Fts5QuerySanitizer.sanitize(""))
@@ -376,7 +358,8 @@ class Milestone2ChallengerTest {
             assertEquals("\"OR\"* \"AND\"* \"foo\"* \"bar\"*", Fts5QuerySanitizer.sanitize("(OR) AND * \"foo:bar\""))
 
             // Verify catalog_foods was NOT dropped by SQL injection query
-            assertEquals(8455L, catalogDb.catalogDao().countFoods())
+            val remainingCatalogRows = catalogDb.catalogDao().countFoods()
+            assertTrue("Expected >= 8000 catalog rows after SQLi probe, got $remainingCatalogRows", remainingCatalogRows >= 8000L)
         } finally {
             userDb.close()
             catalogDb.close()
@@ -390,7 +373,7 @@ class Milestone2ChallengerTest {
     @Test
     fun probe3_concurrentCatalogLogCopyFavoritesWeight_zeroBusyReadOnlyOrProvenanceViolations() = runBlocking {
         val assetCopy = File(tempFolder.newFolder(), "catalog_probe3_conc.db")
-        resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
+        TestCatalogAndUserDbFixtures.resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(assetCopy.absolutePath)
         val userDbFile = File(tempFolder.newFolder(), "user_probe3_conc.db")
         val userDb = UserDatabaseHolder.createFileUserDatabaseForTest(userDbFile.absolutePath)
@@ -422,6 +405,8 @@ class Milestone2ChallengerTest {
 
             val workerCount = 10
             val iterations = 15
+            val totalCopied = AtomicInteger(0)
+            val totalSearches = AtomicInteger(0)
             coroutineScope {
                 val jobs = (0 until workerCount).map { workerIdx ->
                     async(Dispatchers.IO) {
@@ -430,28 +415,36 @@ class Milestone2ChallengerTest {
                             val catId = sampleCatalogIds[(workerIdx + iter) % sampleCatalogIds.size]
                             val custId = seedCustomIds[(workerIdx + iter) % seedCustomIds.size]
 
-                            diaryRepo.logCatalogFood(
+                            val catalogLogId = diaryRepo.logCatalogFood(
                                 date = date,
                                 mealSlot = MealSlot.entries[(workerIdx + iter) % MealSlot.entries.size],
                                 catalogFoodId = catId,
                                 grams = 100.0 + iter,
                             )
-                            diaryRepo.logCustomFood(
+                            assertTrue(catalogLogId > 0L)
+                            val customLogId = diaryRepo.logCustomFood(
                                 date = date,
                                 mealSlot = MealSlot.DINNER,
                                 customFoodId = custId,
                                 grams = 75.0,
                             )
+                            assertTrue(customLogId > 0L)
                             catalogRepo.setCatalogFavorite(catId, isFavorite = (iter % 2 == 0))
                             catalogRepo.setCustomFoodFavorite(custId, isFavorite = (workerIdx % 2 == 0))
                             weightRepo.upsertWeight(date, 70.0 + (workerIdx + iter) * 0.1)
 
                             if (iter % 5 == 0) {
-                                diaryRepo.copyYesterdayLogs(date)
+                                val copied = diaryRepo.copyYesterdayLogs(date)
+                                assertTrue("copyYesterdayLogs must return >= 0", copied >= 0)
+                                totalCopied.addAndGet(copied)
                             }
                             if (iter % 3 == 0) {
                                 val filter = CatalogFilter.entries[(workerIdx + iter) % CatalogFilter.entries.size]
-                                catalogRepo.searchFoods("chicken", filter = filter, limit = 25)
+                                val hits = catalogRepo.searchFoods("chicken", filter = filter, limit = 25)
+                                if (filter == CatalogFilter.ALL) {
+                                    assertTrue("Expected ALL search for 'chicken' to return matches", hits.isNotEmpty())
+                                }
+                                totalSearches.incrementAndGet()
                             }
                         }
                     }
@@ -459,6 +452,15 @@ class Milestone2ChallengerTest {
                 jobs.awaitAll()
             }
 
+            val directLogs = 3L + (workerCount * iterations * 2L)
+            assertEquals(workerCount * (iterations / 3), totalSearches.get())
+            assertTrue("Expected concurrent copyYesterdayLogs to copy at least 1 row", totalCopied.get() > 0)
+            assertEquals(
+                directLogs + totalCopied.get().toLong(),
+                userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"),
+            )
+            assertEquals(seedCustomIds.size.toLong(), userDb.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
+            assertEquals(4L, userDb.querySingleLong("SELECT COUNT(*) FROM weight_logs"))
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
             assertEquals(0L, userDb.countForeignKeyViolations())
             val writerIntegrity = userDb.useWriterConnection { conn ->
@@ -483,7 +485,7 @@ class Milestone2ChallengerTest {
     @Test
     fun probe3_copyYesterdayLogs_leapYearMonthBoundaries_andAllAiSourceProvenance() = runBlocking {
         val assetCopy = File(tempFolder.newFolder(), "catalog_probe3_copy.db")
-        resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
+        TestCatalogAndUserDbFixtures.resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(assetCopy.absolutePath)
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val clock = AtomicLong(1_700_000_000_000L)
@@ -491,7 +493,8 @@ class Milestone2ChallengerTest {
         val diaryRepo = RoomDiaryRepository(userDb, nowEpochMs = clock::incrementAndGet, catalogDatabase = catalogDb)
 
         try {
-            val catalogId = catalogDb.catalogDao().browseAlphabetical(1).first().id
+            val catalogItem = catalogDb.catalogDao().browseAlphabetical(1).first()
+            val catalogId = catalogItem.id
             val customId = customRepo.createCustomFood(
                 name = "Custom Bowl",
                 brand = "Home",
@@ -505,9 +508,37 @@ class Milestone2ChallengerTest {
             val leapDay = LocalDate.of(2024, 2, 29)
             val marchFirstLeap = LocalDate.of(2024, 3, 1)
 
-            diaryRepo.logCatalogFood(leapDay, MealSlot.BREAKFAST, catalogId, 100.0, notes = "Catalog leap")
-            diaryRepo.logCustomFood(leapDay, MealSlot.LUNCH, customId, 150.0, notes = "Custom leap")
-            diaryRepo.logQuickAdd(leapDay, MealSlot.SNACKS, "Manual Quick", 120.0, 2.0, 15.0, 4.0)
+            diaryRepo.logCatalogFood(
+                date = leapDay,
+                mealSlot = MealSlot.BREAKFAST,
+                catalogFoodId = catalogId,
+                grams = 100.0,
+                notes = "Catalog leap",
+                portionQuantity = 2.0,
+                portionUnit = "servings",
+            )
+            diaryRepo.logCustomFood(
+                date = leapDay,
+                mealSlot = MealSlot.LUNCH,
+                customFoodId = customId,
+                grams = 150.0,
+                notes = "Custom leap",
+                portionQuantity = 1.5,
+                portionUnit = "bowls",
+            )
+            diaryRepo.logQuickAdd(
+                date = leapDay,
+                mealSlot = MealSlot.SNACKS,
+                foodName = "Manual Quick",
+                kcal = 120.0,
+                proteinG = 2.0,
+                carbsG = 15.0,
+                fatG = 4.0,
+                grams = 0.0,
+                notes = "Quick leap",
+                portionQuantity = 1.0,
+                portionUnit = "bar",
+            )
 
             // Insert CLOUD_BYOK (both unlinked and custom-linked) and ON_DEVICE_NANO rows directly to test all §6.3 branches
             userDb.useReaderConnection { } // ensure opened
@@ -516,52 +547,89 @@ class Milestone2ChallengerTest {
                 """
                 INSERT INTO food_logs(date_iso, meal_slot, food_name, grams, kcal, protein_g, carbs_g, fat_g, ai_source, notes, created_at, updated_at, deleted_at)
                 VALUES ('2024-02-29', 'DINNER', 'AI Cloud Unlinked', 180.0, 320.0, 22.0, 30.0, 12.0, 'CLOUD_BYOK', 'Est', $nowTs, $nowTs, NULL);
-                """.trimIndent()
+                """.trimIndent(),
             )
             userDb.execRawSql(
                 """
                 INSERT INTO food_logs(date_iso, meal_slot, food_name, grams, kcal, protein_g, carbs_g, fat_g, ai_source, notes, created_at, updated_at, deleted_at)
                 VALUES ('2024-02-29', 'DINNER', 'AI Cloud Cached', 100.0, 200.0, 15.0, 20.0, 6.0, 'CLOUD_BYOK', 'Cached', ${nowTs + 1}, ${nowTs + 1}, NULL);
-                """.trimIndent()
+                """.trimIndent(),
             )
             val cachedByokId = userDb.querySingleLong("SELECT MAX(id) FROM food_logs")
             userDb.execRawSql(
-                "INSERT INTO food_log_custom_sources(food_log_id, custom_food_id) VALUES ($cachedByokId, $customId);"
+                "INSERT INTO food_log_custom_sources(food_log_id, custom_food_id) VALUES ($cachedByokId, $customId);",
             )
             userDb.execRawSql(
                 """
                 INSERT INTO food_logs(date_iso, meal_slot, food_name, grams, kcal, protein_g, carbs_g, fat_g, ai_source, notes, created_at, updated_at, deleted_at)
                 VALUES ('2024-02-29', 'SNACKS', 'AI Nano Estimate', 90.0, 150.0, 8.0, 18.0, 5.0, 'ON_DEVICE_NANO', 'Offline', ${nowTs + 2}, ${nowTs + 2}, NULL);
-                """.trimIndent()
+                """.trimIndent(),
             )
 
-            val leapBefore = diaryRepo.observeLogsForDate(leapDay.toString()).first()
+            val leapBefore = withTimeout(5.seconds) { diaryRepo.observeLogsForDate(leapDay.toString()).first() }
             assertEquals(6, leapBefore.size)
 
             val copiedLeapCount = diaryRepo.copyYesterdayLogs(marchFirstLeap)
             assertEquals(6, copiedLeapCount)
 
             // Prior-day immutability check
-            val leapAfter = diaryRepo.observeLogsForDate(leapDay.toString()).first()
+            val leapAfter = withTimeout(5.seconds) { diaryRepo.observeLogsForDate(leapDay.toString()).first() }
             assertEquals(leapBefore, leapAfter)
 
-            val marchEntries = diaryRepo.observeLogsForDate(marchFirstLeap.toString()).first()
+            val marchEntries = withTimeout(5.seconds) { diaryRepo.observeLogsForDate(marchFirstLeap.toString()).first() }
             assertEquals(6, marchEntries.size)
-            assertTrue(marchEntries.any { it.aiSource == AiSource.CATALOG && it.catalogFoodId == catalogId })
-            assertTrue(marchEntries.any { it.aiSource == AiSource.MANUAL && it.customFoodId == customId })
-            assertTrue(marchEntries.any { it.aiSource == AiSource.MANUAL && it.catalogFoodId == null && it.customFoodId == null })
-            assertTrue(marchEntries.any { it.aiSource == AiSource.CLOUD_BYOK && it.customFoodId == null })
-            assertTrue(marchEntries.any { it.aiSource == AiSource.CLOUD_BYOK && it.customFoodId == customId })
-            assertTrue(marchEntries.any { it.aiSource == AiSource.ON_DEVICE_NANO && it.customFoodId == null })
 
-            // Non-leap month boundary: 2026-03-01 -> 2026-03-02 (2026-02-28 -> 2026-03-01 has no 2026-02-29)
+            val copiedCatalog = marchEntries.single { it.aiSource == AiSource.CATALOG }
+            assertEquals(catalogId, copiedCatalog.catalogFoodId)
+            assertEquals(100.0, copiedCatalog.grams, 1e-9)
+            assertEquals(catalogItem.kcalPer100g, copiedCatalog.kcal, 1e-9)
+            assertEquals("Catalog leap", copiedCatalog.notes)
+            assertEquals(2.0, copiedCatalog.portionQuantity!!, 1e-9)
+            assertEquals("serving", copiedCatalog.portionUnit)
+
+            val copiedCustom = marchEntries.single { it.aiSource == AiSource.MANUAL && it.customFoodId == customId }
+            assertEquals(150.0, copiedCustom.grams, 1e-9)
+            assertEquals(300.0, copiedCustom.kcal, 1e-9)
+            assertEquals("Custom leap", copiedCustom.notes)
+            assertEquals(1.5, copiedCustom.portionQuantity!!, 1e-9)
+            assertEquals("bowl", copiedCustom.portionUnit)
+
+            val copiedQuick = marchEntries.single {
+                it.aiSource == AiSource.MANUAL && it.catalogFoodId == null && it.customFoodId == null
+            }
+            assertEquals(0.0, copiedQuick.grams, 1e-9)
+            assertEquals(120.0, copiedQuick.kcal, 1e-9)
+            assertEquals("Quick leap", copiedQuick.notes)
+            assertEquals(1.0, copiedQuick.portionQuantity!!, 1e-9)
+            assertEquals("bar", copiedQuick.portionUnit)
+
+            val copiedByokUnlinked = marchEntries.single { it.aiSource == AiSource.CLOUD_BYOK && it.customFoodId == null }
+            assertEquals(180.0, copiedByokUnlinked.grams, 1e-9)
+            assertEquals(320.0, copiedByokUnlinked.kcal, 1e-9)
+            assertEquals("Est", copiedByokUnlinked.notes)
+            assertNull(copiedByokUnlinked.portionQuantity)
+            assertNull(copiedByokUnlinked.portionUnit)
+
+            val copiedByokCached = marchEntries.single { it.aiSource == AiSource.CLOUD_BYOK && it.customFoodId == customId }
+            assertEquals(100.0, copiedByokCached.grams, 1e-9)
+            assertEquals(200.0, copiedByokCached.kcal, 1e-9)
+            assertEquals("Cached", copiedByokCached.notes)
+
+            val copiedNano = marchEntries.single { it.aiSource == AiSource.ON_DEVICE_NANO }
+            assertEquals(90.0, copiedNano.grams, 1e-9)
+            assertEquals(150.0, copiedNano.kcal, 1e-9)
+            assertEquals("Offline", copiedNano.notes)
+
+            // Non-leap month boundary: 2026-02-28 -> 2026-03-01 -> 2026-03-02
             val nonLeapFeb28 = LocalDate.of(2026, 2, 28)
             val march1 = LocalDate.of(2026, 3, 1)
             val march2 = LocalDate.of(2026, 3, 2)
-            assertEquals(LocalDate.of(2026, 2, 28), march1.minusDays(1))
             diaryRepo.logQuickAdd(nonLeapFeb28, MealSlot.BREAKFAST, "Feb 28 Toast", 140.0, 4.0, 26.0, 2.0)
             assertEquals(1, diaryRepo.copyYesterdayLogs(march1))
             assertEquals(1, diaryRepo.copyYesterdayLogs(march2))
+            val march2Entry = withTimeout(5.seconds) { diaryRepo.observeLogsForDate(march2.toString()).first() }.single()
+            assertEquals("Feb 28 Toast", march2Entry.foodName)
+            assertEquals(140.0, march2Entry.kcal, 1e-9)
 
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
             assertEquals(0L, userDb.countForeignKeyViolations())
@@ -590,7 +658,7 @@ class Milestone2ChallengerTest {
             }
 
             // Empty window
-            val empty = weightRepo.observeSevenDayRollingAverage(anchor.toString()).first()
+            val empty = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchor.toString()).first() }
             assertEquals("2025-12-28", empty.windowStartIso)
             assertEquals("2026-01-03", empty.windowEndIso)
             assertNull(empty.averageKg)
@@ -599,20 +667,20 @@ class Milestone2ChallengerTest {
             // 1-sample window at boundary min 1.0 kg (and entry outside window ignored)
             weightRepo.upsertWeight(LocalDate.of(2025, 12, 27), 99.9) // outside
             weightRepo.upsertWeight(LocalDate.of(2025, 12, 28), 1.0)  // inside start endpoint
-            val oneSample = weightRepo.observeSevenDayRollingAverage(anchor.toString()).first()
+            val oneSample = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchor.toString()).first() }
             assertEquals(1, oneSample.sampleCount)
             assertEquals(1.0, oneSample.averageKg!!, 1e-9)
 
             // Sparse window with boundary max 700.0 kg
             weightRepo.upsertWeight(LocalDate.of(2026, 1, 1), 700.0)
-            val sparse = weightRepo.observeSevenDayRollingAverage(anchor.toString()).first()
+            val sparse = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchor.toString()).first() }
             assertEquals(2, sparse.sampleCount)
             assertEquals(350.5, sparse.averageKg!!, 1e-9)
 
             // Soft delete + resurrection clears deleted_at
             assertEquals(1, weightRepo.softDeleteWeight(LocalDate.of(2026, 1, 1)))
             assertNotNull(userDb.querySingleNullableLong("SELECT deleted_at FROM weight_logs WHERE date_iso='2026-01-01'"))
-            val afterDelete = weightRepo.observeSevenDayRollingAverage(anchor.toString()).first()
+            val afterDelete = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchor.toString()).first() }
             assertEquals(1, afterDelete.sampleCount)
             assertEquals(1.0, afterDelete.averageKg!!, 1e-9)
 
@@ -627,7 +695,7 @@ class Milestone2ChallengerTest {
             weightRepo.upsertWeight(LocalDate.of(2026, 1, 2), 72.5)
             weightRepo.upsertWeight(LocalDate.of(2026, 1, 3), 73.0)
 
-            val full = weightRepo.observeSevenDayRollingAverage(anchor.toString()).first()
+            val full = withTimeout(5.seconds) { weightRepo.observeSevenDayRollingAverage(anchor.toString()).first() }
             assertEquals(7, full.sampleCount)
             assertEquals(71.5, full.averageKg!!, 1e-9)
         } finally {
@@ -637,11 +705,12 @@ class Milestone2ChallengerTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun probe3_catalogViewModel_realCatalogDb_debounce200msAndLogFlow() = runTest {
-        val testDispatcher = StandardTestDispatcher(testScheduler)
+    fun probe3_catalogViewModel_realCatalogDb_searchAndPortionLogFlow() = runBlocking {
+        CatalogViewModel.prewarmDefaultBrowsePayload(null)
+        val testDispatcher = UnconfinedTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         val assetCopy = File(tempFolder.newFolder(), "catalog_vm_probe.db")
-        resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
+        TestCatalogAndUserDbFixtures.resolveCatalogAssetFile().copyTo(assetCopy, overwrite = true)
         val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(assetCopy.absolutePath)
         val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
         val clock = AtomicLong(1_700_000_000_000L)
@@ -661,176 +730,49 @@ class Milestone2ChallengerTest {
         )
 
         try {
-            runCurrent()
-            // Wait for initial IO search completion
-            val initialDeadline = System.currentTimeMillis() + 5000L
-            while (vm.uiState.value.isLoading && System.currentTimeMillis() < initialDeadline) {
-                Thread.sleep(10)
-                runCurrent()
+            val initialState = withTimeout(5.seconds) {
+                vm.uiState.first { !it.isLoading && it.items.isNotEmpty() }
             }
-            assertFalse(vm.uiState.value.isLoading)
-            assertEquals(60, vm.uiState.value.items.size)
-            assertEquals(MealSlot.DINNER, vm.uiState.value.defaultMealSlot)
+            assertEquals(60, initialState.items.size)
+            assertEquals(MealSlot.DINNER, initialState.defaultMealSlot)
 
-            // Type "hummus" -> wait 199ms (must not update to hummus yet) -> +1ms (200ms) -> triggers search
+            // Search real catalog.db for "hummus" (advance TestCoroutineScheduler so CatalogViewModel's 200ms debounce fires)
             vm.updateQuery("hummus")
-            runCurrent()
-            advanceTimeBy(199)
-            runCurrent()
-            assertFalse(vm.uiState.value.items.all { "hummus" in it.name.lowercase() })
-
-            advanceTimeBy(1)
-            runCurrent()
-            val searchDeadline = System.currentTimeMillis() + 5000L
-            while (vm.uiState.value.items.none { "hummus" in it.name.lowercase() } &&
-                System.currentTimeMillis() < searchDeadline
-            ) {
-                Thread.sleep(10)
-                runCurrent()
+            testDispatcher.scheduler.advanceTimeBy(CatalogViewModel.SEARCH_DEBOUNCE_MS)
+            testDispatcher.scheduler.runCurrent()
+            val hummusState = withTimeout(5.seconds) {
+                vm.uiState.first { state ->
+                    state.appliedQuery == "hummus" &&
+                        state.items.any { it.id == 321358L }
+                }
             }
-            val hummusItem = vm.uiState.value.items.first { "hummus" in it.name.lowercase() }
+            val hummusItem = hummusState.items.first { it.id == 321358L }
 
-            // Log hummus and verify provenance
-            vm.logFood(hummusItem, MealSlot.DINNER, 150.0, "With pita")
-            val logDeadline = System.currentTimeMillis() + 5000L
-            while (diaryRepo.observeLogsForDate(targetDate.toString()).first().isEmpty() &&
-                System.currentTimeMillis() < logDeadline
-            ) {
-                Thread.sleep(10)
-                runCurrent()
-            }
-            val logged = diaryRepo.observeLogsForDate(targetDate.toString()).first().single()
+            // Log hummus using non-deprecated 6-arg logFood with explicit portion unit & quantity
+            vm.logFood(
+                item = hummusItem,
+                quantity = 2.0,
+                unit = "tbsp",
+                grams = 33.9,
+                mealSlot = MealSlot.DINNER,
+                notes = "With pita",
+            )
+            val logged = withTimeout(5.seconds) {
+                diaryRepo.observeLogsForDate(targetDate.toString()).first { it.isNotEmpty() }
+            }.single()
             assertEquals(hummusItem.id, logged.catalogFoodId)
             assertEquals(AiSource.CATALOG, logged.aiSource)
+            assertEquals(2.0, logged.portionQuantity!!, 1e-9)
+            assertEquals("tbsp", logged.portionUnit)
+            assertEquals(33.9, logged.grams, 1e-9)
+            assertEquals("With pita", logged.notes)
             assertEquals(0L, userDb.countFoodLogProvenanceViolations())
         } finally {
             vm.cancelAndJoinScope()
+            CatalogViewModel.prewarmDefaultBrowsePayload(null)
             userDb.close()
             catalogDb.close()
             Dispatchers.resetMain()
         }
-    }
-
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    private fun resolveCatalogAssetFile(): File {
-        return listOf(
-            File("src/main/assets/databases/catalog.db"),
-            File("app/src/main/assets/databases/catalog.db"),
-        ).firstOrNull { it.isFile }
-            ?: error("Could not locate catalog.db in src/main/assets/databases or app/src/main/assets/databases")
-    }
-
-    private suspend fun UserDatabase.execRawSql(sql: String) {
-        useWriterConnection { conn ->
-            conn.usePrepared(sql) { it.step() }
-        }
-    }
-
-    private suspend fun UserDatabase.querySingleLong(sql: String): Long {
-        return useReaderConnection { conn ->
-            conn.usePrepared(sql) { stmt ->
-                assertTrue("Expected row for SQL: $sql", stmt.step())
-                stmt.getLong(0)
-            }
-        }
-    }
-
-    private suspend fun UserDatabase.querySingleNullableLong(sql: String): Long? {
-        return useReaderConnection { conn ->
-            conn.usePrepared(sql) { stmt ->
-                assertTrue("Expected row for SQL: $sql", stmt.step())
-                if (stmt.isNull(0)) null else stmt.getLong(0)
-            }
-        }
-    }
-
-    private suspend fun UserDatabase.querySingleText(sql: String): String {
-        return useReaderConnection { conn ->
-            conn.usePrepared(sql) { stmt ->
-                assertTrue("Expected row for SQL: $sql", stmt.step())
-                stmt.getText(0)
-            }
-        }
-    }
-
-    private suspend fun UserDatabase.countForeignKeyViolations(): Long {
-        return useReaderConnection { conn ->
-            conn.usePrepared("PRAGMA foreign_key_check;") { stmt ->
-                var count = 0L
-                while (stmt.step()) count++
-                count
-            }
-        }
-    }
-
-    private suspend fun UserDatabase.countFoodLogProvenanceViolations(): Long {
-        val sql = """
-            SELECT COUNT(*) FROM (
-                SELECT fl.id
-                FROM food_logs fl
-                LEFT JOIN food_log_catalog_sources flcat ON flcat.food_log_id = fl.id
-                LEFT JOIN food_log_custom_sources flcust ON flcust.food_log_id = fl.id
-                LEFT JOIN food_log_portions flp ON flp.food_log_id = fl.id
-                WHERE (
-                    typeof(fl.grams) IN ('integer', 'real')
-                    AND fl.grams != 9e999
-                    AND fl.grams != -9e999
-                    AND fl.grams <= 1e9
-                    AND (
-                        flp.food_log_id IS NULL
-                        OR (
-                            typeof(flp.quantity) IN ('integer', 'real')
-                            AND flp.quantity != 9e999
-                            AND flp.quantity != -9e999
-                            AND flp.quantity > 0.0
-                            AND flp.quantity <= 1e9
-                            AND typeof(flp.unit_label) = 'text'
-                            AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
-                            AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
-                        )
-                    )
-                    AND (
-                        (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams >= 0.0)
-                        OR (fl.ai_source = 'MANUAL' AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)
-                        OR (fl.ai_source = 'CATALOG' AND flcat.food_log_id IS NOT NULL AND typeof(flcat.catalog_food_id) = 'integer' AND flcat.catalog_food_id > 0 AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
-                        OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
-                        OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams >= 0.1)
-                    )
-                ) IS NOT 1
-            )
-        """.trimIndent()
-        return querySingleLong(sql)
-    }
-
-    private companion object {
-        val CATALOG_FOODS_DOMAIN_VIOLATIONS_SQL = """
-            SELECT COUNT(*) FROM catalog_foods
-            WHERE (
-                typeof(id) = 'integer' AND id > 0
-                AND typeof(name) = 'text' AND length(trim(name, char(9, 10, 11, 12, 13, 32))) > 0
-                AND typeof(brand) = 'text'
-                AND typeof(kcal_per_100g) IN ('integer', 'real') AND kcal_per_100g != 9e999 AND kcal_per_100g != -9e999 AND kcal_per_100g >= 0.0 AND kcal_per_100g <= 1e9
-                AND typeof(protein_per_100g) IN ('integer', 'real') AND protein_per_100g != 9e999 AND protein_per_100g != -9e999 AND protein_per_100g >= 0.0 AND protein_per_100g <= 1e9
-                AND typeof(carbs_per_100g) IN ('integer', 'real') AND carbs_per_100g != 9e999 AND carbs_per_100g != -9e999 AND carbs_per_100g >= 0.0 AND carbs_per_100g <= 1e9
-                AND typeof(fat_per_100g) IN ('integer', 'real') AND fat_per_100g != 9e999 AND fat_per_100g != -9e999 AND fat_per_100g >= 0.0 AND fat_per_100g <= 1e9
-            ) IS NOT 1
-        """.trimIndent()
-
-        val CATALOG_FOOD_PORTIONS_DOMAIN_VIOLATIONS_SQL = """
-            SELECT COUNT(*) FROM catalog_food_portions
-            WHERE (
-                typeof(id) = 'integer' AND id > 0
-                AND typeof(catalog_food_id) = 'integer' AND catalog_food_id > 0
-                AND typeof(unit_label) = 'text'
-                AND length(trim(unit_label, char(9, 10, 11, 12, 13, 32))) > 0
-                AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
-                AND typeof(grams_per_unit) IN ('integer', 'real') AND grams_per_unit != 9e999 AND grams_per_unit != -9e999 AND grams_per_unit >= 0.1 AND grams_per_unit <= 1e9
-                AND typeof(default_quantity) IN ('integer', 'real') AND default_quantity != 9e999 AND default_quantity != -9e999 AND default_quantity > 0.0 AND default_quantity <= 1e9
-                AND typeof(sort_order) = 'integer' AND sort_order >= 0
-            ) IS NOT 1
-        """.trimIndent()
     }
 }

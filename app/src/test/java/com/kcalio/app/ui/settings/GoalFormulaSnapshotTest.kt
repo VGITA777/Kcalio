@@ -270,4 +270,139 @@ class GoalFormulaSnapshotTest {
         assertEquals(Sex.FEMALE, snapshot.sex)
         assertEquals(ActivityLevel.ACTIVE, snapshot.activityLevel)
     }
+
+    @Test
+    fun buildFromActiveGoal_coversNullManualHighProteinTimeframeCustomMissingProfileAndInvalidDate() {
+        // 1. activeGoal == null falls back to symbolic TIMEFRAME_PLAN LOSE with profile defaults
+        val nullGoalSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = null,
+            profilePreferences = UserProfilePreferences(
+                sex = Sex.FEMALE,
+                activityLevel = ActivityLevel.ACTIVE,
+            ),
+            latestWeightKg = null,
+            calculator = calculator,
+        )
+        assertEquals(GoalMode.TIMEFRAME_PLAN, nullGoalSnapshot.mode)
+        assertEquals(GoalDirection.LOSE, nullGoalSnapshot.direction)
+        assertEquals(Sex.FEMALE, nullGoalSnapshot.sex)
+        assertEquals(ActivityLevel.ACTIVE, nullGoalSnapshot.activityLevel)
+        assertEquals(ManualMacroMode.BALANCED, nullGoalSnapshot.manualMacroMode)
+        assertFalse(nullGoalSnapshot.usesCustomMacros)
+        assertNull(nullGoalSnapshot.liveTimeframe)
+        assertNull(nullGoalSnapshot.liveManual)
+
+        // 2. MANUAL HIGH_PROTEIN detection
+        val hpPlan = (calculator(
+            GoalCalculationInput.ManualGoalInput(
+                kcalTarget = 2000,
+                goalDirection = GoalDirection.LOSE,
+                macroPreset = MacroPreset.HIGH_PROTEIN_35_35_30,
+                effectiveDate = date,
+            ),
+        ) as GoalCalculationResult.Success).plan
+        val activeManualHp = ActiveGoal(
+            effectiveDateIso = "2026-12-28",
+            goalMode = GoalMode.MANUAL,
+            goalDirection = GoalDirection.LOSE,
+            kcalTarget = hpPlan.kcalTarget,
+            proteinTargetG = hpPlan.proteinTargetG,
+            carbsTargetG = hpPlan.carbsTargetG,
+            fatTargetG = hpPlan.fatTargetG,
+        )
+        val hpSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeManualHp,
+            profilePreferences = UserProfilePreferences(),
+            latestWeightKg = null,
+            calculator = calculator,
+        )
+        assertEquals(GoalMode.MANUAL, hpSnapshot.mode)
+        assertEquals(ManualMacroMode.HIGH_PROTEIN, hpSnapshot.manualMacroMode)
+        assertFalse(hpSnapshot.usesCustomMacros)
+        assertEquals(MacroPreset.HIGH_PROTEIN_35_35_30, hpSnapshot.liveManual!!.preset)
+        assertNull(hpSnapshot.liveManual!!.customMacrosKcal)
+
+        // 3. TIMEFRAME_PLAN with custom macro overrides differing from default formula macros
+        val profile = UserProfilePreferences(
+            sex = Sex.MALE,
+            ageYears = 30,
+            heightCm = 180.0,
+            activityLevel = ActivityLevel.MODERATE,
+        )
+        val activeTimeframeCustom = ActiveGoal(
+            effectiveDateIso = "2026-12-28",
+            goalMode = GoalMode.TIMEFRAME_PLAN,
+            goalDirection = GoalDirection.LOSE,
+            kcalTarget = 2209,
+            proteinTargetG = 180,
+            carbsTargetG = 220,
+            fatTargetG = 65,
+            targetWeightChangeKg = 5.0,
+            timeframeWeeks = 10,
+        )
+        val tfCustomSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeTimeframeCustom,
+            profilePreferences = profile,
+            latestWeightKg = 80.0,
+            calculator = calculator,
+        )
+        assertTrue(tfCustomSnapshot.usesCustomMacros)
+        assertNotNull(tfCustomSnapshot.liveTimeframe)
+        assertEquals(180, tfCustomSnapshot.liveTimeframe!!.proteinTargetG)
+        assertEquals(220, tfCustomSnapshot.liveTimeframe!!.carbsTargetG)
+        assertEquals(65, tfCustomSnapshot.liveTimeframe!!.fatTargetG)
+        assertEquals(4 * 180 + 4 * 220 + 9 * 65, tfCustomSnapshot.liveTimeframe!!.customMacrosKcal)
+
+        // 4. TIMEFRAME_PLAN missing profile fields (age/height/weight) leaves liveTimeframe null
+        val missingAgeSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeTimeframeCustom,
+            profilePreferences = profile.copy(ageYears = null),
+            latestWeightKg = 80.0,
+            calculator = calculator,
+        )
+        assertEquals(GoalMode.TIMEFRAME_PLAN, missingAgeSnapshot.mode)
+        assertNull(missingAgeSnapshot.liveTimeframe)
+        assertFalse(missingAgeSnapshot.usesCustomMacros)
+
+        val missingHeightSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeTimeframeCustom,
+            profilePreferences = profile.copy(heightCm = null),
+            latestWeightKg = 80.0,
+            calculator = calculator,
+        )
+        assertNull(missingHeightSnapshot.liveTimeframe)
+
+        val missingWeightSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeTimeframeCustom,
+            profilePreferences = profile,
+            latestWeightKg = null,
+            calculator = calculator,
+        )
+        assertNull(missingWeightSnapshot.liveTimeframe)
+
+        // 5. Unparseable effectiveDateIso gracefully falls back to LocalDate.now() for both modes
+        val badDateTimeframeSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeTimeframeCustom.copy(
+                effectiveDateIso = "not-a-date",
+                proteinTargetG = 144,
+                carbsTargetG = 260,
+                fatTargetG = 66,
+            ),
+            profilePreferences = profile,
+            latestWeightKg = 80.0,
+            calculator = calculator,
+        )
+        assertNotNull(badDateTimeframeSnapshot.liveTimeframe)
+        assertEquals(2209, badDateTimeframeSnapshot.liveTimeframe!!.kcalTarget)
+        assertFalse(badDateTimeframeSnapshot.usesCustomMacros)
+
+        val badDateManualSnapshot = buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = activeManualHp.copy(effectiveDateIso = "invalid-iso"),
+            profilePreferences = UserProfilePreferences(),
+            latestWeightKg = null,
+            calculator = calculator,
+        )
+        assertEquals(ManualMacroMode.HIGH_PROTEIN, badDateManualSnapshot.manualMacroMode)
+        assertNotNull(badDateManualSnapshot.liveManual)
+    }
 }

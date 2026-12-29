@@ -39,11 +39,13 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -56,6 +58,16 @@ class CatalogViewModelTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Before
+    fun clearWarmCacheBefore() {
+        CatalogViewModel.prewarmDefaultBrowsePayload(null)
+    }
+
+    @After
+    fun clearWarmCacheAfter() {
+        CatalogViewModel.prewarmDefaultBrowsePayload(null)
+    }
 
     @Test
     fun searchDebounce_waits200msCoalescesRapidEdits_andFilterSwitchRunsImmediately() = runTest {
@@ -153,6 +165,22 @@ class CatalogViewModelTest {
                     "chicken breast" to CatalogFilter.FAVORITES,
                 ),
                 fakeCatalogRepo.searchCalls,
+            )
+
+            // Debounced distinctUntilChanged: editing to a new string and back to appliedQuery
+            // within the 200ms window must NOT re-trigger searchFoods.
+            fakeCatalogRepo.searchCalls.clear()
+            vm.updateQuery("tofu")
+            runCurrent()
+            advanceTimeBy(100)
+            runCurrent()
+            vm.updateQuery("chicken breast")
+            runCurrent()
+            advanceTimeBy(250)
+            runCurrent()
+            assertTrue(
+                "Expected distinctUntilChanged to suppress redundant search for unchanged query: ${fakeCatalogRepo.searchCalls}",
+                fakeCatalogRepo.searchCalls.isEmpty(),
             )
         } finally {
             vm.cancelAndJoinScope()
@@ -691,6 +719,206 @@ class CatalogViewModelTest {
             vm.cancelAndJoinScope()
             userDb.close()
             catalogDb.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun snackbarConsumption_selectionClearingOnDelete_savedStateRecreation_andRepoFailures() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val customItem = UnifiedFoodItem(
+            sourceType = FoodOriginType.CUSTOM,
+            id = 42L,
+            name = "Oat Muffin",
+            kcalPer100g = 280.0,
+            proteinPer100g = 8.0,
+            carbsPer100g = 42.0,
+            fatPer100g = 9.0,
+        )
+        val customDomain = CustomFoodItem(
+            id = 42L,
+            name = "Oat Muffin",
+            kcalPer100g = 280.0,
+            proteinPer100g = 8.0,
+            carbsPer100g = 42.0,
+            fatPer100g = 9.0,
+        )
+        val customFlow = MutableStateFlow(listOf(customDomain))
+        var shouldFail = false
+        val failingCatalogRepo = object : FoodCatalogRepository {
+            override fun observeCatalogFavoriteIds(): Flow<Set<Long>> = MutableStateFlow(emptySet())
+            override suspend fun searchFoods(query: String, filter: CatalogFilter, limit: Int): List<UnifiedFoodItem> =
+                if (customFlow.value.isEmpty()) emptyList() else listOf(customItem)
+            override suspend fun setCatalogFavorite(catalogFoodId: Long, isFavorite: Boolean) {
+                if (shouldFail) throw IllegalStateException("fav failed")
+            }
+            override suspend fun setCustomFoodFavorite(customFoodId: Long, isFavorite: Boolean) {
+                if (shouldFail) throw IllegalStateException("custom fav failed")
+            }
+            override suspend fun getCatalogFoodById(catalogFoodId: Long): CatalogFoodItem? = null
+            override suspend fun getPortionsForFood(sourceType: FoodOriginType, foodId: Long): List<FoodPortion> =
+                emptyList()
+        }
+        val failingCustomRepo = object : CustomFoodRepository {
+            override fun observeActiveCustomFoods(): Flow<List<CustomFoodItem>> = customFlow
+            override suspend fun searchCustomFoods(query: String): List<CustomFoodItem> = customFlow.value
+            override suspend fun getActiveCustomFoodById(id: Long): CustomFoodItem? =
+                customFlow.value.firstOrNull { it.id == id }
+            override suspend fun createCustomFood(
+                name: String,
+                brand: String,
+                kcalPer100g: Double,
+                proteinPer100g: Double,
+                carbsPer100g: Double,
+                fatPer100g: Double,
+                portions: List<FoodPortion>,
+                isFavorite: Boolean,
+            ): Long {
+                if (shouldFail) throw IllegalStateException("create failed")
+                return 42L
+            }
+            override suspend fun updateCustomFood(
+                id: Long,
+                name: String,
+                brand: String,
+                kcalPer100g: Double,
+                proteinPer100g: Double,
+                carbsPer100g: Double,
+                fatPer100g: Double,
+                portions: List<FoodPortion>,
+            ) {
+                if (shouldFail) throw IllegalStateException("update failed")
+            }
+            override suspend fun setFavorite(id: Long, isFavorite: Boolean) = Unit
+            override suspend fun softDeleteCustomFood(id: Long) {
+                if (shouldFail) throw IllegalStateException("soft delete failed")
+                customFlow.value = emptyList()
+            }
+            override suspend fun hardDeleteCustomFood(id: Long) {
+                if (shouldFail) throw IllegalStateException("hard delete failed")
+                customFlow.value = emptyList()
+            }
+        }
+        val failingDiaryRepo = object : DiaryRepository by FakeDiaryRepository() {
+            override suspend fun logCustomFood(
+                date: LocalDate,
+                mealSlot: MealSlot,
+                customFoodId: Long,
+                grams: Double,
+                notes: String,
+                portionQuantity: Double?,
+                portionUnit: String?,
+            ): Long {
+                if (shouldFail) throw IllegalStateException("log failed")
+                return 99L
+            }
+        }
+
+        val savedState = SavedStateHandle()
+        val vm = CatalogViewModel(
+            savedStateHandle = savedState,
+            foodCatalogRepository = failingCatalogRepo,
+            customFoodRepository = failingCustomRepo,
+            diaryRepository = failingDiaryRepo,
+            todayProvider = { LocalDate.of(2026, 10, 15) },
+            computeDispatcher = testDispatcher,
+        )
+        var recreatedVm: CatalogViewModel? = null
+        try {
+            runCurrent()
+            // 1. selectItem + selectItem(null)
+            vm.selectItem(customItem)
+            runCurrent()
+            assertEquals(42L, vm.uiState.value.selectedItem?.id)
+            vm.selectItem(null)
+            runCurrent()
+            assertNull(vm.uiState.value.selectedItem)
+
+            // 2. Repository failure paths emit snackbar errors and consumeSnackbarEvent clears them
+            shouldFail = true
+            vm.toggleFavorite(customItem)
+            runCurrent()
+            val favErr = vm.uiState.value.snackbarEvent!!
+            assertEquals("custom fav failed", favErr.message)
+            vm.consumeSnackbarEvent(favErr.id + 999L)
+            runCurrent()
+            assertNotNull(vm.uiState.value.snackbarEvent)
+            vm.consumeSnackbarEvent(favErr.id)
+            runCurrent()
+            assertNull(vm.uiState.value.snackbarEvent)
+
+            vm.logFood(
+                item = customItem,
+                quantity = 2.0,
+                unit = "pieces",
+                grams = 120.0,
+                mealSlot = MealSlot.LUNCH,
+                notes = "with butter",
+            )
+            runCurrent()
+            assertEquals("log failed", vm.uiState.value.snackbarEvent?.message)
+
+            vm.createCustomFood(
+                name = "Bad",
+                kcalPer100g = 100.0,
+                proteinPer100g = 5.0,
+                carbsPer100g = 10.0,
+                fatPer100g = 2.0,
+            )
+            runCurrent()
+            assertEquals("create failed", vm.uiState.value.snackbarEvent?.message)
+
+            vm.updateCustomFood(
+                id = 42L,
+                name = "Bad",
+                kcalPer100g = 100.0,
+                proteinPer100g = 5.0,
+                carbsPer100g = 10.0,
+                fatPer100g = 2.0,
+            )
+            runCurrent()
+            assertEquals("update failed", vm.uiState.value.snackbarEvent?.message)
+
+            vm.softDeleteCustomFood(42L)
+            runCurrent()
+            assertEquals("soft delete failed", vm.uiState.value.snackbarEvent?.message)
+
+            vm.hardDeleteCustomFood(42L)
+            runCurrent()
+            assertEquals("hard delete failed", vm.uiState.value.snackbarEvent?.message)
+
+            // 3. Delete while selected clears selectedItem
+            shouldFail = false
+            vm.selectItem(customItem)
+            runCurrent()
+            assertEquals(42L, vm.uiState.value.selectedItem?.id)
+            vm.softDeleteCustomFood(42L)
+            runCurrent()
+            assertNull(vm.uiState.value.selectedItem)
+            assertEquals("Custom food archived", vm.uiState.value.snackbarEvent?.message)
+
+            // 4. SavedStateHandle recreation restores query and filter
+            vm.updateQuery("muffin")
+            vm.selectFilter(CatalogFilter.FAVORITES)
+            advanceTimeBy(200)
+            runCurrent()
+
+            recreatedVm = CatalogViewModel(
+                savedStateHandle = savedState,
+                foodCatalogRepository = failingCatalogRepo,
+                customFoodRepository = failingCustomRepo,
+                diaryRepository = failingDiaryRepo,
+                todayProvider = { LocalDate.of(2026, 10, 15) },
+                computeDispatcher = testDispatcher,
+            )
+            runCurrent()
+            assertEquals("muffin", recreatedVm.uiState.value.query)
+            assertEquals("muffin", recreatedVm.uiState.value.appliedQuery)
+            assertEquals(CatalogFilter.FAVORITES, recreatedVm.uiState.value.selectedFilter)
+        } finally {
+            recreatedVm?.cancelAndJoinScope()
+            vm.cancelAndJoinScope()
             Dispatchers.resetMain()
         }
     }
