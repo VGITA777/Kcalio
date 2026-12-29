@@ -117,8 +117,28 @@ class MlKitNanoPromptGatewayTest {
             assertEquals(1, events.size)
             val failed = events.single() as NanoDownloadEvent.Failed
             assertEquals("Gemini Nano is unavailable on this device.", failed.message)
+            assertNull(failed.errorCode)
         } finally {
             blankMessageGateway.close()
+        }
+
+        val genAiErrorGateway = MlKitNanoPromptGateway(
+            modelFactory = {
+                throw GenAiException(
+                    "AICore unavailable",
+                    null,
+                    GenAiException.ErrorCode.NOT_AVAILABLE,
+                )
+            },
+        )
+        try {
+            val events = genAiErrorGateway.download().toList()
+            assertEquals(1, events.size)
+            val failed = events.single() as NanoDownloadEvent.Failed
+            assertEquals("AICore unavailable", failed.message)
+            assertEquals(GenAiException.ErrorCode.NOT_AVAILABLE, failed.errorCode)
+        } finally {
+            genAiErrorGateway.close()
         }
 
         val cancellingGateway = MlKitNanoPromptGateway(

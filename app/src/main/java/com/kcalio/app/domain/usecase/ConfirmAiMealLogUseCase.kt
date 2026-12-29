@@ -240,8 +240,7 @@ class ConfirmAiMealLogUseCase(
 
         val logPortion = if (item.servingQuantity != null &&
             item.servingUnit != null &&
-            !PortionUnitNormalizer.isGramUnit(item.servingUnit) &&
-            item.servingQuantity > 0.0
+            !PortionUnitNormalizer.isGramUnit(item.servingUnit)
         ) {
             val quantity = ValidationGuards.requirePositiveQuantity(
                 item.servingQuantity,

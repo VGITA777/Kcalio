@@ -81,10 +81,12 @@ class MlKitNanoPromptGateway(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val errorCode = (e as? GenAiException)?.errorCode
             return kotlinx.coroutines.flow.flowOf(
                 NanoDownloadEvent.Failed(
                     message = e.message?.takeIf { it.isNotBlank() }
                         ?: "Gemini Nano is unavailable on this device.",
+                    errorCode = errorCode,
                 )
             )
         }

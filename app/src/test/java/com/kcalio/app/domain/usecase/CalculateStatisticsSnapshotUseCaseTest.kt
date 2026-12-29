@@ -638,6 +638,46 @@ class CalculateStatisticsSnapshotUseCaseTest {
         assertTrue(clampedMin.canStepForward)
     }
 
+    @Test
+    fun quarterWeeklyBuckets_ignoreZeroKcalGoalOnLoggedDays() {
+        val start90 = LocalDate.of(2025, 12, 31)
+        val snapshot = useCase(
+            today = today,
+            timeframe = StatisticsTimeframe.QUARTER,
+            windowOffset = 0,
+            dailySummaries = listOf(
+                // Week 0: only logged day has a 0 kcal goal -> NO_GOAL and null goalKcal
+                summary(start90.toString(), kcal = 1900.0),
+                // Week 1: day 0 has a 0 kcal goal, day 3 has a 2000 kcal goal -> must not dilute to 1000
+                summary(start90.plusDays(7).toString(), kcal = 1800.0),
+                summary(start90.plusDays(10).toString(), kcal = 2200.0),
+            ),
+            goalsUpToEnd = listOf(
+                goal(start90.toString(), GoalDirection.MAINTAIN, kcal = 0, protein = 0, carbs = 0, fat = 0),
+                goal(start90.plusDays(10).toString(), GoalDirection.MAINTAIN, kcal = 2000),
+            ),
+            weightsSeededInRange = emptyList(),
+            mealTotals = emptyList(),
+            topFoods = emptyList(),
+            loggedDatesUpToToday = emptyList(),
+        )
+
+        val week0 = snapshot.calorieBuckets[0]
+        assertEquals(1, week0.loggedDaysCount)
+        assertNull(week0.goalKcal)
+        assertEquals(CalorieAdherenceStatus.NO_GOAL, week0.status)
+
+        val week1 = snapshot.calorieBuckets[1]
+        assertEquals(2, week1.loggedDaysCount)
+        assertEquals(2000.0, week1.avgKcal, 1e-9)
+        assertEquals(2000, week1.goalKcal)
+        assertEquals(CalorieAdherenceStatus.ON_TARGET, week1.status)
+
+        assertEquals(1, snapshot.daysWithGoalAndLogsCount)
+        assertEquals(1, snapshot.onTargetDaysCount)
+        assertEquals(2000, snapshot.avgGoalKcal)
+    }
+
     private fun summary(
         dateIso: String,
         kcal: Double = 2000.0,

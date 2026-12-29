@@ -349,7 +349,36 @@ class ConfirmAiMealLogUseCaseTest {
                 // expected
             }
 
-            // 8. Sub-0.1g item WITHOUT saveToMyFoods IS valid (> 0.0) under §6.3
+            // 8. Invalid non-gram servingQuantity values consistently rejected before any DB write
+            listOf(
+                0.0,
+                -1.0,
+                Double.NaN,
+                Double.NEGATIVE_INFINITY,
+                Double.POSITIVE_INFINITY,
+                1_000_000_001.0,
+            ).forEach { invalidQty ->
+                try {
+                    useCase(
+                        logDate,
+                        MealSlot.LUNCH,
+                        listOf(
+                            validFirstItem.copy(
+                                saveToMyFoods = false,
+                                servingQuantity = invalidQty,
+                                servingUnit = "cup",
+                            ),
+                        ),
+                    )
+                    fail("Expected IllegalArgumentException for servingQuantity=$invalidQty")
+                } catch (_: IllegalArgumentException) {
+                    // expected
+                }
+            }
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_logs"))
+            assertEquals(0L, userDb.querySingleLong("SELECT COUNT(*) FROM food_log_portions"))
+
+            // 9. Sub-0.1g item WITHOUT saveToMyFoods IS valid (> 0.0) under §6.3
             val validPinch = subMinServingItem.copy(saveToMyFoods = false)
             val ids = useCase(logDate, MealSlot.SNACKS, listOf(validPinch))
             assertEquals(1, ids.size)

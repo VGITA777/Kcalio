@@ -172,4 +172,43 @@ class ReviewMealItemTest {
         val decoded = Json.decodeFromString<List<ReviewMealItem>>(json)
         assertEquals(listOf(catalogItem, modifiedSaved), decoded)
     }
+
+    @Test
+    fun withUpdatedPortion_rejectsPureNumericFractionAndNulUnitsToMatchPersistenceGuards() {
+        val item = ReviewMealItem(
+            localId = "portion-1",
+            name = "Sourdough Bread",
+            estimatedGrams = 60.0,
+            kcal = 160.0,
+            proteinG = 6.0,
+            carbsG = 32.0,
+            fatG = 1.0,
+            servingQuantity = 2.0,
+            servingUnit = "slice",
+        )
+
+        listOf(
+            "",
+            "   ",
+            "123",
+            "1.5",
+            "1/2",
+            "1 / 2",
+            "2 1/2",
+            "1e3",
+            "cup\u0000",
+            "g\u0000",
+        ).forEach { invalidUnit ->
+            assertEquals(
+                "Expected unchanged item for invalid unit '$invalidUnit'",
+                item,
+                item.withUpdatedPortion(quantity = 1.0, unit = invalidUnit, newGrams = 30.0),
+            )
+        }
+
+        val updated = item.withUpdatedPortion(quantity = 3.0, unit = "slices", newGrams = 90.0)
+        assertEquals(3.0, updated.servingQuantity!!, 1e-9)
+        assertEquals("slice", updated.servingUnit)
+        assertEquals(90.0, updated.estimatedGrams, 1e-9)
+    }
 }

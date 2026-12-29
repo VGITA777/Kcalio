@@ -71,12 +71,16 @@ data class ReviewMealItem(
             )
         }
 
-        val normalizedUnit = PortionUnitNormalizer.normalizeUnitLabel(unit)
         if (!quantity.isFinite() ||
             quantity <= 0.0 ||
-            quantity > ValidationGuards.MAX_DOMAIN_REAL ||
-            normalizedUnit.isBlank()
+            quantity > ValidationGuards.MAX_DOMAIN_REAL
         ) {
+            return this
+        }
+
+        val normalizedUnit = try {
+            ValidationGuards.requireNonGramUnitLabel(unit, "unit")
+        } catch (_: IllegalArgumentException) {
             return this
         }
 

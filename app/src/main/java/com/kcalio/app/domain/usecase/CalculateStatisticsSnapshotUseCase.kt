@@ -352,7 +352,7 @@ class CalculateStatisticsSnapshotUseCase {
                     bucketTotalFatG += summary.totalFatG
 
                     val goal = dayGoals[dayIdx]
-                    if (goal != null) {
+                    if (goal != null && goal.kcalTarget > 0) {
                         goalKcalSum += goal.kcalTarget
                         goalCount++
                         lastLoggedGoal = goal
