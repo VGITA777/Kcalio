@@ -90,10 +90,14 @@
     <string name="settings_api_key_test">Test connection</string>
     <string name="settings_api_key_testing">Testing…</string>
     <string name="settings_api_key_not_configured">Not configured</string>
+    <string name="settings_api_key_studio_link_title">Get API key in Google AI Studio</string>
     <string name="settings_model_heading">Gemini model</string>
     <string name="settings_custom_model_option">Custom model ID</string>
     <string name="settings_custom_model_label">Model ID</string>
     <string name="settings_custom_model_apply">Apply</string>
+    <string name="settings_model_ids_link_title">Find Gemini model IDs</string>
+    <string name="settings_external_link_opens_browser">Opens in browser</string>
+    <string name="settings_external_link_no_browser">No browser app available to open this link.</string>
     <string name="settings_grounding_heading">Search grounding</string>
     <string name="settings_grounding_title">Google Search grounding</string>
     <string name="settings_grounding_summary">Help Gemini look up packaged or restaurant nutrition facts.</string>

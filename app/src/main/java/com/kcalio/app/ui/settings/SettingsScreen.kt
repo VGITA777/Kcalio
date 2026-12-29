@@ -5,6 +5,8 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SecureTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -63,6 +67,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -106,6 +113,7 @@ import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 private val UsageTileLeadingShape = RoundedCornerShape(
@@ -121,6 +129,7 @@ private val UsageTileTrailingShape = RoundedCornerShape(
     topEnd = 20.dp,
     bottomEnd = 20.dp,
 )
+private val GoogleAiStudioIconBadgeShape = RoundedCornerShape(10.dp)
 
 private data class RoutingModeDescriptor(
     val mode: AiRoutingMode,
@@ -181,11 +190,40 @@ fun SettingsScreen(
     onDismissGoalFeedback: () -> Unit = {},
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     onSelectColorPalette: (AppColorPalette) -> Unit = {},
+    onOpenExternalUrl: ((String) -> Unit)? = null,
 ) {
     val apiKeyFieldState = rememberTextFieldState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showGoalCalculatorSheet by rememberSaveable { mutableStateOf(false) }
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Hoist LocalUriHandler once at screen root instead of reading it inside LazyColumn items.
+    val uriHandler = LocalUriHandler.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
+    val noBrowserMessage = stringResource(R.string.settings_external_link_no_browser)
+    val opensInBrowserLabel = stringResource(R.string.settings_external_link_opens_browser)
+    val currentOnOpenExternalUrl by rememberUpdatedState(onOpenExternalUrl)
+    val currentNoBrowserMessage by rememberUpdatedState(noBrowserMessage)
+
+    val openExternalUrl = remember(uriHandler, snackbarHostState, snackbarScope) {
+        { url: String ->
+            val customHandler = currentOnOpenExternalUrl
+            if (customHandler != null) {
+                customHandler(url)
+            } else if (!GoogleAiStudioLinks.openExternalUriSafely(uriHandler, url)) {
+                snackbarScope.launch {
+                    snackbarHostState.showSnackbar(currentNoBrowserMessage)
+                }
+            }
+        }
+    }
+    val onOpenApiKeysStudio = remember(openExternalUrl) {
+        { openExternalUrl(GoogleAiStudioLinks.API_KEYS_URL) }
+    }
+    val onOpenModelIdsDocs = remember(openExternalUrl) {
+        { openExternalUrl(GoogleAiStudioLinks.MODEL_IDS_URL) }
+    }
 
     // Hoist all 5 ActivityResultLaunchers once at screen root so scrolling BackupRestoreSection
     // in and out of the LazyColumn never unregisters/re-registers ActivityResultRegistry contracts.
@@ -221,6 +259,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.surface,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             MediumFlexibleTopAppBar(
                 title = {
@@ -295,6 +334,8 @@ fun SettingsScreen(
                             onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
                             onClearApiKey = onClearApiKey,
                             onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                            onOpenApiKeysStudio = onOpenApiKeysStudio,
+                            opensInBrowserLabel = opensInBrowserLabel,
                         )
                         ModelAndGroundingSection(
                             aiPreferences = uiState.aiPreferences,
@@ -306,6 +347,8 @@ fun SettingsScreen(
                             onCustomModelDraftChange = onCustomModelDraftChange,
                             onApplyCustomModel = onApplyCustomModel,
                             onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                            onOpenModelIdsDocs = onOpenModelIdsDocs,
+                            opensInBrowserLabel = opensInBrowserLabel,
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                     }
@@ -415,6 +458,8 @@ fun SettingsScreen(
                             onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
                             onClearApiKey = onClearApiKey,
                             onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                            onOpenApiKeysStudio = onOpenApiKeysStudio,
+                            opensInBrowserLabel = opensInBrowserLabel,
                             modifier = sectionModifier,
                         )
                     }
@@ -430,6 +475,8 @@ fun SettingsScreen(
                             onCustomModelDraftChange = onCustomModelDraftChange,
                             onApplyCustomModel = onApplyCustomModel,
                             onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                            onOpenModelIdsDocs = onOpenModelIdsDocs,
+                            opensInBrowserLabel = opensInBrowserLabel,
                             modifier = sectionModifier,
                         )
                     }
@@ -578,6 +625,8 @@ private fun ApiKeySettingsSection(
     onSaveApiKey: () -> Unit,
     onClearApiKey: () -> Unit,
     onTestConnection: () -> Unit,
+    onOpenApiKeysStudio: () -> Unit,
+    opensInBrowserLabel: String,
     modifier: Modifier = Modifier,
 ) {
     var revealKey by rememberSaveable { mutableStateOf(false) }
@@ -822,6 +871,14 @@ private fun ApiKeySettingsSection(
                 TestConnectionUiState.Testing -> Unit
             }
         }
+
+        GoogleAiStudioLinkRow(
+            title = stringResource(R.string.settings_api_key_studio_link_title),
+            urlLabel = GoogleAiStudioLinks.API_KEYS_DISPLAY_HOST,
+            leadingIconRes = R.drawable.ic_key,
+            opensInBrowserLabel = opensInBrowserLabel,
+            onClick = onOpenApiKeysStudio,
+        )
     }
 }
 
@@ -882,6 +939,8 @@ private fun ModelAndGroundingSection(
     onCustomModelDraftChange: (String) -> Unit,
     onApplyCustomModel: () -> Unit,
     onToggleGoogleSearchGrounding: (Boolean) -> Unit,
+    onOpenModelIdsDocs: () -> Unit,
+    opensInBrowserLabel: String,
     modifier: Modifier = Modifier,
 ) {
     val presets = GeminiModelPreset.entries
@@ -985,6 +1044,14 @@ private fun ModelAndGroundingSection(
             )
         }
 
+        GoogleAiStudioLinkRow(
+            title = stringResource(R.string.settings_model_ids_link_title),
+            urlLabel = GoogleAiStudioLinks.MODEL_IDS_DISPLAY_HOST,
+            leadingIconRes = R.drawable.ic_auto_awesome,
+            opensInBrowserLabel = opensInBrowserLabel,
+            onClick = onOpenModelIdsDocs,
+        )
+
         SettingsSegmentedRow(
             title = stringResource(R.string.settings_grounding_title),
             supportingText = stringResource(R.string.settings_grounding_summary),
@@ -1079,6 +1146,71 @@ private fun CustomModelInputRow(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GoogleAiStudioLinkRow(
+    title: String,
+    urlLabel: String,
+    @DrawableRes leadingIconRes: Int,
+    opensInBrowserLabel: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = SettingsSegmentedSingleShape
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = shape,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(GoogleAiStudioIconBadgeShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(leadingIconRes),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = urlLabel,
+                style = DataNumeralSmallStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_open_in_new),
+            contentDescription = opensInBrowserLabel,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
@@ -1299,6 +1431,134 @@ private fun SettingsScreenLightPreview() {
     }
 }
 
+@Preview(name = "Settings AI Studio Links Light", widthDp = 412, heightDp = 1120, showBackground = true)
+@Composable
+private fun SettingsAiStudioLinksLightPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        val apiKeyFieldState = rememberTextFieldState()
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                ApiKeySettingsSection(
+                    apiKeyStatus = ApiKeyStatus(isConfigured = false),
+                    apiKeyFieldState = apiKeyFieldState,
+                    keyFeedbackMessage = null,
+                    keyFeedbackIsError = false,
+                    testConnectionState = TestConnectionUiState.Idle,
+                    emphasizePrimarySave = true,
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestConnection = {},
+                    onOpenApiKeysStudio = {},
+                    opensInBrowserLabel = "Opens in browser",
+                )
+                ModelAndGroundingSection(
+                    aiPreferences = AiPreferences(
+                        selectedPreset = GeminiModelPreset.GEMINI_HELIUM,
+                        googleSearchGroundingEnabled = true,
+                        routingMode = AiRoutingMode.AUTO,
+                    ),
+                    isCustomSelected = true,
+                    customModelDraft = "gemini-2.5-pro",
+                    customModelError = null,
+                    onSelectPreset = {},
+                    onSelectCustomOption = {},
+                    onCustomModelDraftChange = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                    onOpenModelIdsDocs = {},
+                    opensInBrowserLabel = "Opens in browser",
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Settings AI Studio Links Dark", widthDp = 412, heightDp = 1180, showBackground = true)
+@Composable
+private fun SettingsAiStudioLinksDarkPreview() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        val apiKeyFieldState = rememberTextFieldState()
+        Surface(color = MaterialTheme.colorScheme.surface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(28.dp),
+            ) {
+                ApiKeySettingsSection(
+                    apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
+                    apiKeyFieldState = apiKeyFieldState,
+                    keyFeedbackMessage = null,
+                    keyFeedbackIsError = false,
+                    testConnectionState = TestConnectionUiState.Success("gemini-helium"),
+                    emphasizePrimarySave = true,
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestConnection = {},
+                    onOpenApiKeysStudio = {},
+                    opensInBrowserLabel = "Opens in browser",
+                )
+                ModelAndGroundingSection(
+                    aiPreferences = AiPreferences(
+                        selectedPreset = GeminiModelPreset.GEMINI_3_6_FLASH,
+                        googleSearchGroundingEnabled = false,
+                        routingMode = AiRoutingMode.BYOK_ONLY,
+                    ),
+                    isCustomSelected = false,
+                    customModelDraft = "",
+                    customModelError = null,
+                    onSelectPreset = {},
+                    onSelectCustomOption = {},
+                    onCustomModelDraftChange = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                    onOpenModelIdsDocs = {},
+                    opensInBrowserLabel = "Opens in browser",
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Settings Expanded Light", widthDp = 960, heightDp = 1280, showBackground = true)
+@Composable
+private fun SettingsScreenLightExpandedPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        SettingsScreen(
+            uiState = SettingsUiState(
+                themePreferences = ThemePreferences(
+                    mode = ThemeMode.LIGHT,
+                    palette = AppColorPalette.BOTANICAL_SAGE,
+                ),
+                apiKeyStatus = ApiKeyStatus(isConfigured = false),
+                aiPreferences = AiPreferences(
+                    routingMode = AiRoutingMode.AUTO,
+                ),
+                isCustomModelOptionSelected = true,
+                customModelDraft = "gemini-2.5-pro",
+                cloudByokUsage = AiUsageSummary(totalCount = 6, successCount = 6, failureCount = 0),
+                nanoAvailabilityState = NanoAvailabilityState.Available,
+                onDeviceNanoUsage = AiUsageSummary(totalCount = 2, successCount = 2, failureCount = 0),
+            ),
+            onNavigateBack = {},
+            onSaveApiKey = {},
+            onClearApiKey = {},
+            onTestConnection = {},
+            onConsumeClearKeyInputEvent = {},
+            onSelectPresetModel = {},
+            onSelectCustomModelOption = {},
+            onCustomModelDraftChange = {},
+            onApplyCustomModel = {},
+            onToggleGoogleSearchGrounding = {},
+        )
+    }
+}
+
 @Preview(name = "Settings Compact Dark Usage", widthDp = 412, heightDp = 960, showBackground = true)
 @Composable
 private fun SettingsScreenDarkUsagePreview() {
@@ -1324,6 +1584,8 @@ private fun SettingsScreenDarkUsagePreview() {
                     onCustomModelDraftChange = {},
                     onApplyCustomModel = {},
                     onToggleGoogleSearchGrounding = {},
+                    onOpenModelIdsDocs = {},
+                    opensInBrowserLabel = "Opens in browser",
                 )
                 UsageStatsSection(
                     cloudByokUsage = AiUsageSummary(totalCount = 0, successCount = 0, failureCount = 0),
