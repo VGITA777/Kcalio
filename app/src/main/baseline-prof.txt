@@ -12,6 +12,8 @@ HSPLcom/kcalio/app/ui/navigation/**;->**(**)**
 Lcom/kcalio/app/ui/navigation/**;
 HSPLcom/kcalio/app/ui/diary/**;->**(**)**
 Lcom/kcalio/app/ui/diary/**;
+HSPLcom/kcalio/app/ui/statistics/**;->**(**)**
+Lcom/kcalio/app/ui/statistics/**;
 HSPLcom/kcalio/app/ui/catalog/**;->**(**)**
 Lcom/kcalio/app/ui/catalog/**;
 HSPLcom/kcalio/app/ui/components/**;->**(**)**
@@ -24,6 +26,8 @@ HSPLcom/kcalio/app/ui/ai/**;->**(**)**
 Lcom/kcalio/app/ui/ai/**;
 HSPLcom/kcalio/app/domain/model/**;->**(**)**
 Lcom/kcalio/app/domain/model/**;
+HSPLcom/kcalio/app/domain/usecase/**;->**(**)**
+Lcom/kcalio/app/domain/usecase/**;
 HSPLcom/kcalio/app/data/repository/**;->**(**)**
 Lcom/kcalio/app/data/repository/**;
 

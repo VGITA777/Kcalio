@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.fadeIn
@@ -53,7 +54,6 @@ import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
@@ -63,6 +63,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -121,6 +122,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import com.kcalio.app.R
@@ -135,11 +137,18 @@ import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.PortionFormatter
+import com.kcalio.app.domain.model.StatisticsFocusSection
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
 import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.components.horizontalFadingEdge
 import com.kcalio.app.ui.components.rememberWindowBreakpoints
+import com.kcalio.app.ui.navigation.AppNavigationShell
+import com.kcalio.app.ui.navigation.FloatingNavigationPillOverlayHeight
+import com.kcalio.app.ui.navigation.LocalBottomNavigationBarHeight
+import com.kcalio.app.ui.navigation.LocalContentWindowBreakpoints
+import com.kcalio.app.ui.navigation.LocalHasBottomNavigationBar
+import com.kcalio.app.ui.navigation.Route
 import com.kcalio.app.ui.settings.GoalCalculatorSheet
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
@@ -149,6 +158,8 @@ import com.kcalio.app.ui.theme.HeroDiaryKcalStyle
 import com.kcalio.app.ui.theme.KcalioMacroColors
 import com.kcalio.app.ui.theme.KcalioTheme
 import com.kcalio.app.ui.theme.MacroColorRole
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -284,7 +295,15 @@ internal class DiaryRowResources(
     val sourceBadgeStyle: TextStyle,
     val removeEntryStyle: TextStyle,
     val macroDotStyle: TextStyle,
+    val fastSpatialFloatSpec: FiniteAnimationSpec<Float>,
+    val fastSpatialIntSizeSpec: FiniteAnimationSpec<IntSize>,
+    val slowSpatialFloatSpec: FiniteAnimationSpec<Float>,
+    val defaultSpatialFloatSpec: FiniteAnimationSpec<Float>,
+    val defaultEffectsIntSpec: FiniteAnimationSpec<Int>,
+    val fastEffectsColorSpec: FiniteAnimationSpec<Color>,
 )
+
+private class FabMenuMountLatch(var hasMounted: Boolean)
 
 internal val LocalDiaryRowResources = staticCompositionLocalOf<DiaryRowResources?> { null }
 
@@ -296,6 +315,7 @@ internal fun ProvideDiaryRowResources(
         colorScheme = MaterialTheme.colorScheme,
         typography = MaterialTheme.typography,
         macroColors = KcalioTheme.macroColors,
+        motionScheme = MaterialTheme.motionScheme,
     )
     CompositionLocalProvider(
         LocalDiaryRowResources provides resources,
@@ -385,6 +405,9 @@ fun DiaryScreen(
     onSoftDeleteWeight: () -> Unit = {},
     onSaveGoalPlan: (GoalCalculationInput) -> Unit = {},
     onSelectDate: (LocalDate) -> Unit = {},
+    hasBottomNavigationBar: Boolean = false,
+    reselectEvents: Flow<Route>? = null,
+    onOpenStatistics: (StatisticsFocusSection) -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val undoLabel = stringResource(R.string.undo)
@@ -442,11 +465,27 @@ fun DiaryScreen(
         }
     }
 
-    val breakpoints = rememberWindowBreakpoints()
+    val breakpoints = LocalContentWindowBreakpoints.current ?: rememberWindowBreakpoints()
     val isExpandedTwoPane = breakpoints.isExpandedTwoPane
     val isLargeWindow = breakpoints.isLargeWindow
     val isWideSinglePane = breakpoints.isWideSinglePane
     val horizontalMargin = breakpoints.horizontalMargin
+
+    val currentIsExpandedTwoPane by rememberUpdatedState(isExpandedTwoPane)
+    if (reselectEvents != null) {
+        LaunchedEffect(reselectEvents) {
+            reselectEvents.collect { route ->
+                if (route == Route.Diary) {
+                    if (currentIsExpandedTwoPane) {
+                        launch { expandedMealsListState.animateScrollToItem(0) }
+                        launch { expandedLeadingScrollState.animateScrollTo(0) }
+                    } else {
+                        singlePaneListState.animateScrollToItem(0)
+                    }
+                }
+            }
+        }
+    }
 
     // Use Compose 1.13+ computedStateOf and keep as State holder (do NOT read .value here)
     // so crossing the 8px scroll threshold never recomposes DiaryScreen or LazyColumn.
@@ -472,6 +511,7 @@ fun DiaryScreen(
         colorScheme = MaterialTheme.colorScheme,
         typography = MaterialTheme.typography,
         macroColors = KcalioTheme.macroColors,
+        motionScheme = MaterialTheme.motionScheme,
     )
 
     val entryCountLabel = when (uiState.summary.entryCount) {
@@ -479,7 +519,15 @@ fun DiaryScreen(
         1 -> "1 item"
         else -> "${uiState.summary.entryCount} items"
     }
-    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val floatingBottomBarHeight = if (hasBottomNavigationBar) {
+        val shellHeight = LocalBottomNavigationBarHeight.current
+        if (shellHeight > 0.dp) shellHeight else FloatingNavigationPillOverlayHeight
+    } else {
+        0.dp
+    }
+    val navBarBottomPadding = WindowInsets.navigationBars
+        .asPaddingValues()
+        .calculateBottomPadding() + floatingBottomBarHeight
 
     // Single-pass Box + Column avoids Scaffold's 5-pass SubcomposeLayout on every Back return to Diary.
     Box(
@@ -498,7 +546,6 @@ fun DiaryScreen(
                 resources = rowResources,
                 onOpenHistory = { activeSheet = ActiveDiarySheet.DATE_HISTORY },
                 onGoToToday = onGoToToday,
-                onOpenCatalog = { onOpenCatalog(uiState.selectedDateIso, null) },
                 onOpenSettings = onOpenSettings,
             )
 
@@ -559,6 +606,7 @@ fun DiaryScreen(
                             sevenDayAverageKg = uiState.sevenDayWeightAverage?.averageKg,
                             sevenDaySampleCount = uiState.sevenDayWeightAverage?.sampleCount ?: 0,
                             weightBadgeShape = rowResources.gemShape,
+                            weightPainter = rowResources.monitorWeightPainter,
                             onClick = { activeSheet = ActiveDiarySheet.WEIGHT_LOG },
                         )
 
@@ -584,7 +632,7 @@ fun DiaryScreen(
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_search),
+                                        painter = rowResources.searchPainter,
                                         contentDescription = null,
                                         modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
                                     )
@@ -606,7 +654,7 @@ fun DiaryScreen(
                                     modifier = Modifier.weight(1f),
                                 ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_bolt),
+                                        painter = rowResources.boltPainter,
                                         contentDescription = null,
                                         modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
                                     )
@@ -636,7 +684,7 @@ fun DiaryScreen(
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
-                                            painter = painterResource(R.drawable.ic_auto_awesome),
+                                            painter = rowResources.autoAwesomePainter,
                                             contentDescription = null,
                                             modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
                                         )
@@ -650,6 +698,7 @@ fun DiaryScreen(
                                     }
                                     CopyYesterdayButton(
                                         isCopying = uiState.isCopyingYesterday,
+                                        copyPainter = rowResources.contentCopyPainter,
                                         onClick = onCopyYesterday,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -657,6 +706,7 @@ fun DiaryScreen(
                             } else {
                                 CopyYesterdayButton(
                                     isCopying = uiState.isCopyingYesterday,
+                                    copyPainter = rowResources.contentCopyPainter,
                                     onClick = onCopyYesterday,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -779,7 +829,7 @@ fun DiaryScreen(
                         start = if (isWideSinglePane) horizontalMargin else 0.dp,
                         end = if (isWideSinglePane) horizontalMargin else 0.dp,
                         top = 4.dp,
-                        bottom = navBarBottomPadding + 112.dp,
+                        bottom = navBarBottomPadding + 104.dp,
                     ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -951,7 +1001,14 @@ fun DiaryScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .navigationBarsPadding(),
+                    .navigationBarsPadding()
+                    .padding(
+                        bottom = if (floatingBottomBarHeight > 0.dp) {
+                            (floatingBottomBarHeight - 4.dp).coerceAtLeast(0.dp)
+                        } else {
+                            0.dp
+                        },
+                    ),
             )
         }
 
@@ -960,7 +1017,10 @@ fun DiaryScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = if (!uiState.isLoading && !isExpandedTwoPane) 84.dp else 12.dp),
+                .padding(
+                    bottom = floatingBottomBarHeight +
+                        if (!uiState.isLoading && !isExpandedTwoPane) 80.dp else 12.dp,
+                ),
         )
     }
 
@@ -1094,6 +1154,10 @@ fun DiaryScreen(
                     onSoftDeleteWeight()
                     activeSheet = ActiveDiarySheet.NONE
                 },
+                onOpenWeightTrends = {
+                    activeSheet = ActiveDiarySheet.NONE
+                    onOpenStatistics(StatisticsFocusSection.WEIGHT)
+                },
             )
         }
 
@@ -1134,13 +1198,14 @@ private fun MastheadScrollBackground(
     isScrolledProvider: () -> Boolean,
     surfaceColor: Color,
     scrolledColor: Color,
+    animationSpec: FiniteAnimationSpec<Color>,
     modifier: Modifier = Modifier,
 ) {
     // Leaf scope isolates scroll-threshold recomposition from masthead content & DiaryScreen.
     val isScrolled = isScrolledProvider()
     val containerColorState = animateColorAsState(
         targetValue = if (isScrolled) scrolledColor else surfaceColor,
-        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+        animationSpec = animationSpec,
         label = "masthead_bg",
     )
     Box(
@@ -1164,7 +1229,6 @@ private fun DiaryEditorialMasthead(
     resources: DiaryRowResources,
     onOpenHistory: () -> Unit,
     onGoToToday: () -> Unit,
-    onOpenCatalog: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val surfaceColor = resources.surfaceColor
@@ -1208,6 +1272,7 @@ private fun DiaryEditorialMasthead(
             isScrolledProvider = isScrolledProvider,
             surfaceColor = surfaceColor,
             scrolledColor = scrolledColor,
+            animationSpec = resources.fastEffectsColorSpec,
             modifier = Modifier.matchParentSize(),
         )
         Row(
@@ -1286,13 +1351,6 @@ private fun DiaryEditorialMasthead(
                     }
                 }
 
-                FilledTonalIconButton(onClick = onOpenCatalog) {
-                    Icon(
-                        painter = resources.searchPainter,
-                        contentDescription = stringResource(R.string.food_catalog),
-                    )
-                }
-
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         painter = resources.settingsPainter,
@@ -1319,16 +1377,16 @@ private fun DiaryFabMenu(
 ) {
     // Defer FloatingActionButtonMenu (and its 4 hidden menu items) until the user opens the FAB,
     // eliminating ~5ms of offscreen menu composition on every Back transition to Diary.
-    var hasMountedFabMenu by remember { mutableStateOf(expanded) }
-    if (expanded && !hasMountedFabMenu) {
-        hasMountedFabMenu = true
+    val mountLatch = remember { FabMenuMountLatch(hasMounted = expanded) }
+    if (expanded) {
+        mountLatch.hasMounted = true
     }
 
     val logMealDesc = stringResource(R.string.log_meal_action)
-    if (!hasMountedFabMenu) {
+    if (!mountLatch.hasMounted) {
         FloatingActionButton(
             onClick = {
-                hasMountedFabMenu = true
+                mountLatch.hasMounted = true
                 onExpandedChange(true)
             },
             containerColor = resources.primaryColor,
@@ -1674,6 +1732,7 @@ private fun WeightStrip(
     sevenDayAverageKg: Double?,
     sevenDaySampleCount: Int,
     weightBadgeShape: Shape,
+    weightPainter: Painter,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1698,7 +1757,7 @@ private fun WeightStrip(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_monitor_weight),
+                    painter = weightPainter,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.size(20.dp),
@@ -1755,6 +1814,7 @@ private fun WeightStrip(
 @Composable
 private fun CopyYesterdayButton(
     isCopying: Boolean,
+    copyPainter: Painter,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1767,7 +1827,7 @@ private fun CopyYesterdayButton(
         modifier = modifier,
     ) {
         Icon(
-            painter = painterResource(R.drawable.ic_content_copy),
+            painter = copyPainter,
             contentDescription = null,
             modifier = Modifier.size(ButtonDefaults.iconSizeFor(height)),
         )
@@ -1786,16 +1846,18 @@ private fun CopyYesterdayButton(
 private fun HeroKcalNumber(
     targetKcal: Int,
     color: Color,
+    animationSpec: FiniteAnimationSpec<Int>,
     modifier: Modifier = Modifier,
 ) {
     val animatedKcal by animateIntAsState(
         targetValue = targetKcal,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        animationSpec = animationSpec,
         label = "hero_kcal",
     )
+    val textStyle = remember(color) { HeroDiaryKcalStyle.copy(color = color) }
     BasicText(
         text = animatedKcal.coerceAtLeast(0).toString(),
-        style = HeroDiaryKcalStyle.copy(color = color),
+        style = textStyle,
         maxLines = 1,
         modifier = modifier,
     )
@@ -1806,15 +1868,17 @@ private fun HeroKcalNumber(
 private fun HeroPercentReadout(
     targetPercent: Int,
     color: Color,
+    animationSpec: FiniteAnimationSpec<Int>,
 ) {
     val animatedPercent by animateIntAsState(
         targetValue = targetPercent,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        animationSpec = animationSpec,
         label = "hero_percent",
     )
+    val textStyle = remember(color) { DataNumeralMediumStyle.copy(color = color) }
     BasicText(
         text = "${animatedPercent.coerceAtLeast(0)}%",
-        style = DataNumeralMediumStyle.copy(color = color),
+        style = textStyle,
         maxLines = 1,
     )
 }
@@ -1838,15 +1902,20 @@ private fun HeroEnergyEmblem(
             .drawWithCache {
                 val path = Path()
                 val matrix = Matrix()
+                var lastProgress = Float.NaN
                 onDrawBehind {
-                    path.rewind()
-                    morph.toPath(
-                        progress = progressProvider().coerceIn(0f, 1f),
-                        path = path,
-                    )
-                    matrix.reset()
-                    matrix.scale(this.size.width, this.size.height)
-                    path.transform(matrix)
+                    val progress = progressProvider().coerceIn(0f, 1f)
+                    if (progress != lastProgress) {
+                        path.rewind()
+                        morph.toPath(
+                            progress = progress,
+                            path = path,
+                        )
+                        matrix.reset()
+                        matrix.scale(this.size.width, this.size.height)
+                        path.transform(matrix)
+                        lastProgress = progress
+                    }
                     drawPath(path = path, color = containerColor)
                 }
             }
@@ -1866,6 +1935,7 @@ private fun HeroEnergyEmblem(
                 HeroPercentReadout(
                     targetPercent = percentValue,
                     color = contentColor,
+                    animationSpec = resources.defaultEffectsIntSpec,
                 )
             }
             else -> {
@@ -1914,7 +1984,7 @@ private fun DailyHeroSummary(
     // both HeroWavyProgressRing and HeroEnergyEmblem (drawWithCache) read it in Draw phase.
     val animatedProgressState = animateFloatAsState(
         targetValue = rawProgress,
-        animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+        animationSpec = resources.slowSpatialFloatSpec,
         label = "hero_progress",
     )
 
@@ -2010,6 +2080,7 @@ private fun DailyHeroSummary(
                         HeroKcalNumber(
                             targetKcal = totalKcalInt,
                             color = heroContentColor,
+                            animationSpec = resources.defaultEffectsIntSpec,
                             modifier = Modifier.alignByBaseline(),
                         )
                         BasicText(
@@ -2258,7 +2329,7 @@ private fun MacroColumn(
     // Keep State reference so drawWithCache reads .value in Draw phase without recomposing.
     val animatedFractionState = animateFloatAsState(
         targetValue = targetFraction,
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        animationSpec = resources.defaultSpatialFloatSpec,
         label = "macro_$label",
     )
     val actualInt = actualG.roundToInt().coerceAtLeast(0)
@@ -2341,6 +2412,7 @@ private fun rememberDiaryRowResources(
     colorScheme: androidx.compose.material3.ColorScheme,
     typography: Typography,
     macroColors: KcalioMacroColors,
+    motionScheme: MotionScheme,
 ): DiaryRowResources {
     val sunnyShape = MaterialShapes.Sunny.toShape()
     val cloverShape = MaterialShapes.Clover4Leaf.toShape()
@@ -2426,6 +2498,7 @@ private fun rememberDiaryRowResources(
         cookie4Shape,
         colorScheme,
         typography,
+        motionScheme,
     ) {
         DiaryRowResources(
             visualsBySlot = mapOf(
@@ -2507,6 +2580,12 @@ private fun rememberDiaryRowResources(
             sourceBadgeStyle = typography.labelSmall.copy(color = colorScheme.onSurfaceVariant),
             removeEntryStyle = typography.labelLarge.copy(color = colorScheme.error),
             macroDotStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSurfaceVariant),
+            fastSpatialFloatSpec = motionScheme.fastSpatialSpec(),
+            fastSpatialIntSizeSpec = motionScheme.fastSpatialSpec(),
+            slowSpatialFloatSpec = motionScheme.slowSpatialSpec(),
+            defaultSpatialFloatSpec = motionScheme.defaultSpatialSpec(),
+            defaultEffectsIntSpec = motionScheme.defaultEffectsSpec(),
+            fastEffectsColorSpec = motionScheme.fastEffectsSpec(),
         )
     }
 }
@@ -2622,7 +2701,7 @@ private fun MealSlotGroup(
     }
     val chevronRotationState = animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        animationSpec = resources.fastSpatialFloatSpec,
         label = "meal_chevron_${section.mealSlot.name}",
     )
     val headerShape = if (isExpanded) DiaryHeaderExpandedShape else DiaryCardShape
@@ -2630,7 +2709,7 @@ private fun MealSlotGroup(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()),
+            .animateContentSize(animationSpec = resources.fastSpatialIntSizeSpec),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
     ) {
         // Collapsible connected meal header with organic 38dp MaterialShape emblem & tonal kcal pill
@@ -2787,7 +2866,7 @@ private fun FoodLogSegmentedRow(
             .semantics {
                 stateDescription = if (isExpanded) "Details shown" else "Details hidden"
             }
-            .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec())
+            .animateContentSize(animationSpec = resources.fastSpatialIntSizeSpec)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -3275,8 +3354,45 @@ private fun DiaryScreenNoGoalLightPreview() {
     }
 }
 
+@Preview(name = "Phone With Bottom Nav Light", widthDp = 412, heightDp = 915, showBackground = true)
 @Composable
-private fun DiaryScreenPreviewHarness(uiState: DiaryUiState) {
+private fun DiaryScreenWithBottomNavLightPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        AppNavigationShell(
+            isTopLevelRoute = true,
+            currentTopLevelRoute = Route.Diary,
+            onSelectTopLevel = {},
+        ) {
+            DiaryScreenPreviewHarness(
+                uiState = sampleDiaryUiState(isToday = true),
+                hasBottomNavigationBar = LocalHasBottomNavigationBar.current,
+            )
+        }
+    }
+}
+
+@Preview(name = "Phone With Bottom Nav Dark", widthDp = 412, heightDp = 915, showBackground = true)
+@Composable
+private fun DiaryScreenWithBottomNavDarkPreview() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        AppNavigationShell(
+            isTopLevelRoute = true,
+            currentTopLevelRoute = Route.Diary,
+            onSelectTopLevel = {},
+        ) {
+            DiaryScreenPreviewHarness(
+                uiState = sampleDiaryUiState(isToday = true),
+                hasBottomNavigationBar = LocalHasBottomNavigationBar.current,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiaryScreenPreviewHarness(
+    uiState: DiaryUiState,
+    hasBottomNavigationBar: Boolean = false,
+) {
     DiaryScreen(
         uiState = uiState,
         onPreviousDay = {},
@@ -3293,5 +3409,6 @@ private fun DiaryScreenPreviewHarness(uiState: DiaryUiState) {
         onSoftDeleteFoodLog = {},
         onUndoSoftDeleteFoodLog = {},
         onConsumeSnackbarEvent = {},
+        hasBottomNavigationBar = hasBottomNavigationBar,
     )
 }

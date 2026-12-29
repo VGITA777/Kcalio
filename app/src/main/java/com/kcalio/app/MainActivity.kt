@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
+        window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
 
         val appContainer = (application as KcalioApplication).appContainer
@@ -53,8 +54,8 @@ class MainActivity : ComponentActivity() {
                         darkScrim = Color.TRANSPARENT,
                     ) { darkTheme },
                     navigationBarStyle = SystemBarStyle.auto(
-                        lightScrim = DEFAULT_LIGHT_SCRIM,
-                        darkScrim = DEFAULT_DARK_SCRIM,
+                        lightScrim = Color.TRANSPARENT,
+                        darkScrim = Color.TRANSPARENT,
                     ) { darkTheme },
                 )
             }
@@ -154,10 +155,5 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         (application as KcalioApplication).appContainer.setAppInForeground(false)
         super.onStop()
-    }
-
-    private companion object {
-        val DEFAULT_LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
-        val DEFAULT_DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
     }
 }

@@ -34,6 +34,7 @@ import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
+import com.kcalio.app.domain.usecase.CalculateStatisticsSnapshotUseCase
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
@@ -68,6 +69,7 @@ data class AppDependencies(
     val goalRepository: GoalRepository,
     val weightRepository: WeightRepository,
     val calculateGoalPlanUseCase: CalculateGoalPlanUseCase,
+    val calculateStatisticsSnapshotUseCase: CalculateStatisticsSnapshotUseCase,
     val saveGoalPlanUseCase: SaveGoalPlanUseCase,
     val apiKeyStore: ApiKeyStore,
     val aiUsageRepository: AiUsageRepository,
@@ -127,6 +129,10 @@ class AppContainer(
 
     val calculateGoalPlanUseCase: CalculateGoalPlanUseCase by lazy {
         CalculateGoalPlanUseCase()
+    }
+
+    val calculateStatisticsSnapshotUseCase: CalculateStatisticsSnapshotUseCase by lazy {
+        CalculateStatisticsSnapshotUseCase()
     }
 
     val imagePreprocessor: ImagePreprocessor by lazy {
@@ -201,6 +207,7 @@ class AppContainer(
                         userPreferencesStore.getThemePreferences()
                     }
                     calculateGoalPlanUseCase
+                    calculateStatisticsSnapshotUseCase
                     imagePreprocessor
                     nanoImagePreprocessor
                     networkMonitor
@@ -363,6 +370,7 @@ class AppContainer(
             goalRepository = goalRepo,
             weightRepository = weightRepo,
             calculateGoalPlanUseCase = calculateUseCase,
+            calculateStatisticsSnapshotUseCase = calculateStatisticsSnapshotUseCase,
             saveGoalPlanUseCase = saveUseCase,
             apiKeyStore = apiKeyStore,
             aiUsageRepository = aiUsageRepository,

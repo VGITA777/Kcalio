@@ -9,6 +9,12 @@ sealed interface Route : NavKey {
     data object Diary : Route
 
     @Serializable
+    data object Statistics : Route
+
+    @Serializable
+    data object Foods : Route
+
+    @Serializable
     data class Catalog(
         val targetDateIso: String? = null,
         val initialMealSlotName: String? = null,

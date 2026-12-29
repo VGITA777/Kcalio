@@ -1,0 +1,109 @@
+<resources>
+    <!-- Top-level navigation tabs -->
+    <string name="nav_diary">Diary</string>
+    <string name="nav_stats">Stats</string>
+    <string name="nav_foods">Foods</string>
+    <string name="nav_expand_rail">Expand navigation rail</string>
+    <string name="nav_collapse_rail">Collapse navigation rail</string>
+
+    <!-- Statistics screen chrome & controls -->
+    <string name="stats_title">Statistics</string>
+    <string name="stats_loading">Calculating nutrition trends…</string>
+    <string name="stats_previous_period">Previous period</string>
+    <string name="stats_next_period">Next period</string>
+    <string name="stats_current_period">Current</string>
+    <string name="stats_open_diary">Open in Diary</string>
+    <string name="weight_trends_action">Weight trends</string>
+    <string name="stats_log_weight">Log weight</string>
+
+    <!-- Timeframe toggles -->
+    <string name="stats_timeframe_7d">7D</string>
+    <string name="stats_timeframe_14d">14D</string>
+    <string name="stats_timeframe_30d">30D</string>
+    <string name="stats_timeframe_90d">90D</string>
+    <string name="stats_timeframe_7d_cd">Last 7 days</string>
+    <string name="stats_timeframe_14d_cd">Last 14 days</string>
+    <string name="stats_timeframe_30d_cd">Last 30 days</string>
+    <string name="stats_timeframe_90d_cd">Last 90 days</string>
+
+    <!-- Hero summary -->
+    <string name="stats_hero_kicker">Average daily energy</string>
+    <string name="stats_hero_kcal_unit">kcal/day</string>
+    <string name="stats_hero_of_goal">of %1$s kcal goal</string>
+    <string name="stats_hero_delta_vs_goal">%1$s%2$s kcal vs goal</string>
+    <string name="stats_hero_no_goal">No daily goal set</string>
+    <string name="stats_hero_no_logs">No meals logged</string>
+    <string name="stats_metric_logged">Logged</string>
+    <string name="stats_metric_on_target">On target</string>
+    <string name="stats_metric_streak">Streak</string>
+    <string name="stats_metric_days_fraction">%1$d/%2$d d</string>
+    <string name="stats_metric_streak_days">%1$d d</string>
+
+    <!-- Calorie intake chart -->
+    <string name="stats_calorie_chart_title">Calorie intake</string>
+    <string name="stats_calorie_chart_subtitle_daily">Daily intake vs. historical goal</string>
+    <string name="stats_calorie_chart_subtitle_weekly">Weekly logged average vs. goal</string>
+    <string name="stats_legend_on_target">On target</string>
+    <string name="stats_legend_under">Under</string>
+    <string name="stats_legend_over">Over</string>
+    <string name="stats_legend_goal">Goal</string>
+    <string name="stats_legend_no_goal">No goal</string>
+    <string name="stats_scrub_kcal_value">%1$s kcal</string>
+    <string name="stats_scrub_kcal_avg_value">%1$s kcal avg</string>
+    <string name="stats_scrub_goal_value">Goal %1$s kcal</string>
+    <string name="stats_scrub_logged_days_format">%1$d/%2$d days logged</string>
+    <string name="stats_scrub_no_data">No meals logged</string>
+    <string name="stats_calorie_chart_cd">Calorie intake bar chart across %1$d periods. Swipe or use accessibility actions to inspect individual periods.</string>
+    <string name="stats_calorie_bucket_cd">%1$s: %2$s kcal, %3$s.</string>
+
+    <!-- Weight trend chart -->
+    <string name="stats_weight_chart_title">Body weight trend</string>
+    <string name="stats_weight_chart_subtitle">Actual weigh-ins &amp; 7-day rolling average</string>
+    <string name="stats_weight_empty_body">Log your body weight to see 7-day rolling trends and pace against your goal.</string>
+    <string name="stats_weight_latest_label">Latest</string>
+    <string name="stats_weight_avg_label">7d avg</string>
+    <string name="stats_weight_pace_label">Weekly pace</string>
+    <string name="stats_weight_planned_label">Planned</string>
+    <string name="stats_weight_value_kg">%1$s kg</string>
+    <string name="stats_weight_delta_kg">%1$s%2$s kg</string>
+    <string name="stats_weight_rate_kg_wk">%1$s%2$s kg/wk</string>
+    <string name="stats_weight_legend_actual">Weigh-in</string>
+    <string name="stats_weight_legend_rolling">7d rolling avg</string>
+    <string name="stats_weight_no_weigh_in">No weigh-in</string>
+    <string name="stats_weight_chart_cd">Body weight trend chart across %1$d days. Use accessibility actions to inspect daily weight and rolling averages.</string>
+
+    <!-- Macro charts -->
+    <string name="stats_macro_split_title">Macro split</string>
+    <string name="stats_macro_split_subtitle">Average energy share &amp; targets</string>
+    <string name="stats_macro_stacked_title">Macro intake</string>
+    <string name="stats_macro_stacked_subtitle_daily">Daily calorie contribution by macro</string>
+    <string name="stats_macro_stacked_subtitle_weekly">Weekly average calorie contribution by macro</string>
+    <string name="stats_macro_protein">Protein</string>
+    <string name="stats_macro_carbs">Carbs</string>
+    <string name="stats_macro_fat">Fat</string>
+    <string name="stats_macro_grams_only">%1$dg</string>
+    <string name="stats_macro_grams_of_target">%1$dg / %2$dg</string>
+    <string name="stats_macro_share_pct">%1$d%%</string>
+    <string name="stats_macro_scrub_summary">P %1$dg · C %2$dg · F %3$dg</string>
+    <string name="stats_macro_chart_cd">Stacked macro intake bar chart across %1$d periods.</string>
+
+    <!-- Meal distribution chart -->
+    <string name="stats_meal_dist_title">Meal distribution</string>
+    <string name="stats_meal_dist_subtitle">Share of logged calories by meal</string>
+    <string name="stats_meal_avg_kcal">%1$s kcal/day avg</string>
+    <string name="stats_meal_entries_singular">1 entry</string>
+    <string name="stats_meal_entries_plural">%1$d entries</string>
+
+    <!-- Most logged foods & empty banner -->
+    <string name="stats_top_foods_title">Most logged foods</string>
+    <string name="stats_top_foods_count">%1$d×</string>
+    <string name="stats_top_foods_avg_kcal">%1$s kcal avg</string>
+    <string name="stats_empty_title">No meals logged in this period</string>
+    <string name="stats_empty_body">Log meals in your daily diary to unlock calorie, macro, and meal trends.</string>
+    <string name="stats_empty_cta">Go to Diary</string>
+
+    <!-- TalkBack custom actions for interactive charts -->
+    <string name="stats_action_previous_point">Previous data point</string>
+    <string name="stats_action_next_point">Next data point</string>
+    <string name="stats_action_clear_selection">Clear selection</string>
+</resources>

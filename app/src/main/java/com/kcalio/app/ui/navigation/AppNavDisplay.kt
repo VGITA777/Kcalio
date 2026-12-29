@@ -1,28 +1,34 @@
 package com.kcalio.app.ui.navigation
 
 import android.content.Context
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreProvider
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.di.AppDependencies
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.StatisticsFocusSection
 import com.kcalio.app.ui.ai.AiEstimatorScreen
 import com.kcalio.app.ui.ai.AiEstimatorViewModel
 import com.kcalio.app.ui.catalog.CatalogSearchScreen
@@ -34,6 +40,12 @@ import com.kcalio.app.ui.diary.ProvideDiaryRowResources
 import com.kcalio.app.ui.settings.SettingsCategory
 import com.kcalio.app.ui.settings.SettingsScreen
 import com.kcalio.app.ui.settings.SettingsViewModel
+import com.kcalio.app.ui.statistics.ProvideStatisticsScreenResources
+import com.kcalio.app.ui.statistics.StatisticsScreen
+import com.kcalio.app.ui.statistics.StatisticsViewModel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private val NavMotionScheme: MotionScheme = MotionScheme.standard()
@@ -50,14 +62,22 @@ fun AppNavDisplay(
     val layoutDirection = LocalLayoutDirection.current
 
     // Hoist shared screen row resources above NavDisplay so painters, MaterialShapes,
-    // TextStyles, and SpanStyles survive across Diary <-> Catalog <-> Settings hops.
+    // TextStyles, and SpanStyles survive across Diary <-> Stats <-> Catalog <-> Settings hops.
     ProvideDiaryRowResources {
-        ProvideCatalogRowResources {
-            key(databaseGeneration) {
-                val backStack = if (databaseGeneration > 0L) {
-                    rememberNavBackStack(Route.Diary, Route.Settings)
-                } else {
-                    rememberNavBackStack(Route.Diary)
+        ProvideStatisticsScreenResources {
+            ProvideCatalogRowResources {
+                key(databaseGeneration) {
+                val navigationState = rememberAppNavigationState(
+                    startRoute = Route.Diary,
+                    databaseGeneration = databaseGeneration,
+                    initialSeedRoutes = if (databaseGeneration > 0L) {
+                        mapOf(Route.Diary to listOf(Route.Diary, Route.Settings))
+                    } else {
+                        emptyMap()
+                    },
+                )
+                val navigator = remember(navigationState) {
+                    AppNavigator(navigationState)
                 }
                 var initialSettingsCategory by remember(databaseGeneration) {
                     mutableStateOf(
@@ -68,108 +88,254 @@ fun AppNavDisplay(
                         },
                     )
                 }
+                var pendingDiaryDateIso by rememberSaveable(databaseGeneration) {
+                    mutableStateOf<String?>(null)
+                }
+                var pendingStatsFocusSection by rememberSaveable(databaseGeneration) {
+                    mutableStateOf<StatisticsFocusSection?>(null)
+                }
+                val navigateToDiaryDate: (String) -> Unit = { dateIso ->
+                    pendingDiaryDateIso = dateIso
+                    navigator.selectTopLevel(Route.Diary)
+                    while (!navigator.isTopLevelRoute) {
+                        if (!navigator.popSafely()) break
+                    }
+                }
                 val appContext = LocalContext.current.applicationContext
-                val viewModelStoreProvider = rememberViewModelStoreProvider(
-                    key = "kcalio_nav_gen_$databaseGeneration",
+                val focusManager = LocalFocusManager.current
+                val keyboardController = LocalSoftwareKeyboardController.current
+                val destinations = TopLevelDestination.entries
+                val initialPage = remember(databaseGeneration) {
+                    TopLevelDestination.indexOf(navigationState.topLevelRoute)
+                }
+                val pagerState = rememberPagerState(
+                    initialPage = initialPage,
+                    pageCount = { destinations.size },
                 )
+                val activeTopLevelIndex = TopLevelDestination.indexOf(navigationState.topLevelRoute)
+                val isTopLevelRoute = navigator.isTopLevelRoute
+                val pagerSpatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
 
-                NavDisplay(
-                    backStack = backStack,
-                    onBack = { backStack.popSafely() },
-                    entryDecorators = listOf(
-                        rememberSaveableStateHolderNavEntryDecorator(),
-                        rememberViewModelStoreNavEntryDecorator(viewModelStoreProvider),
-                    ),
-                    transitionSpec = {
-                        AppTransitions.forwardHierarchy(NavMotionScheme, layoutDirection)
-                    },
-                    popTransitionSpec = {
-                        AppTransitions.popHierarchy(NavMotionScheme, layoutDirection)
-                    },
-                    predictivePopTransitionSpec = { swipeEdge ->
-                        AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
-                    },
-                    entryProvider = entryProvider {
-                        entry<Route.Diary> {
-                            DiaryRoute(
-                                dependencies = dependencies,
-                                onOpenCatalog = { dateIso, mealSlot ->
-                                    backStack.pushDistinct(
-                                        Route.Catalog(
-                                            targetDateIso = dateIso,
-                                            initialMealSlotName = mealSlot?.name,
-                                        ),
-                                    )
-                                },
-                                onOpenAiEstimator = { dateIso, mealSlot ->
-                                    backStack.pushDistinct(
-                                        Route.AiEstimator(
-                                            targetDateIso = dateIso,
-                                            initialMealSlotName = mealSlot?.name,
-                                        ),
-                                    )
-                                },
-                                onOpenSettings = {
-                                    initialSettingsCategory = null
-                                    backStack.pushDistinct(Route.Settings)
-                                },
+                // Keep pager in sync when navigation state changes programmatically (tab tap, back, cross-tab jump).
+                LaunchedEffect(activeTopLevelIndex, isTopLevelRoute) {
+                    if (pagerState.currentPage != activeTopLevelIndex ||
+                        pagerState.currentPageOffsetFraction != 0f
+                    ) {
+                        if (isTopLevelRoute) {
+                            pagerState.animateScrollToPage(
+                                page = activeTopLevelIndex,
+                                animationSpec = pagerSpatialSpec,
                             )
+                        } else {
+                            pagerState.requestScrollToPage(activeTopLevelIndex)
                         }
+                    }
+                }
 
-                        entry<Route.Catalog> { route ->
-                            CatalogRoute(
-                                route = route,
-                                dependencies = dependencies,
-                                onNavigateBack = { backStack.popSafely(route) },
-                            )
+                // Keep navigation state in sync when a user swipe or interrupted scroll settles on a tab.
+                LaunchedEffect(pagerState, navigator) {
+                    snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
+                        .distinctUntilChanged()
+                        .collect { (isScrolling, settledPage) ->
+                            if (!isScrolling) {
+                                val settledRoute = TopLevelDestination.fromIndex(settledPage).route
+                                if (navigationState.topLevelRoute != settledRoute) {
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    navigator.selectTopLevel(settledRoute)
+                                }
+                            }
                         }
+                }
 
-                        entry<Route.AiEstimator>(
-                            metadata = NavDisplay.transitionSpec {
-                                AppTransitions.modalForward(NavMotionScheme)
-                            } + NavDisplay.popTransitionSpec {
-                                AppTransitions.modalPop(NavMotionScheme)
-                            } + NavDisplay.predictivePopTransitionSpec { swipeEdge ->
-                                AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
-                            },
-                        ) { route ->
-                            AiEstimatorRoute(
-                                route = route,
-                                dependencies = dependencies,
-                                appContext = appContext,
-                                geminiNanoClient = geminiNanoClient,
-                                networkMonitor = networkMonitor,
-                                onNavigateBack = { backStack.popSafely(route) },
-                                onOpenSettings = {
-                                    initialSettingsCategory = SettingsCategory.AI_ESTIMATOR
-                                    backStack.pushDistinct(Route.Settings)
-                                },
-                            )
-                        }
+                val pagerPositionProvider: () -> Float = remember(pagerState) {
+                    { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+                }
 
-                        entry<Route.Settings> {
-                            SettingsRoute(
-                                databaseGeneration = databaseGeneration,
-                                dependencies = dependencies,
-                                geminiNanoClient = geminiNanoClient,
-                                consumePendingRestoreMessage = consumePendingRestoreMessage,
-                                initialCategory = initialSettingsCategory,
-                                onNavigateBack = { backStack.popSafely(Route.Settings) },
-                            )
+                AppNavigationShell(
+                    isTopLevelRoute = isTopLevelRoute,
+                    currentTopLevelRoute = navigationState.topLevelRoute,
+                    onSelectTopLevel = { route ->
+                        if (route != navigationState.topLevelRoute) {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
                         }
+                        navigator.selectTopLevel(route)
                     },
-                )
+                    pagerPositionProvider = pagerPositionProvider,
+                ) {
+                    val decoratedNavigation = navigationState.toDecoratedNavigationEntries(
+                        databaseGeneration = databaseGeneration,
+                        entryProvider = entryProvider {
+                            entry<Route.Diary>(metadata = TopLevelEntryMetadata) {
+                                DiaryRoute(
+                                    dependencies = dependencies,
+                                    hasBottomNavigationBar = LocalHasBottomNavigationBar.current,
+                                    reselectEvents = navigator.reselectEvents,
+                                    pendingDiaryDateIso = pendingDiaryDateIso,
+                                    onConsumePendingDiaryDate = { pendingDiaryDateIso = null },
+                                    onOpenCatalog = { dateIso, mealSlot ->
+                                        navigator.pushDistinct(
+                                            Route.Catalog(
+                                                targetDateIso = dateIso,
+                                                initialMealSlotName = mealSlot?.name,
+                                            ),
+                                        )
+                                    },
+                                    onOpenAiEstimator = { dateIso, mealSlot ->
+                                        navigator.pushDistinct(
+                                            Route.AiEstimator(
+                                                targetDateIso = dateIso,
+                                                initialMealSlotName = mealSlot?.name,
+                                            ),
+                                        )
+                                    },
+                                    onOpenSettings = {
+                                        initialSettingsCategory = null
+                                        navigator.pushDistinct(Route.Settings)
+                                    },
+                                    onOpenStatistics = { focus ->
+                                        pendingStatsFocusSection = focus
+                                        navigator.selectTopLevel(Route.Statistics)
+                                    },
+                                )
+                            }
+
+                            entry<Route.Statistics>(metadata = TopLevelEntryMetadata) {
+                                StatisticsRoute(
+                                    dependencies = dependencies,
+                                    hasBottomNavigationBar = LocalHasBottomNavigationBar.current,
+                                    reselectEvents = navigator.reselectEvents,
+                                    focusSection = pendingStatsFocusSection,
+                                    onConsumeFocusSection = { pendingStatsFocusSection = null },
+                                    onOpenDiaryDate = navigateToDiaryDate,
+                                    onOpenLogWeight = navigateToDiaryDate,
+                                    onOpenSettings = {
+                                        initialSettingsCategory = null
+                                        navigator.pushDistinct(Route.Settings)
+                                    },
+                                )
+                            }
+
+                            entry<Route.Foods>(metadata = TopLevelEntryMetadata) {
+                                CatalogRoute(
+                                    targetDateIso = null,
+                                    initialMealSlotName = null,
+                                    dependencies = dependencies,
+                                    isTopLevelTab = true,
+                                    hasBottomNavigationBar = LocalHasBottomNavigationBar.current,
+                                    reselectEvents = navigator.reselectEvents,
+                                    onNavigateBack = {},
+                                    onOpenSettings = {
+                                        initialSettingsCategory = null
+                                        navigator.pushDistinct(Route.Settings)
+                                    },
+                                )
+                            }
+
+                            entry<Route.Catalog> { route ->
+                                CatalogRoute(
+                                    targetDateIso = route.targetDateIso,
+                                    initialMealSlotName = route.initialMealSlotName,
+                                    dependencies = dependencies,
+                                    isTopLevelTab = false,
+                                    hasBottomNavigationBar = false,
+                                    reselectEvents = null,
+                                    onNavigateBack = { navigator.popSafely(route) },
+                                    onOpenSettings = null,
+                                )
+                            }
+
+                            entry<Route.AiEstimator>(
+                                metadata = NavDisplay.transitionSpec {
+                                    AppTransitions.modalForward(NavMotionScheme)
+                                } + NavDisplay.popTransitionSpec {
+                                    AppTransitions.modalPop(NavMotionScheme)
+                                } + NavDisplay.predictivePopTransitionSpec { swipeEdge ->
+                                    AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
+                                },
+                            ) { route ->
+                                AiEstimatorRoute(
+                                    route = route,
+                                    dependencies = dependencies,
+                                    appContext = appContext,
+                                    geminiNanoClient = geminiNanoClient,
+                                    networkMonitor = networkMonitor,
+                                    onNavigateBack = { navigator.popSafely(route) },
+                                    onOpenSettings = {
+                                        initialSettingsCategory = SettingsCategory.AI_ESTIMATOR
+                                        navigator.pushDistinct(Route.Settings)
+                                    },
+                                )
+                            }
+
+                            entry<Route.Settings> {
+                                SettingsRoute(
+                                    databaseGeneration = databaseGeneration,
+                                    dependencies = dependencies,
+                                    geminiNanoClient = geminiNanoClient,
+                                    consumePendingRestoreMessage = consumePendingRestoreMessage,
+                                    initialCategory = initialSettingsCategory,
+                                    onNavigateBack = { navigator.popSafely(Route.Settings) },
+                                )
+                            }
+                        },
+                    )
+
+                    val currentRootEntriesByRoute by rememberUpdatedState(
+                        decoratedNavigation.rootEntriesByTopLevel,
+                    )
+                    val canGoBackToStartRoute = navigationState.topLevelRoute != navigationState.startRoute
+                    val currentCanGoBackToStartRoute by rememberUpdatedState(canGoBackToStartRoute)
+                    val topLevelPagerSceneStrategy = remember(pagerState, navigator) {
+                        TopLevelPagerSceneStrategy(
+                            pagerState = pagerState,
+                            rootEntriesByRouteProvider = { currentRootEntriesByRoute },
+                            canGoBackToStartRouteProvider = { currentCanGoBackToStartRoute },
+                            onGoBackToStartRoute = { navigator.goBack() },
+                        )
+                    }
+
+                    NavDisplay(
+                        entries = decoratedNavigation.activeEntries,
+                        onBack = { navigator.goBack() },
+                        sceneStrategies = listOf(topLevelPagerSceneStrategy),
+                        transitionSpec = {
+                            if (initialState.isTopLevelScene() && targetState.isTopLevelScene()) {
+                                AppTransitions.topLevelSwitch(NavMotionScheme)
+                            } else {
+                                AppTransitions.forwardHierarchy(NavMotionScheme, layoutDirection)
+                            }
+                        },
+                        popTransitionSpec = {
+                            if (initialState.isTopLevelScene() && targetState.isTopLevelScene()) {
+                                AppTransitions.topLevelSwitch(NavMotionScheme)
+                            } else {
+                                AppTransitions.popHierarchy(NavMotionScheme, layoutDirection)
+                            }
+                        },
+                        predictivePopTransitionSpec = { swipeEdge ->
+                            AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
+                        },
+                    )
+                }
             }
         }
     }
+}
 }
 
 @Composable
 private fun DiaryRoute(
     dependencies: AppDependencies,
+    hasBottomNavigationBar: Boolean,
+    reselectEvents: Flow<Route>,
+    pendingDiaryDateIso: String?,
+    onConsumePendingDiaryDate: () -> Unit,
     onOpenCatalog: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenAiEstimator: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenStatistics: (StatisticsFocusSection) -> Unit,
 ) {
     val factory = remember(dependencies) {
         DiaryViewModel.factory(
@@ -184,20 +350,41 @@ private fun DiaryRoute(
     val diaryViewModel: DiaryViewModel = viewModel(factory = factory)
     DiaryRouteContent(
         diaryViewModel = diaryViewModel,
+        hasBottomNavigationBar = hasBottomNavigationBar,
+        reselectEvents = reselectEvents,
+        pendingDiaryDateIso = pendingDiaryDateIso,
+        onConsumePendingDiaryDate = onConsumePendingDiaryDate,
         onOpenCatalog = onOpenCatalog,
         onOpenAiEstimator = onOpenAiEstimator,
         onOpenSettings = onOpenSettings,
+        onOpenStatistics = onOpenStatistics,
     )
 }
 
 @Composable
 private fun DiaryRouteContent(
     diaryViewModel: DiaryViewModel,
+    hasBottomNavigationBar: Boolean,
+    reselectEvents: Flow<Route>,
+    pendingDiaryDateIso: String?,
+    onConsumePendingDiaryDate: () -> Unit,
     onOpenCatalog: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenAiEstimator: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenStatistics: (StatisticsFocusSection) -> Unit,
 ) {
     val uiState by diaryViewModel.uiState.collectAsState()
+    val currentOnConsumePendingDiaryDate by rememberUpdatedState(onConsumePendingDiaryDate)
+
+    if (pendingDiaryDateIso != null) {
+        LaunchedEffect(pendingDiaryDateIso) {
+            val targetDate = runCatching { LocalDate.parse(pendingDiaryDateIso) }.getOrNull()
+            if (targetDate != null) {
+                diaryViewModel.selectDate(targetDate)
+            }
+            currentOnConsumePendingDiaryDate()
+        }
+    }
 
     DiaryScreen(
         uiState = uiState,
@@ -233,22 +420,68 @@ private fun DiaryRouteContent(
         onSoftDeleteWeight = diaryViewModel::softDeleteWeight,
         onSaveGoalPlan = diaryViewModel::saveGoalPlan,
         onSelectDate = diaryViewModel::selectDate,
+        hasBottomNavigationBar = hasBottomNavigationBar,
+        reselectEvents = reselectEvents,
+        onOpenStatistics = onOpenStatistics,
+    )
+}
+
+@Composable
+private fun StatisticsRoute(
+    dependencies: AppDependencies,
+    hasBottomNavigationBar: Boolean,
+    reselectEvents: Flow<Route>,
+    focusSection: StatisticsFocusSection?,
+    onConsumeFocusSection: () -> Unit,
+    onOpenDiaryDate: (String) -> Unit,
+    onOpenLogWeight: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val factory = remember(dependencies) {
+        StatisticsViewModel.factory(
+            diaryRepository = dependencies.diaryRepository,
+            goalRepository = dependencies.goalRepository,
+            weightRepository = dependencies.weightRepository,
+            calculateStatisticsSnapshotUseCase = dependencies.calculateStatisticsSnapshotUseCase,
+        )
+    }
+    val statisticsViewModel: StatisticsViewModel = viewModel(factory = factory)
+    val uiState by statisticsViewModel.uiState.collectAsStateWithLifecycle()
+
+    StatisticsScreen(
+        uiState = uiState,
+        onSelectTimeframe = statisticsViewModel::selectTimeframe,
+        onPreviousWindow = statisticsViewModel::previousWindow,
+        onNextWindow = statisticsViewModel::nextWindow,
+        onResetToCurrentWindow = statisticsViewModel::resetToCurrentWindow,
+        onOpenDiaryDate = onOpenDiaryDate,
+        onOpenSettings = onOpenSettings,
+        onOpenLogWeight = onOpenLogWeight,
+        hasBottomNavigationBar = hasBottomNavigationBar,
+        reselectEvents = reselectEvents,
+        focusSection = focusSection,
+        onConsumeFocusSection = onConsumeFocusSection,
     )
 }
 
 @Composable
 private fun CatalogRoute(
-    route: Route.Catalog,
+    targetDateIso: String?,
+    initialMealSlotName: String?,
     dependencies: AppDependencies,
+    isTopLevelTab: Boolean,
+    hasBottomNavigationBar: Boolean,
+    reselectEvents: Flow<Route>?,
     onNavigateBack: () -> Unit,
+    onOpenSettings: (() -> Unit)?,
 ) {
-    val factory = remember(dependencies, route.targetDateIso, route.initialMealSlotName) {
+    val factory = remember(dependencies, targetDateIso, initialMealSlotName) {
         CatalogViewModel.factory(
             foodCatalogRepository = dependencies.foodCatalogRepository,
             customFoodRepository = dependencies.customFoodRepository,
             diaryRepository = dependencies.diaryRepository,
-            targetDateIso = route.targetDateIso,
-            initialMealSlotName = route.initialMealSlotName,
+            targetDateIso = targetDateIso,
+            initialMealSlotName = initialMealSlotName,
         )
     }
     val catalogViewModel: CatalogViewModel = viewModel(factory = factory)
@@ -277,6 +510,10 @@ private fun CatalogRoute(
         onSoftDeleteCustomFood = catalogViewModel::softDeleteCustomFood,
         onHardDeleteCustomFood = catalogViewModel::hardDeleteCustomFood,
         onConsumeSnackbarEvent = catalogViewModel::consumeSnackbarEvent,
+        isTopLevelTab = isTopLevelTab,
+        hasBottomNavigationBar = hasBottomNavigationBar,
+        reselectEvents = reselectEvents,
+        onOpenSettings = onOpenSettings,
     )
 }
 

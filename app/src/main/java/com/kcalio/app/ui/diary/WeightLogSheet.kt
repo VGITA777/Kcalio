@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -28,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -43,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +72,8 @@ import java.util.Locale
 private val WeightDateFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
 
+private val WEIGHT_NUDGE_DELTAS = doubleArrayOf(-0.5, -0.1, 0.1, 0.5)
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class,
@@ -82,6 +87,7 @@ fun WeightLogSheet(
     onDismiss: () -> Unit,
     onSave: (weightKg: Double) -> Unit,
     onDelete: () -> Unit,
+    onOpenWeightTrends: (() -> Unit)? = null,
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -100,6 +106,7 @@ fun WeightLogSheet(
             onDismiss = onDismiss,
             onSave = onSave,
             onDelete = onDelete,
+            onOpenWeightTrends = onOpenWeightTrends,
         )
     }
 }
@@ -118,6 +125,7 @@ internal fun WeightLogContent(
     onSave: (weightKg: Double) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenWeightTrends: (() -> Unit)? = null,
 ) {
     key(selectedDate.toString(), selectedDateWeight?.weightKg) {
         val weightState = rememberTextFieldState(
@@ -157,8 +165,11 @@ internal fun WeightLogContent(
                             style = MaterialTheme.typography.headlineSmall,
                             modifier = Modifier.semantics { heading() },
                         )
+                        val formattedDate = remember(selectedDate) {
+                            selectedDate.format(WeightDateFormatter)
+                        }
                         Text(
-                            text = selectedDate.format(WeightDateFormatter),
+                            text = formattedDate,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -226,6 +237,27 @@ internal fun WeightLogContent(
                     }
                 }
 
+                if (onOpenWeightTrends != null) {
+                    val trendsButtonHeight = ButtonDefaults.ExtraSmallContainerHeight
+                    FilledTonalButton(
+                        onClick = onOpenWeightTrends,
+                        shapes = ButtonDefaults.shapesFor(trendsButtonHeight),
+                        contentPadding = ButtonDefaults.contentPaddingFor(trendsButtonHeight),
+                        modifier = Modifier.defaultMinSize(minHeight = trendsButtonHeight),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_nav_stats),
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(trendsButtonHeight)),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.weight_trends_action),
+                            style = ButtonDefaults.textStyleFor(trendsButtonHeight),
+                        )
+                    }
+                }
+
                 val placeholderWeight = latestWeightAsOfDate?.weightKg
                 TextField(
                     state = weightState,
@@ -254,7 +286,8 @@ internal fun WeightLogContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(-0.5, -0.1, 0.1, 0.5).forEach { delta ->
+                    for (i in WEIGHT_NUDGE_DELTAS.indices) {
+                        val delta = WEIGHT_NUDGE_DELTAS[i]
                         val signPrefix = if (delta > 0) "+" else ""
                         OutlinedButton(
                             onClick = {
@@ -371,6 +404,7 @@ private fun WeightLogContentLightPreview() {
                 onDismiss = {},
                 onSave = {},
                 onDelete = {},
+                onOpenWeightTrends = {},
             )
         }
     }
@@ -398,6 +432,7 @@ private fun WeightLogContentDarkPreview() {
                 onDismiss = {},
                 onSave = {},
                 onDelete = {},
+                onOpenWeightTrends = {},
             )
         }
     }

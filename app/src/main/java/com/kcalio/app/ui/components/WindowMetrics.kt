@@ -24,8 +24,17 @@ internal data class WindowBreakpoints(
     val isWideSinglePane: Boolean
         get() = widthDp >= 600.dp
 
+    val useNavigationRail: Boolean
+        get() = widthDp >= 600.dp && heightDp >= 480.dp
+
+    val defaultRailExpanded: Boolean
+        get() = widthDp >= 1200.dp && heightDp >= 480.dp
+
     val horizontalMargin: Dp
         get() = if (isWideSinglePane) 24.dp else 16.dp
+
+    fun withContentWidthOffset(railWidthDp: Dp): WindowBreakpoints =
+        copy(widthDp = (widthDp - railWidthDp).coerceAtLeast(0.dp))
 }
 
 @Composable

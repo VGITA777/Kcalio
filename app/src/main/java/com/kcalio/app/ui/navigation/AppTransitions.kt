@@ -1,6 +1,8 @@
 package com.kcalio.app.ui.navigation
 
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -166,6 +168,14 @@ internal object AppTransitions {
         return (enter togetherWith exit).apply {
             targetContentZIndex = -1f
         }
+    }
+
+    /**
+     * Quick crossfade between peer top-level destinations (`Diary`, `Statistics`, `Foods`).
+     */
+    fun topLevelSwitch(motionScheme: MotionScheme): ContentTransform {
+        val effectsSpec = motionScheme.fastEffectsSpec<Float>()
+        return fadeIn(animationSpec = effectsSpec) togetherWith fadeOut(animationSpec = effectsSpec)
     }
 }
 
