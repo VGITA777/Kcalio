@@ -156,6 +156,10 @@ class RoomFoodCatalogRepository(
             }
             val merged = (customItems + catalogItems).take(limit)
             if (limit == DEFAULT_WARMUP_LIMIT) {
+                val existing = cachedDefaultBrowseItems
+                if (existing != null && existing == merged) {
+                    return existing
+                }
                 cachedDefaultBrowseItems = merged
             }
             merged

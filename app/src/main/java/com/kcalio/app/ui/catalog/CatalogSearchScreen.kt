@@ -1,6 +1,7 @@
 package com.kcalio.app.ui.catalog
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,27 +10,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -40,30 +43,20 @@ import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
-import androidx.compose.material3.SearchBarState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TooltipAnchorPosition
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberSearchBarState
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.computedStateOf
@@ -74,10 +67,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -94,6 +90,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -192,9 +189,9 @@ fun CatalogSearchScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val searchFieldState = rememberTextFieldState(initialText = uiState.query)
-    val searchBarState = rememberSearchBarState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val currentOnQueryChange by rememberUpdatedState(onQueryChange)
+    val rowResources = LocalCatalogRowResources.current ?: rememberCatalogRowResources()
 
     var showPortionSheet by rememberSaveable { mutableStateOf(false) }
     var showCustomFoodSheet by rememberSaveable { mutableStateOf(false) }
@@ -258,229 +255,236 @@ fun CatalogSearchScreen(
     val headerSubtitle = remember(uiState.targetDate, uiState.defaultMealSlot) {
         "${uiState.targetDate.format(CatalogDateFormatter)} · ${uiState.defaultMealSlot.displayName}"
     }
+    val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.surface,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(
-                            text = stringResource(R.string.food_catalog),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = headerSubtitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    TooltipBox(
-                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
-                            TooltipAnchorPosition.Below,
-                        ),
-                        tooltip = {
-                            PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
-                                Text(stringResource(R.string.navigate_back))
-                            }
-                        },
-                        state = rememberTooltipState(),
-                    ) {
-                        IconButton(
-                            onClick = onNavigateBack,
-                            shapes = IconButtonDefaults.shapes(),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_arrow_back),
-                                contentDescription = stringResource(R.string.navigate_back),
-                            )
+    // Single-pass Box + Column avoids Scaffold's 4-pass SubcomposeLayout on every Catalog entry.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(rowResources.surfaceColor),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .heightIn(min = 64.dp)
+                    .padding(start = 4.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(onClick = onNavigateBack) {
+                    Icon(
+                        painter = rowResources.arrowBackPainter,
+                        contentDescription = stringResource(R.string.navigate_back),
+                        tint = rowResources.onSurfaceColor,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.food_catalog),
+                        style = rowResources.topBarTitleStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    BasicText(
+                        text = headerSubtitle,
+                        style = rowResources.topBarSubtitleStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = 40.dp)
+                        .clip(CircleShape)
+                        .background(rowResources.secondaryContainerColor)
+                        .clickable(role = Role.Button) {
+                            editingCustomFoodId = null
+                            showCustomFoodSheet = true
                         }
-                    }
-                },
-                actions = {
-                    FilledTonalButton(
-                        onClick = {
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        painter = rowResources.addPainter,
+                        contentDescription = null,
+                        tint = rowResources.onSecondaryContainerColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    BasicText(
+                        text = stringResource(R.string.new_food),
+                        style = rowResources.newFoodButtonTextStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            if (isExpandedTwoPane) {
+                val leadingPaneWidth = if (isLargeWindow) 420.dp else 372.dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = horizontalMargin),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    CatalogListPane(
+                        isLoading = uiState.isLoading,
+                        appliedQuery = uiState.appliedQuery,
+                        selectedFilter = uiState.selectedFilter,
+                        displayRows = uiState.displayRows,
+                        customRows = uiState.customRows,
+                        catalogRows = uiState.catalogRows,
+                        selectedItemKey = uiState.selectedItem?.let { "${it.sourceType.name}_${it.id}" },
+                        highlightSelection = true,
+                        searchFieldState = searchFieldState,
+                        rowResources = rowResources,
+                        edgeBleedPadding = 0.dp,
+                        bottomContentPadding = navBarBottomPadding,
+                        onClearQuery = clearSearchQuery,
+                        onSearchSubmit = { keyboardController?.hide() },
+                        onSelectFilter = onSelectFilter,
+                        onSelectQuickQuery = applyQuickQuery,
+                        onItemClick = { item -> onSelectItem(item) },
+                        onToggleFavorite = onToggleFavorite,
+                        onCreateCustomFoodClick = {
                             editingCustomFoodId = null
                             showCustomFoodSheet = true
                         },
-                        shapes = ButtonDefaults.shapesFor(ButtonDefaults.MinHeight),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_add),
-                            contentDescription = null,
-                            modifier = Modifier.size(
-                                ButtonDefaults.iconSizeFor(ButtonDefaults.MinHeight),
-                            ),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(R.string.new_food),
-                            style = ButtonDefaults.textStyleFor(ButtonDefaults.MinHeight),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        if (isExpandedTwoPane) {
-            val leadingPaneWidth = if (isLargeWindow) 420.dp else 372.dp
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                    .padding(horizontal = horizontalMargin),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                CatalogListPane(
-                    isLoading = uiState.isLoading,
-                    appliedQuery = uiState.appliedQuery,
-                    selectedFilter = uiState.selectedFilter,
-                    displayRows = uiState.displayRows,
-                    customRows = uiState.customRows,
-                    catalogRows = uiState.catalogRows,
-                    selectedItemKey = uiState.selectedItem?.let { "${it.sourceType.name}_${it.id}" },
-                    highlightSelection = true,
-                    searchFieldState = searchFieldState,
-                    searchBarState = searchBarState,
-                    edgeBleedPadding = 0.dp,
-                    onClearQuery = clearSearchQuery,
-                    onSearchSubmit = { keyboardController?.hide() },
-                    onSelectFilter = onSelectFilter,
-                    onSelectQuickQuery = applyQuickQuery,
-                    onItemClick = { item -> onSelectItem(item) },
-                    onToggleFavorite = onToggleFavorite,
-                    onCreateCustomFoodClick = {
-                        editingCustomFoodId = null
-                        showCustomFoodSheet = true
-                    },
-                    modifier = Modifier
-                        .width(leadingPaneWidth)
-                        .fillMaxHeight(),
-                )
+                        modifier = Modifier
+                            .width(leadingPaneWidth)
+                            .fillMaxHeight(),
+                    )
 
-                Surface(
-                    shape = MaterialTheme.shapes.extraLarge,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(vertical = 8.dp),
-                ) {
-                    val selected = uiState.selectedItem
-                    if (selected == null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(top = 8.dp, bottom = navBarBottomPadding + 8.dp),
+                    ) {
+                        val selected = uiState.selectedItem
+                        if (selected == null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_search),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .semantics { hideFromAccessibility() },
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.catalog_select_prompt),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .imePadding()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                CatalogPortionContent(
+                                    item = selected,
+                                    targetDate = uiState.targetDate,
+                                    initialMealSlot = uiState.defaultMealSlot,
+                                    showDismissAction = false,
+                                    pinFooterBar = false,
+                                    onToggleFavorite = onToggleFavorite,
+                                    onEditCustomFood = { id ->
+                                        editingCustomFoodId = id
+                                        showCustomFoodSheet = true
+                                    },
+                                    onSoftDeleteCustomFood = onSoftDeleteCustomFood,
+                                    onHardDeleteCustomFood = onHardDeleteCustomFood,
+                                    onLogFood = onLogFood,
+                                    onDismiss = { onSelectItem(null) },
                                     modifier = Modifier
-                                        .size(36.dp)
-                                        .semantics { hideFromAccessibility() },
-                                )
-                                Text(
-                                    text = stringResource(R.string.catalog_select_prompt),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        .fillMaxWidth()
+                                        .widthIn(max = 520.dp),
                                 )
                             }
                         }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .imePadding()
-                                .verticalScroll(rememberScrollState())
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            CatalogPortionContent(
-                                item = selected,
-                                targetDate = uiState.targetDate,
-                                initialMealSlot = uiState.defaultMealSlot,
-                                showDismissAction = false,
-                                pinFooterBar = false,
-                                onToggleFavorite = onToggleFavorite,
-                                onEditCustomFood = { id ->
-                                    editingCustomFoodId = id
-                                    showCustomFoodSheet = true
-                                },
-                                onSoftDeleteCustomFood = onSoftDeleteCustomFood,
-                                onHardDeleteCustomFood = onHardDeleteCustomFood,
-                                onLogFood = onLogFood,
-                                onDismiss = { onSelectItem(null) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 520.dp),
-                            )
-                        }
                     }
                 }
-            }
-        } else {
-            val edgeBleed = if (isWideSinglePane) 0.dp else horizontalMargin
-            val singlePaneModifier = if (isWideSinglePane) {
-                Modifier.widthIn(max = 420.dp)
             } else {
-                Modifier.fillMaxWidth()
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                    .padding(horizontal = if (isWideSinglePane) horizontalMargin else 0.dp),
-                contentAlignment = Alignment.TopCenter,
-            ) {
-                CatalogListPane(
-                    isLoading = uiState.isLoading,
-                    appliedQuery = uiState.appliedQuery,
-                    selectedFilter = uiState.selectedFilter,
-                    displayRows = uiState.displayRows,
-                    customRows = uiState.customRows,
-                    catalogRows = uiState.catalogRows,
-                    selectedItemKey = null,
-                    highlightSelection = false,
-                    searchFieldState = searchFieldState,
-                    searchBarState = searchBarState,
-                    edgeBleedPadding = edgeBleed,
-                    onClearQuery = clearSearchQuery,
-                    onSearchSubmit = { keyboardController?.hide() },
-                    onSelectFilter = onSelectFilter,
-                    onSelectQuickQuery = applyQuickQuery,
-                    onItemClick = { item ->
-                        onSelectItem(item)
-                        showPortionSheet = true
-                    },
-                    onToggleFavorite = onToggleFavorite,
-                    onCreateCustomFoodClick = {
-                        editingCustomFoodId = null
-                        showCustomFoodSheet = true
-                    },
-                    modifier = singlePaneModifier.fillMaxHeight(),
-                )
+                val edgeBleed = if (isWideSinglePane) 0.dp else horizontalMargin
+                val singlePaneModifier = if (isWideSinglePane) {
+                    Modifier.widthIn(max = 420.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = if (isWideSinglePane) horizontalMargin else 0.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    CatalogListPane(
+                        isLoading = uiState.isLoading,
+                        appliedQuery = uiState.appliedQuery,
+                        selectedFilter = uiState.selectedFilter,
+                        displayRows = uiState.displayRows,
+                        customRows = uiState.customRows,
+                        catalogRows = uiState.catalogRows,
+                        selectedItemKey = null,
+                        highlightSelection = false,
+                        searchFieldState = searchFieldState,
+                        rowResources = rowResources,
+                        edgeBleedPadding = edgeBleed,
+                        bottomContentPadding = navBarBottomPadding,
+                        onClearQuery = clearSearchQuery,
+                        onSearchSubmit = { keyboardController?.hide() },
+                        onSelectFilter = onSelectFilter,
+                        onSelectQuickQuery = applyQuickQuery,
+                        onItemClick = { item ->
+                            onSelectItem(item)
+                            showPortionSheet = true
+                        },
+                        onToggleFavorite = onToggleFavorite,
+                        onCreateCustomFoodClick = {
+                            editingCustomFoodId = null
+                            showCustomFoodSheet = true
+                        },
+                        modifier = singlePaneModifier.fillMaxHeight(),
+                    )
+                }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding(),
+        )
     }
 
     if (!isExpandedTwoPane && showPortionSheet && uiState.selectedItem != null) {
@@ -631,20 +635,38 @@ private fun findMatchingQuickBrowseQuery(raw: CharSequence): String? {
     return null
 }
 
-private class CatalogRowResources(
+private val CatalogFilterChipShape = RoundedCornerShape(8.dp)
+
+internal class CatalogRowResources(
     val singleShape: Shape,
     val topShape: Shape,
     val middleShape: Shape,
     val bottomShape: Shape,
+    val surfaceColor: Color,
     val containerColor: Color,
     val selectedContainerColor: Color,
     val secondaryContainerColor: Color,
+    val onSurfaceColor: Color,
+    val onSurfaceVariantColor: Color,
+    val onSecondaryContainerColor: Color,
+    val outlineVariantColor: Color,
     val customBadgeLabel: String,
+    val arrowBackPainter: Painter,
+    val addPainter: Painter,
+    val searchPainter: Painter,
+    val closePainter: Painter,
+    val checkPainter: Painter,
+    val nutritionPainter: Painter,
+    val historyPainter: Painter,
     val starFilledPainter: Painter,
     val starOutlinedPainter: Painter,
-    val starPrimaryColorFilter: ColorFilter,
-    val starSupportingColorFilter: ColorFilter,
-    val starSelectedColorFilter: ColorFilter,
+    val topBarTitleStyle: TextStyle,
+    val topBarSubtitleStyle: TextStyle,
+    val newFoodButtonTextStyle: TextStyle,
+    val searchInputTextStyle: TextStyle,
+    val searchPlaceholderStyle: TextStyle,
+    val filterChipSelectedTextStyle: TextStyle,
+    val filterChipUnselectedTextStyle: TextStyle,
     val sectionTitleStyle: TextStyle,
     val sectionCountStyle: TextStyle,
     val titleStyle: TextStyle,
@@ -658,15 +680,159 @@ private class CatalogRowResources(
     val unitStyle: TextStyle,
     val selectedUnitStyle: TextStyle,
     val customBadgeStyle: TextStyle,
+    val quickChipActiveTextStyle: TextStyle,
+    val quickChipInactiveTextStyle: TextStyle,
+    val starPrimaryColorFilter: ColorFilter,
+    val starSupportingColorFilter: ColorFilter,
+    val starSelectedColorFilter: ColorFilter,
     val proteinSpanStyle: SpanStyle,
     val carbsSpanStyle: SpanStyle,
     val fatSpanStyle: SpanStyle,
 ) {
+    private val macroSummaryCache = HashMap<String, AnnotatedString>(128)
+
     fun shapeFor(index: Int, count: Int): Shape = when {
         count <= 1 -> singleShape
         index == 0 -> topShape
         index == count - 1 -> bottomShape
         else -> middleShape
+    }
+
+    fun macroSummaryFor(row: CatalogDisplayRow): AnnotatedString {
+        val text = row.macroText
+        macroSummaryCache[text]?.let { return it }
+        if (macroSummaryCache.size >= 512) {
+            macroSummaryCache.clear()
+        }
+        val spans = if (text.isNotEmpty() && row.carbsDotIndex >= 0 && row.fatDotIndex >= 0) {
+            listOf(
+                AnnotatedString.Range(proteinSpanStyle, 0, 1),
+                AnnotatedString.Range(carbsSpanStyle, row.carbsDotIndex, row.carbsDotIndex + 1),
+                AnnotatedString.Range(fatSpanStyle, row.fatDotIndex, row.fatDotIndex + 1),
+            )
+        } else {
+            emptyList()
+        }
+        return AnnotatedString(text = text, spanStyles = spans).also {
+            macroSummaryCache[text] = it
+        }
+    }
+}
+
+internal val LocalCatalogRowResources = staticCompositionLocalOf<CatalogRowResources?> { null }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun ProvideCatalogRowResources(
+    content: @Composable () -> Unit,
+) {
+    val resources = rememberCatalogRowResources()
+    CompositionLocalProvider(
+        LocalCatalogRowResources provides resources,
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun rememberCatalogRowResources(): CatalogRowResources {
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val macroColors = KcalioTheme.macroColors
+
+    val singleShape = ListItemDefaults.segmentedShapes(index = 0, count = 1).shape
+    val topShape = ListItemDefaults.segmentedShapes(index = 0, count = 3).shape
+    val middleShape = ListItemDefaults.segmentedShapes(index = 1, count = 3).shape
+    val bottomShape = ListItemDefaults.segmentedShapes(index = 2, count = 3).shape
+    val arrowBackPainter = painterResource(R.drawable.ic_arrow_back)
+    val addPainter = painterResource(R.drawable.ic_add)
+    val searchPainter = painterResource(R.drawable.ic_search)
+    val closePainter = painterResource(R.drawable.ic_close)
+    val checkPainter = painterResource(R.drawable.ic_check)
+    val nutritionPainter = painterResource(R.drawable.ic_nutrition)
+    val historyPainter = painterResource(R.drawable.ic_history)
+    val starFilledPainter = painterResource(R.drawable.ic_star_filled)
+    val starOutlinedPainter = painterResource(R.drawable.ic_star)
+    val customBadgeLabel = stringResource(R.string.catalog_badge_custom)
+
+    return remember(
+        singleShape,
+        topShape,
+        middleShape,
+        bottomShape,
+        colorScheme.surface,
+        colorScheme.surfaceContainerHigh,
+        colorScheme.secondaryContainer,
+        colorScheme.outlineVariant,
+        colorScheme.onSurface,
+        colorScheme.onSecondaryContainer,
+        colorScheme.onSurfaceVariant,
+        colorScheme.primary,
+        customBadgeLabel,
+        arrowBackPainter,
+        addPainter,
+        searchPainter,
+        closePainter,
+        checkPainter,
+        nutritionPainter,
+        historyPainter,
+        starFilledPainter,
+        starOutlinedPainter,
+        typography,
+        macroColors,
+    ) {
+        CatalogRowResources(
+            singleShape = singleShape,
+            topShape = topShape,
+            middleShape = middleShape,
+            bottomShape = bottomShape,
+            surfaceColor = colorScheme.surface,
+            containerColor = colorScheme.surfaceContainerHigh,
+            selectedContainerColor = colorScheme.secondaryContainer,
+            secondaryContainerColor = colorScheme.secondaryContainer,
+            onSurfaceColor = colorScheme.onSurface,
+            onSurfaceVariantColor = colorScheme.onSurfaceVariant,
+            onSecondaryContainerColor = colorScheme.onSecondaryContainer,
+            outlineVariantColor = colorScheme.outlineVariant,
+            customBadgeLabel = customBadgeLabel,
+            arrowBackPainter = arrowBackPainter,
+            addPainter = addPainter,
+            searchPainter = searchPainter,
+            closePainter = closePainter,
+            checkPainter = checkPainter,
+            nutritionPainter = nutritionPainter,
+            historyPainter = historyPainter,
+            starFilledPainter = starFilledPainter,
+            starOutlinedPainter = starOutlinedPainter,
+            topBarTitleStyle = typography.titleLarge.copy(color = colorScheme.onSurface),
+            topBarSubtitleStyle = typography.labelMedium.copy(color = colorScheme.onSurfaceVariant),
+            newFoodButtonTextStyle = typography.labelLarge.copy(color = colorScheme.onSecondaryContainer),
+            searchInputTextStyle = typography.bodyLarge.copy(color = colorScheme.onSurface),
+            searchPlaceholderStyle = typography.bodyLarge.copy(color = colorScheme.onSurfaceVariant),
+            filterChipSelectedTextStyle = typography.labelLarge.copy(color = colorScheme.onSecondaryContainer),
+            filterChipUnselectedTextStyle = typography.labelLarge.copy(color = colorScheme.onSurfaceVariant),
+            sectionTitleStyle = typography.titleSmallEmphasized.copy(color = colorScheme.onSurfaceVariant),
+            sectionCountStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSurfaceVariant),
+            titleStyle = typography.titleSmallEmphasized.copy(color = colorScheme.onSurface),
+            selectedTitleStyle = typography.titleSmallEmphasized.copy(color = colorScheme.onSecondaryContainer),
+            subtitleStyle = typography.bodySmall.copy(color = colorScheme.onSurfaceVariant),
+            selectedSubtitleStyle = typography.bodySmall.copy(color = colorScheme.onSecondaryContainer),
+            macroStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSurfaceVariant),
+            selectedMacroStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSecondaryContainer),
+            kcalStyle = DataNumeralMediumStyle.copy(color = colorScheme.onSurface),
+            selectedKcalStyle = DataNumeralMediumStyle.copy(color = colorScheme.onSecondaryContainer),
+            unitStyle = typography.labelSmall.copy(color = colorScheme.onSurfaceVariant),
+            selectedUnitStyle = typography.labelSmall.copy(color = colorScheme.onSecondaryContainer),
+            customBadgeStyle = typography.labelSmall.copy(color = colorScheme.onSecondaryContainer),
+            quickChipActiveTextStyle = typography.labelLarge.copy(color = colorScheme.onSecondaryContainer),
+            quickChipInactiveTextStyle = typography.labelLarge.copy(color = colorScheme.primary),
+            starPrimaryColorFilter = ColorFilter.tint(colorScheme.primary),
+            starSupportingColorFilter = ColorFilter.tint(colorScheme.onSurfaceVariant),
+            starSelectedColorFilter = ColorFilter.tint(colorScheme.onSecondaryContainer),
+            proteinSpanStyle = SpanStyle(color = macroColors.protein.color),
+            carbsSpanStyle = SpanStyle(color = macroColors.carbs.color),
+            fatSpanStyle = SpanStyle(color = macroColors.fat.color),
+        )
     }
 }
 
@@ -685,8 +851,9 @@ private fun CatalogListPane(
     selectedItemKey: String?,
     highlightSelection: Boolean,
     searchFieldState: TextFieldState,
-    searchBarState: SearchBarState,
+    rowResources: CatalogRowResources,
     edgeBleedPadding: Dp,
+    bottomContentPadding: Dp,
     onClearQuery: () -> Unit,
     onSearchSubmit: () -> Unit,
     onSelectFilter: (CatalogFilter) -> Unit,
@@ -696,71 +863,6 @@ private fun CatalogListPane(
     onCreateCustomFoodClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colorScheme = MaterialTheme.colorScheme
-    val typography = MaterialTheme.typography
-    val macroColors = KcalioTheme.macroColors
-    val surfaceColor = colorScheme.surface
-
-    // Hoist all shared CompositionLocal, painter, color, shape, string, and SpanStyle resolutions
-    // ONCE outside LazyColumn so individual food rows perform zero repeated lookups during scroll.
-    val singleShape = ListItemDefaults.segmentedShapes(index = 0, count = 1).shape
-    val topShape = ListItemDefaults.segmentedShapes(index = 0, count = 3).shape
-    val middleShape = ListItemDefaults.segmentedShapes(index = 1, count = 3).shape
-    val bottomShape = ListItemDefaults.segmentedShapes(index = 2, count = 3).shape
-    val starFilledPainter = painterResource(R.drawable.ic_star_filled)
-    val starOutlinedPainter = painterResource(R.drawable.ic_star)
-    val customBadgeLabel = stringResource(R.string.catalog_badge_custom)
-
-    val rowResources = remember(
-        singleShape,
-        topShape,
-        middleShape,
-        bottomShape,
-        colorScheme.surfaceContainerHigh,
-        colorScheme.secondaryContainer,
-        colorScheme.onSurface,
-        colorScheme.onSecondaryContainer,
-        colorScheme.onSurfaceVariant,
-        colorScheme.primary,
-        customBadgeLabel,
-        starFilledPainter,
-        starOutlinedPainter,
-        typography,
-        macroColors,
-    ) {
-        CatalogRowResources(
-            singleShape = singleShape,
-            topShape = topShape,
-            middleShape = middleShape,
-            bottomShape = bottomShape,
-            containerColor = colorScheme.surfaceContainerHigh,
-            selectedContainerColor = colorScheme.secondaryContainer,
-            secondaryContainerColor = colorScheme.secondaryContainer,
-            customBadgeLabel = customBadgeLabel,
-            starFilledPainter = starFilledPainter,
-            starOutlinedPainter = starOutlinedPainter,
-            starPrimaryColorFilter = ColorFilter.tint(colorScheme.primary),
-            starSupportingColorFilter = ColorFilter.tint(colorScheme.onSurfaceVariant),
-            starSelectedColorFilter = ColorFilter.tint(colorScheme.onSecondaryContainer),
-            sectionTitleStyle = typography.titleSmallEmphasized.copy(color = colorScheme.onSurfaceVariant),
-            sectionCountStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSurfaceVariant),
-            titleStyle = typography.titleSmallEmphasized.copy(color = colorScheme.onSurface),
-            selectedTitleStyle = typography.titleSmallEmphasized.copy(color = colorScheme.onSecondaryContainer),
-            subtitleStyle = typography.bodySmall.copy(color = colorScheme.onSurfaceVariant),
-            selectedSubtitleStyle = typography.bodySmall.copy(color = colorScheme.onSecondaryContainer),
-            macroStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSurfaceVariant),
-            selectedMacroStyle = DataNumeralSmallStyle.copy(color = colorScheme.onSecondaryContainer),
-            kcalStyle = DataNumeralMediumStyle.copy(color = colorScheme.onSurface),
-            selectedKcalStyle = DataNumeralMediumStyle.copy(color = colorScheme.onSecondaryContainer),
-            unitStyle = typography.labelSmall.copy(color = colorScheme.onSurfaceVariant),
-            selectedUnitStyle = typography.labelSmall.copy(color = colorScheme.onSecondaryContainer),
-            customBadgeStyle = typography.labelSmall.copy(color = colorScheme.onSecondaryContainer),
-            proteinSpanStyle = SpanStyle(color = macroColors.protein.color),
-            carbsSpanStyle = SpanStyle(color = macroColors.carbs.color),
-            fatSpanStyle = SpanStyle(color = macroColors.fat.color),
-        )
-    }
-
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -769,7 +871,7 @@ private fun CatalogListPane(
 
         CatalogSearchBar(
             searchFieldState = searchFieldState,
-            searchBarState = searchBarState,
+            resources = rowResources,
             edgeBleedPadding = edgeBleedPadding,
             onClearQuery = onClearQuery,
             onSearchSubmit = onSearchSubmit,
@@ -777,8 +879,9 @@ private fun CatalogListPane(
 
         CatalogFilterChipsRow(
             selectedFilter = selectedFilter,
+            resources = rowResources,
             edgeBleedPadding = edgeBleedPadding,
-            surfaceColor = surfaceColor,
+            surfaceColor = rowResources.surfaceColor,
             onSelectFilter = onSelectFilter,
         )
 
@@ -786,7 +889,8 @@ private fun CatalogListPane(
             CatalogQuickBrowseRow(
                 searchFieldState = searchFieldState,
                 edgeBleedPadding = edgeBleedPadding,
-                surfaceColor = surfaceColor,
+                surfaceColor = rowResources.surfaceColor,
+                rowResources = rowResources,
                 onSelectQuickQuery = onSelectQuickQuery,
             )
         }
@@ -801,6 +905,7 @@ private fun CatalogListPane(
             selectedItemKey = selectedItemKey,
             highlightSelection = highlightSelection,
             edgeBleedPadding = edgeBleedPadding,
+            bottomContentPadding = bottomContentPadding,
             rowResources = rowResources,
             onItemClick = onItemClick,
             onToggleFavorite = onToggleFavorite,
@@ -819,19 +924,73 @@ private fun CatalogListPane(
 @Composable
 private fun CatalogSearchBar(
     searchFieldState: TextFieldState,
-    searchBarState: SearchBarState,
+    resources: CatalogRowResources,
     edgeBleedPadding: Dp,
     onClearQuery: () -> Unit,
     onSearchSubmit: () -> Unit,
 ) {
-    val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        shape = CircleShape,
-        color = colorScheme.surfaceContainerHigh,
+    val placeholderText = stringResource(R.string.catalog_search_hint)
+    val hasQuery by remember(searchFieldState) {
+        computedStateOf { searchFieldState.text.isNotEmpty() }
+    }
+    var isInputMounted by remember { mutableStateOf(hasQuery) }
+    var requestFocusOnMount by remember { mutableStateOf(false) }
+    if (hasQuery && !isInputMounted) {
+        isInputMounted = true
+    }
+
+    if (!isInputMounted) {
+        // Defer Material3 SearchBarDefaults.InputField (and its TextField/SearchBarState tree)
+        // until the user taps the search pill or selects a quick-browse query (~7.5ms mount savings).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = edgeBleedPadding)
+                .widthIn(max = 720.dp)
+                .heightIn(min = 56.dp)
+                .clip(CircleShape)
+                .background(resources.containerColor)
+                .clickable(role = Role.Button) {
+                    requestFocusOnMount = true
+                    isInputMounted = true
+                }
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Icon(
+                painter = resources.searchPainter,
+                contentDescription = null,
+                tint = resources.onSurfaceVariantColor,
+                modifier = Modifier.size(24.dp),
+            )
+            BasicText(
+                text = placeholderText,
+                style = resources.searchPlaceholderStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        return
+    }
+
+    val searchBarState = rememberSearchBarState()
+    val focusRequester = remember { FocusRequester() }
+    if (requestFocusOnMount) {
+        LaunchedEffect(Unit) {
+            focusRequester.requestFocus()
+            requestFocusOnMount = false
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = edgeBleedPadding)
-            .widthIn(max = 720.dp),
+            .widthIn(max = 720.dp)
+            .clip(CircleShape)
+            .background(resources.containerColor),
     ) {
         SearchBarDefaults.InputField(
             textFieldState = searchFieldState,
@@ -839,35 +998,32 @@ private fun CatalogSearchBar(
             onSearch = { onSearchSubmit() },
             placeholder = {
                 Text(
-                    text = stringResource(R.string.catalog_search_hint),
+                    text = placeholderText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             },
             leadingIcon = {
                 Icon(
-                    painter = painterResource(R.drawable.ic_search),
+                    painter = resources.searchPainter,
                     contentDescription = null,
-                    tint = colorScheme.onSurfaceVariant,
+                    tint = resources.onSurfaceVariantColor,
                 )
             },
             trailingIcon = {
-                val hasQuery by remember(searchFieldState) {
-                    computedStateOf { searchFieldState.text.isNotEmpty() }
-                }
                 if (hasQuery) {
-                    IconButton(
-                        onClick = onClearQuery,
-                        shapes = IconButtonDefaults.shapes(),
-                    ) {
+                    IconButton(onClick = onClearQuery) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_close),
+                            painter = resources.closePainter,
                             contentDescription = stringResource(R.string.clear_search),
+                            tint = resources.onSurfaceVariantColor,
                         )
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester),
         )
     }
 }
@@ -875,11 +1031,13 @@ private fun CatalogSearchBar(
 @Composable
 private fun CatalogFilterChipsRow(
     selectedFilter: CatalogFilter,
+    resources: CatalogRowResources,
     edgeBleedPadding: Dp,
     surfaceColor: Color,
     onSelectFilter: (CatalogFilter) -> Unit,
 ) {
     val filterScrollState = rememberScrollState()
+
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -895,25 +1053,29 @@ private fun CatalogFilterChipsRow(
         CatalogFilterChip(
             label = stringResource(R.string.catalog_filter_all),
             selected = selectedFilter == CatalogFilter.ALL,
-            iconRes = null,
+            iconPainter = null,
+            resources = resources,
             onClick = { onSelectFilter(CatalogFilter.ALL) },
         )
         CatalogFilterChip(
             label = stringResource(R.string.catalog_filter_custom),
             selected = selectedFilter == CatalogFilter.CUSTOM,
-            iconRes = R.drawable.ic_nutrition,
+            iconPainter = resources.nutritionPainter,
+            resources = resources,
             onClick = { onSelectFilter(CatalogFilter.CUSTOM) },
         )
         CatalogFilterChip(
             label = stringResource(R.string.catalog_filter_recents),
             selected = selectedFilter == CatalogFilter.RECENTS,
-            iconRes = R.drawable.ic_history,
+            iconPainter = resources.historyPainter,
+            resources = resources,
             onClick = { onSelectFilter(CatalogFilter.RECENTS) },
         )
         CatalogFilterChip(
             label = stringResource(R.string.catalog_filter_favorites),
             selected = selectedFilter == CatalogFilter.FAVORITES,
-            iconRes = R.drawable.ic_star_filled,
+            iconPainter = resources.starFilledPainter,
+            resources = resources,
             onClick = { onSelectFilter(CatalogFilter.FAVORITES) },
         )
     }
@@ -925,72 +1087,82 @@ private fun CatalogQuickBrowseRow(
     searchFieldState: TextFieldState,
     edgeBleedPadding: Dp,
     surfaceColor: Color,
+    rowResources: CatalogRowResources,
     onSelectQuickQuery: (String) -> Unit,
 ) {
-    val quickListState = rememberLazyListState()
+    // Non-lazy horizontal Row for bounded 11-item static shortcuts eliminates LazyRow
+    // SubcomposeLayout passes on Frame 1 of entering Catalog.
+    val quickScrollState = rememberScrollState()
     val chipHeight = ButtonDefaults.ExtraSmallContainerHeight
     val chipPadding = ButtonDefaults.contentPaddingFor(chipHeight)
     val chipShape = ButtonDefaults.squareShape
-    val chipTextStyle = MaterialTheme.typography.labelLarge
-    // Only invalidates when search text transitions into or out of one of the 11 shortcut queries.
-    val activeQuickQuery by remember(searchFieldState) {
+    // Keep as State holder (do not read .value here) so typing only invalidates matching leaf chips.
+    val activeQuickQueryState = remember(searchFieldState) {
         computedStateOf { findMatchingQuickBrowseQuery(searchFieldState.text) }
     }
 
-    LazyRow(
-        state = quickListState,
-        contentPadding = PaddingValues(horizontal = edgeBleedPadding),
+    Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .horizontalFadingEdge(
-                listState = quickListState,
+                scrollState = quickScrollState,
                 surfaceColor = surfaceColor,
-            ),
+            )
+            .horizontalScroll(quickScrollState)
+            .padding(horizontal = edgeBleedPadding),
     ) {
-        items(
-            items = DefaultQuickBrowseCategories,
-            key = { it.label },
-            contentType = { category ->
-                if (activeQuickQuery == category.query) {
-                    "quick_browse_active"
-                } else {
-                    "quick_browse_inactive"
-                }
-            },
-        ) { category ->
-            val isActive = activeQuickQuery == category.query
-            if (isActive) {
-                FilledTonalButton(
-                    onClick = { onSelectQuickQuery(category.query) },
-                    shape = chipShape,
-                    contentPadding = chipPadding,
-                    modifier = Modifier.heightIn(min = 36.dp),
-                ) {
-                    Text(
-                        text = category.label,
-                        style = chipTextStyle,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            } else {
-                OutlinedButton(
-                    onClick = { onSelectQuickQuery(category.query) },
-                    shape = chipShape,
-                    contentPadding = chipPadding,
-                    modifier = Modifier.heightIn(min = 36.dp),
-                ) {
-                    Text(
-                        text = category.label,
-                        style = chipTextStyle,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
+        DefaultQuickBrowseCategories.forEach { category ->
+            QuickBrowseChip(
+                label = category.label,
+                isActiveProvider = { activeQuickQueryState.value == category.query },
+                shape = chipShape,
+                contentPadding = chipPadding,
+                resources = rowResources,
+                onClick = { onSelectQuickQuery(category.query) },
+            )
         }
+    }
+}
+
+@Composable
+private fun QuickBrowseChip(
+    label: String,
+    isActiveProvider: () -> Boolean,
+    shape: Shape,
+    contentPadding: PaddingValues,
+    resources: CatalogRowResources,
+    onClick: () -> Unit,
+) {
+    val isActive = isActiveProvider()
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 36.dp)
+            .clip(shape)
+            .then(
+                if (isActive) {
+                    Modifier.background(resources.secondaryContainerColor)
+                } else {
+                    Modifier.border(1.dp, resources.outlineVariantColor, shape)
+                },
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { selected = isActive }
+            .padding(contentPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(
+            text = label,
+            style = if (isActive) {
+                resources.quickChipActiveTextStyle
+            } else {
+                resources.quickChipInactiveTextStyle
+            },
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -1006,6 +1178,7 @@ private fun CatalogResultsList(
     selectedItemKey: String?,
     highlightSelection: Boolean,
     edgeBleedPadding: Dp,
+    bottomContentPadding: Dp,
     rowResources: CatalogRowResources,
     onItemClick: (UnifiedFoodItem) -> Unit,
     onToggleFavorite: (UnifiedFoodItem) -> Unit,
@@ -1106,12 +1279,12 @@ private fun CatalogResultsList(
         }
     }
 
-    val listContentPadding = remember(edgeBleedPadding) {
+    val listContentPadding = remember(edgeBleedPadding, bottomContentPadding) {
         PaddingValues(
             start = edgeBleedPadding,
             end = edgeBleedPadding,
             top = 2.dp,
-            bottom = 28.dp,
+            bottom = bottomContentPadding + 28.dp,
         )
     }
 
@@ -1216,48 +1389,60 @@ private fun LazyListScope.catalogSectionBlock(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CatalogFilterChip(
     label: String,
     selected: Boolean,
-    iconRes: Int?,
+    iconPainter: Painter?,
+    resources: CatalogRowResources,
     onClick: () -> Unit,
 ) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = {
-            Text(
-                text = label,
-                maxLines = 1,
-                softWrap = false,
+    val leadingPainter = if (selected) resources.checkPainter else iconPainter
+    val leadingTint = if (selected) {
+        resources.onSecondaryContainerColor
+    } else {
+        resources.onSurfaceVariantColor
+    }
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 32.dp)
+            .clip(CatalogFilterChipShape)
+            .then(
+                if (selected) {
+                    Modifier.background(resources.secondaryContainerColor)
+                } else {
+                    Modifier.border(1.dp, resources.outlineVariantColor, CatalogFilterChipShape)
+                },
             )
-        },
-        leadingIcon = if (selected) {
-            {
-                Icon(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = null,
-                    modifier = Modifier.size(FilterChipDefaults.IconSize),
-                )
-            }
-        } else if (iconRes != null) {
-            {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(FilterChipDefaults.IconSize),
-                )
-            }
-        } else {
-            null
-        },
-        shapes = FilterChipDefaults.shapes(),
-        colors = FilterChipDefaults.tonalFilterChipColors(),
-        modifier = Modifier.semantics { role = Role.RadioButton },
-    )
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(
+                start = if (leadingPainter != null) 8.dp else 16.dp,
+                end = 16.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (leadingPainter != null) {
+            Icon(
+                painter = leadingPainter,
+                contentDescription = null,
+                tint = leadingTint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        BasicText(
+            text = label,
+            style = if (selected) {
+                resources.filterChipSelectedTextStyle
+            } else {
+                resources.filterChipUnselectedTextStyle
+            },
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 @Composable
@@ -1280,19 +1465,7 @@ private fun CatalogFoodRow(
     val kcalStyle = if (selected) resources.selectedKcalStyle else resources.kcalStyle
     val unitStyle = if (selected) resources.selectedUnitStyle else resources.unitStyle
 
-    val macroSummary = remember(row.macroText, resources) {
-        val text = row.macroText
-        val spans = if (text.isNotEmpty() && row.carbsDotIndex >= 0 && row.fatDotIndex >= 0) {
-            listOf(
-                AnnotatedString.Range(resources.proteinSpanStyle, 0, 1),
-                AnnotatedString.Range(resources.carbsSpanStyle, row.carbsDotIndex, row.carbsDotIndex + 1),
-                AnnotatedString.Range(resources.fatSpanStyle, row.fatDotIndex, row.fatDotIndex + 1),
-            )
-        } else {
-            emptyList()
-        }
-        AnnotatedString(text = text, spanStyles = spans)
-    }
+    val macroSummary = resources.macroSummaryFor(row)
 
     val interactionModifier = if (highlightSelection) {
         Modifier.selectable(

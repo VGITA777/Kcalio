@@ -264,6 +264,18 @@ class CatalogViewModel(
                     previous = lastSearchPayload,
                 ).also { built ->
                     lastSearchPayload = built
+                    if (query.isBlank() && filter == CatalogFilter.ALL) {
+                        warmDefaultBrowseCache.set(
+                            WarmDefaultBrowsePayload(
+                                sourceItems = built.items,
+                                displayRows = built.displayRows,
+                                customRows = built.customRows,
+                                catalogRows = built.catalogRows,
+                                customFoods = built.customFoods,
+                                rowsByKey = built.rowsByKey,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -299,7 +311,10 @@ class CatalogViewModel(
         }
         if (cachedItems != null) {
             val prewarmed = warmDefaultBrowseCache.get()
-            val payload = if (prewarmed != null && prewarmed.sourceItems === cachedItems) {
+            val payload = if (
+                prewarmed != null &&
+                (prewarmed.sourceItems === cachedItems || prewarmed.sourceItems == cachedItems)
+            ) {
                 prewarmed.toSearchPayload()
             } else {
                 buildSearchPayload(
@@ -318,6 +333,7 @@ class CatalogViewModel(
                 displayRows = payload.displayRows,
                 customRows = payload.customRows,
                 catalogRows = payload.catalogRows,
+                customFoods = payload.customFoods,
                 targetDate = targetDate,
                 targetDateIso = targetDate.toString(),
                 defaultMealSlot = defaultMealSlot,
@@ -406,7 +422,7 @@ class CatalogViewModel(
             isSearching = false,
             snackbarEvent = meta.snackbar,
         )
-    }.stateIn(
+    }.distinctUntilChanged().stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = initialUiState,
@@ -717,6 +733,7 @@ class CatalogViewModel(
         val displayRows: List<CatalogDisplayRow>,
         val customRows: List<CatalogDisplayRow>,
         val catalogRows: List<CatalogDisplayRow>,
+        val customFoods: List<CustomFoodItem>,
         val rowsByKey: Map<String, CatalogDisplayRow>,
     ) {
         fun toSearchPayload(): SearchPayload = SearchPayload(
@@ -726,7 +743,7 @@ class CatalogViewModel(
             displayRows = displayRows,
             customRows = customRows,
             catalogRows = catalogRows,
-            customFoods = emptyList(),
+            customFoods = customFoods,
             rowsByKey = rowsByKey,
         )
     }
@@ -769,6 +786,7 @@ class CatalogViewModel(
                     displayRows = displayRows,
                     customRows = customRows,
                     catalogRows = catalogRows,
+                    customFoods = emptyList(),
                     rowsByKey = rowsByKey,
                 ),
             )

@@ -218,6 +218,31 @@ class CatalogViewModelTest {
                     "Unchanged display row must preserve object identity for Strong Skipping",
                     afterToggle.displayRows[1] === unchangedBefore,
                 )
+
+                // Re-opening Catalog (creating a second CatalogViewModel) after visit 1 ran searchFoods
+                // must STILL hit the refreshed warm cache with exact DisplayRow identity reuse (===).
+                val secondVm = CatalogViewModel(
+                    savedStateHandle = SavedStateHandle(),
+                    foodCatalogRepository = foodCatalogRepo,
+                    customFoodRepository = customFoodRepo,
+                    diaryRepository = diaryRepo,
+                )
+                try {
+                    val secondInitial = secondVm.uiState.value
+                    assertFalse(secondInitial.isLoading)
+                    assertEquals(2, secondInitial.displayRows.size)
+                    assertTrue(
+                        "Repeat Catalog open must reuse exact DisplayRow instances from refreshed warm cache",
+                        secondInitial.displayRows[0] === afterToggle.displayRows[0] &&
+                            secondInitial.displayRows[1] === afterToggle.displayRows[1],
+                    )
+                    assertTrue(
+                        "Repeat Catalog open must keep updated favorite state immediately on frame 1",
+                        secondInitial.items[0].isFavorite,
+                    )
+                } finally {
+                    secondVm.cancelAndJoinScope()
+                }
             } finally {
                 CatalogViewModel.prewarmDefaultBrowsePayload(null)
                 vm.cancelAndJoinScope()
