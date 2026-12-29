@@ -72,7 +72,7 @@ fun NanoDownloadCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.extraLarge)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

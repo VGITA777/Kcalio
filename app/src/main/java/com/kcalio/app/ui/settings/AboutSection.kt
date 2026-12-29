@@ -50,6 +50,7 @@ internal fun AboutSection(
     onOpenGithubRepo: () -> Unit,
     modifier: Modifier = Modifier,
     appVersionName: String = BuildConfig.VERSION_NAME,
+    showHeader: Boolean = true,
 ) {
     val emblemShape = MaterialShapes.Cookie7Sided.toShape()
     val githubActionLabel = stringResource(R.string.settings_about_github_action)
@@ -58,29 +59,28 @@ internal fun AboutSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_about_heading),
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
-                    .semantics { heading() },
-            )
-            Box(
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        if (showHeader) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Text(
+                    text = stringResource(R.string.settings_about_heading),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .semantics { heading() },
+                )
                 Text(
                     text = stringResource(R.string.settings_about_version_format, appVersionName),
                     style = DataNumeralSmallStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }

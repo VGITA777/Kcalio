@@ -1,14 +1,23 @@
 package com.kcalio.app.ui.settings
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -22,8 +31,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,6 +113,8 @@ import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
+import com.kcalio.app.domain.model.UserProfilePreferences
+import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.components.rememberWindowBreakpoints
 import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
@@ -113,6 +122,28 @@ import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import kotlin.math.roundToInt
+
+enum class SettingsCategory(
+    @param:StringRes val titleRes: Int,
+    @param:DrawableRes val iconRes: Int,
+) {
+    GOAL_FORMULA(
+        titleRes = R.string.settings_category_goal_formula_title,
+        iconRes = R.drawable.ic_menu_book,
+    ),
+    AI_ESTIMATOR(
+        titleRes = R.string.settings_category_ai_title,
+        iconRes = R.drawable.ic_auto_awesome,
+    ),
+    DATA_AND_BACKUP(
+        titleRes = R.string.settings_category_data_title,
+        iconRes = R.drawable.ic_archive,
+    ),
+}
+
+private val AllSettingsCategories: Array<SettingsCategory> = SettingsCategory.entries.toTypedArray()
+private val AllGeminiModelPresets: Array<GeminiModelPreset> = GeminiModelPreset.entries.toTypedArray()
 
 private val UsageTileLeadingShape = RoundedCornerShape(
     topStart = 20.dp,
@@ -188,11 +219,13 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     onSelectColorPalette: (AppColorPalette) -> Unit = {},
     onOpenExternalUrl: ((String) -> Unit)? = null,
+    initialCategory: SettingsCategory? = null,
 ) {
     val apiKeyFieldState = rememberTextFieldState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showGoalCalculatorSheet by rememberSaveable { mutableStateOf(false) }
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeCategory by rememberSaveable(initialCategory) { mutableStateOf(initialCategory) }
 
     // Hoist LocalUriHandler once at screen root instead of reading it inside LazyColumn items.
     val uriHandler = LocalUriHandler.current
@@ -225,8 +258,8 @@ fun SettingsScreen(
         { openExternalUrl(KcalioProjectLinks.GITHUB_REPO_URL) }
     }
 
-    // Hoist all 5 ActivityResultLaunchers once at screen root so scrolling BackupRestoreSection
-    // in and out of the LazyColumn never unregisters/re-registers ActivityResultRegistry contracts.
+    // Hoist all 5 ActivityResultLaunchers once at screen root so switching subscreens
+    // never unregisters/re-registers ActivityResultRegistry contracts.
     val vaultLaunchers = rememberSettingsVaultLaunchers(
         onBackupSqlite = onBackupSqlite,
         onRestoreUriPicked = { uri -> pendingRestoreUriString = uri.toString() },
@@ -243,16 +276,76 @@ fun SettingsScreen(
         }
     }
 
-    val emphasizeGoalPrimary = uiState.activeGoal == null
-    val emphasizeNanoPrimary = !emphasizeGoalPrimary &&
-        uiState.aiPreferences.routingMode == AiRoutingMode.NANO_ONLY &&
-        uiState.nanoAvailabilityState is NanoAvailabilityState.Downloadable
-    val emphasizeSaveKeyPrimary = !emphasizeGoalPrimary && !emphasizeNanoPrimary
-    val subtitleText = if (uiState.isLoaded) settingsReadinessSubtitle(uiState) else ""
+    val formulaSnapshot = remember(
+        uiState.activeGoal,
+        uiState.profilePreferences,
+        uiState.latestWeightKg,
+    ) {
+        buildGoalFormulaSnapshotFromActiveGoal(
+            activeGoal = uiState.activeGoal,
+            profilePreferences = uiState.profilePreferences,
+            latestWeightKg = uiState.latestWeightKg,
+        )
+    }
 
     val breakpoints = rememberWindowBreakpoints()
     val isExpandedTwoPane = breakpoints.isExpandedTwoPane
     val horizontalMargin = breakpoints.horizontalMargin
+    val selectedExpandedCategory = activeCategory ?: SettingsCategory.GOAL_FORMULA
+
+    val emphasizeGoalPrimary = uiState.activeGoal == null
+    val detailCanLeadPrimary = !isExpandedTwoPane || !emphasizeGoalPrimary
+    val emphasizeNanoPrimary = detailCanLeadPrimary &&
+        uiState.aiPreferences.routingMode == AiRoutingMode.NANO_ONLY &&
+        uiState.nanoAvailabilityState is NanoAvailabilityState.Downloadable
+    val emphasizeSaveKeyPrimary = detailCanLeadPrimary && !emphasizeNanoPrimary &&
+        (uiState.aiPreferences.routingMode == AiRoutingMode.AUTO ||
+            uiState.aiPreferences.routingMode == AiRoutingMode.BYOK_ONLY) &&
+        !uiState.apiKeyStatus.isConfigured
+
+    BackHandler(enabled = !isExpandedTwoPane && activeCategory != null) {
+        scrollBehavior.state.heightOffset = 0f
+        activeCategory = null
+    }
+
+    val compactSubscreen = if (!isExpandedTwoPane) activeCategory else null
+    val goalFormulaSummary = if (uiState.isLoaded) {
+        goalFormulaCategorySummary(formulaSnapshot)
+    } else {
+        ""
+    }
+    val aiEstimatorSummary = if (uiState.isLoaded) {
+        settingsReadinessSubtitle(uiState)
+    } else {
+        ""
+    }
+    val dataBackupSummary = if (uiState.isLoaded) {
+        dataBackupCategorySummary(
+            isVaultBusy = uiState.isVaultBusy,
+            vaultStatusMessage = uiState.vaultStatusMessage,
+        )
+    } else {
+        ""
+    }
+    val topBarTitle = if (compactSubscreen != null) {
+        stringResource(compactSubscreen.titleRes)
+    } else {
+        stringResource(R.string.settings_title)
+    }
+    val topBarSubtitle = when (compactSubscreen) {
+        SettingsCategory.GOAL_FORMULA -> goalFormulaSummary
+        SettingsCategory.AI_ESTIMATOR -> aiEstimatorSummary
+        SettingsCategory.DATA_AND_BACKUP -> dataBackupSummary
+        null -> ""
+    }
+    val onTopBarBack: () -> Unit = if (compactSubscreen != null) {
+        {
+            scrollBehavior.state.heightOffset = 0f
+            activeCategory = null
+        }
+    } else {
+        onNavigateBack
+    }
 
     Scaffold(
         modifier = Modifier
@@ -264,21 +357,25 @@ fun SettingsScreen(
             MediumFlexibleTopAppBar(
                 title = {
                     Text(
-                        text = stringResource(R.string.settings_title),
+                        text = topBarTitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                subtitle = {
-                    Text(
-                        text = subtitleText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                subtitle = if (topBarSubtitle.isNotEmpty()) {
+                    {
+                        Text(
+                            text = topBarSubtitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    null
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = onNavigateBack,
+                        onClick = onTopBarBack,
                         shapes = IconButtonDefaults.shapes(),
                     ) {
                         Icon(
@@ -300,17 +397,19 @@ fun SettingsScreen(
 
             if (isExpandedTwoPane) {
                 val leftPaneScrollState = rememberScrollState()
-                val rightPaneScrollState = rememberScrollState()
                 Row(
-                    modifier = contentModifier.padding(horizontal = horizontalMargin, vertical = 12.dp),
+                    modifier = contentModifier.padding(
+                        horizontal = horizontalMargin,
+                        vertical = 12.dp,
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     Column(
                         modifier = Modifier
-                            .width(400.dp)
+                            .width(380.dp)
                             .fillMaxHeight()
                             .verticalScroll(leftPaneScrollState),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         DailyGoalSection(
                             activeGoal = uiState.activeGoal,
@@ -320,205 +419,226 @@ fun SettingsScreen(
                             onOpenGoalCalculator = { showGoalCalculatorSheet = true },
                             onDismissFeedback = onDismissGoalFeedback,
                         )
-                        AiRoutingModeSection(
-                            selectedMode = uiState.aiPreferences.routingMode,
-                            onSelectMode = onSelectRoutingMode,
-                        )
-                        ApiKeySettingsSection(
-                            apiKeyStatus = uiState.apiKeyStatus,
-                            apiKeyFieldState = apiKeyFieldState,
-                            keyFeedbackMessage = uiState.keyFeedbackMessage,
-                            keyFeedbackIsError = uiState.keyFeedbackIsError,
-                            testConnectionState = uiState.testConnectionState,
-                            emphasizePrimarySave = emphasizeSaveKeyPrimary,
-                            onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
-                            onClearApiKey = onClearApiKey,
-                            onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
-                            onOpenApiKeysStudio = onOpenApiKeysStudio,
-                            opensInBrowserLabel = opensInBrowserLabel,
-                        )
-                        ModelAndGroundingSection(
-                            aiPreferences = uiState.aiPreferences,
-                            isCustomSelected = uiState.isCustomModelOptionSelected,
-                            customModelDraft = uiState.customModelDraft,
-                            customModelError = uiState.customModelError,
-                            onSelectPreset = onSelectPresetModel,
-                            onSelectCustomOption = onSelectCustomModelOption,
-                            onCustomModelDraftChange = onCustomModelDraftChange,
-                            onApplyCustomModel = onApplyCustomModel,
-                            onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
-                            onOpenModelIdsDocs = onOpenModelIdsDocs,
-                            opensInBrowserLabel = opensInBrowserLabel,
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .verticalScroll(rightPaneScrollState),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
-                    ) {
                         ThemeSettingsSection(
                             themePreferences = uiState.themePreferences,
                             onSelectThemeMode = onSelectThemeMode,
                             onSelectColorPalette = onSelectColorPalette,
-                            modifier = Modifier.widthIn(max = 480.dp),
                         )
-                        NanoDownloadCard(
-                            availabilityState = uiState.nanoAvailabilityState,
-                            emphasizePrimaryAction = emphasizeNanoPrimary,
-                            onStartDownload = onStartNanoDownload,
-                            onRefreshStatus = onRefreshNanoStatus,
-                            modifier = Modifier.widthIn(max = 480.dp),
+
+                        SettingsCategoryList(
+                            goalFormulaSummary = goalFormulaSummary,
+                            aiEstimatorSummary = aiEstimatorSummary,
+                            dataBackupSummary = dataBackupSummary,
+                            selectedCategory = selectedExpandedCategory,
+                            showSelectionHighlight = true,
+                            onSelectCategory = { activeCategory = it },
                         )
-                        UsageStatsSection(
-                            cloudByokUsage = uiState.cloudByokUsage,
-                            onDeviceNanoUsage = uiState.onDeviceNanoUsage,
-                            modifier = Modifier.widthIn(max = 480.dp),
-                        )
-                        BackupRestoreSection(
-                            isVaultBusy = uiState.isVaultBusy,
-                            vaultStatusMessage = uiState.vaultStatusMessage,
-                            onBackupSqlite = onBackupSqlite,
-                            onRestoreSqlite = onRestoreSqlite,
-                            onExportJson = onExportJson,
-                            onExportDiaryCsv = onExportDiaryCsv,
-                            onExportWeightCsv = onExportWeightCsv,
-                            onDismissVaultMessage = onDismissVaultMessage,
-                            hoistedLaunchers = vaultLaunchers,
-                            modifier = Modifier.widthIn(max = 480.dp),
-                        )
+
                         AboutSection(
                             opensInBrowserLabel = opensInBrowserLabel,
                             onOpenGithubRepo = onOpenGithubRepo,
-                            modifier = Modifier.widthIn(max = 480.dp),
                         )
+
                         Spacer(modifier = Modifier.height(16.dp))
+                    }
+
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                        AnimatedContent(
+                            targetState = selectedExpandedCategory,
+                            transitionSpec = { fadeIn(effectsSpec) togetherWith fadeOut(effectsSpec) },
+                            label = "settings_expanded_detail",
+                        ) { category ->
+                            val detailScrollState = rememberScrollState()
+                            val detailSubtitle = when (category) {
+                                SettingsCategory.GOAL_FORMULA -> goalFormulaSummary
+                                SettingsCategory.AI_ESTIMATOR -> aiEstimatorSummary
+                                SettingsCategory.DATA_AND_BACKUP -> dataBackupSummary
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(detailScrollState)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.Start,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 520.dp),
+                                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = stringResource(category.titleRes),
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.semantics { heading() },
+                                        )
+                                        Text(
+                                            text = detailSubtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+
+                                    SettingsCategoryDetailContent(
+                                        category = category,
+                                        uiState = uiState,
+                                        formulaSnapshot = formulaSnapshot,
+                                        apiKeyFieldState = apiKeyFieldState,
+                                        emphasizeNanoPrimary = emphasizeNanoPrimary,
+                                        emphasizeSaveKeyPrimary = emphasizeSaveKeyPrimary,
+                                        vaultLaunchers = vaultLaunchers,
+                                        opensInBrowserLabel = opensInBrowserLabel,
+                                        onSelectRoutingMode = onSelectRoutingMode,
+                                        onStartNanoDownload = onStartNanoDownload,
+                                        onRefreshNanoStatus = onRefreshNanoStatus,
+                                        onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
+                                        onClearApiKey = onClearApiKey,
+                                        onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                                        onOpenApiKeysStudio = onOpenApiKeysStudio,
+                                        onSelectPresetModel = onSelectPresetModel,
+                                        onSelectCustomModelOption = onSelectCustomModelOption,
+                                        onCustomModelDraftChange = onCustomModelDraftChange,
+                                        onApplyCustomModel = onApplyCustomModel,
+                                        onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                                        onOpenModelIdsDocs = onOpenModelIdsDocs,
+                                        onBackupSqlite = onBackupSqlite,
+                                        onRestoreSqlite = onRestoreSqlite,
+                                        onExportJson = onExportJson,
+                                        onExportDiaryCsv = onExportDiaryCsv,
+                                        onExportWeightCsv = onExportWeightCsv,
+                                        onDismissVaultMessage = onDismissVaultMessage,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
-                val compactListState = rememberLazyListState()
-                val sectionModifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 420.dp)
-                LazyColumn(
-                    state = compactListState,
+                // Hoist hub scroll state above AnimatedContent so returning from a subscreen
+                // preserves the user's exact scroll offset without recreating ScrollState.
+                val hubScrollState = rememberScrollState()
+                val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+                val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                AnimatedContent(
+                    targetState = activeCategory,
                     modifier = contentModifier,
-                    contentPadding = PaddingValues(
-                        horizontal = horizontalMargin,
-                        vertical = 12.dp,
-                    ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(28.dp),
-                ) {
-                    item(key = "daily_goal", contentType = "daily_goal") {
-                        DailyGoalSection(
-                            activeGoal = uiState.activeGoal,
-                            goalFeedbackMessage = uiState.goalFeedbackMessage,
-                            goalFeedbackIsError = uiState.goalFeedbackIsError,
-                            emphasizePrimaryCta = emphasizeGoalPrimary,
-                            onOpenGoalCalculator = { showGoalCalculatorSheet = true },
-                            onDismissFeedback = onDismissGoalFeedback,
-                            modifier = sectionModifier,
-                        )
-                    }
+                    transitionSpec = {
+                        val enteringSubscreen = targetState != null && initialState == null
+                        if (enteringSubscreen) {
+                            (slideInHorizontally(spatialSpec) { it / 5 } + fadeIn(effectsSpec)) togetherWith
+                                (slideOutHorizontally(spatialSpec) { -it / 8 } + fadeOut(effectsSpec))
+                        } else {
+                            (slideInHorizontally(spatialSpec) { -it / 5 } + fadeIn(effectsSpec)) togetherWith
+                                (slideOutHorizontally(spatialSpec) { it / 8 } + fadeOut(effectsSpec))
+                        }
+                    },
+                    label = "settings_compact_navigation",
+                ) { category ->
+                    val sectionModifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 420.dp)
 
-                    item(key = "theme_settings", contentType = "theme_settings") {
-                        ThemeSettingsSection(
-                            themePreferences = uiState.themePreferences,
-                            onSelectThemeMode = onSelectThemeMode,
-                            onSelectColorPalette = onSelectColorPalette,
-                            modifier = sectionModifier,
-                        )
-                    }
+                    if (category == null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(hubScrollState)
+                                .padding(
+                                    horizontal = horizontalMargin,
+                                    vertical = 12.dp,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(24.dp),
+                        ) {
+                            DailyGoalSection(
+                                activeGoal = uiState.activeGoal,
+                                goalFeedbackMessage = uiState.goalFeedbackMessage,
+                                goalFeedbackIsError = uiState.goalFeedbackIsError,
+                                emphasizePrimaryCta = emphasizeGoalPrimary,
+                                onOpenGoalCalculator = { showGoalCalculatorSheet = true },
+                                onDismissFeedback = onDismissGoalFeedback,
+                                modifier = sectionModifier,
+                            )
 
-                    item(key = "ai_routing", contentType = "ai_routing") {
-                        AiRoutingModeSection(
-                            selectedMode = uiState.aiPreferences.routingMode,
-                            onSelectMode = onSelectRoutingMode,
-                            modifier = sectionModifier,
-                        )
-                    }
+                            ThemeSettingsSection(
+                                themePreferences = uiState.themePreferences,
+                                onSelectThemeMode = onSelectThemeMode,
+                                onSelectColorPalette = onSelectColorPalette,
+                                modifier = sectionModifier,
+                            )
 
-                    item(key = "nano_download", contentType = "nano_download") {
-                        NanoDownloadCard(
-                            availabilityState = uiState.nanoAvailabilityState,
-                            emphasizePrimaryAction = emphasizeNanoPrimary,
-                            onStartDownload = onStartNanoDownload,
-                            onRefreshStatus = onRefreshNanoStatus,
-                            modifier = sectionModifier,
-                        )
-                    }
+                            SettingsCategoryList(
+                                goalFormulaSummary = goalFormulaSummary,
+                                aiEstimatorSummary = aiEstimatorSummary,
+                                dataBackupSummary = dataBackupSummary,
+                                selectedCategory = null,
+                                showSelectionHighlight = false,
+                                onSelectCategory = { selected ->
+                                    scrollBehavior.state.heightOffset = 0f
+                                    activeCategory = selected
+                                },
+                                modifier = sectionModifier,
+                            )
 
-                    item(key = "api_key", contentType = "api_key") {
-                        ApiKeySettingsSection(
-                            apiKeyStatus = uiState.apiKeyStatus,
-                            apiKeyFieldState = apiKeyFieldState,
-                            keyFeedbackMessage = uiState.keyFeedbackMessage,
-                            keyFeedbackIsError = uiState.keyFeedbackIsError,
-                            testConnectionState = uiState.testConnectionState,
-                            emphasizePrimarySave = emphasizeSaveKeyPrimary,
-                            onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
-                            onClearApiKey = onClearApiKey,
-                            onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
-                            onOpenApiKeysStudio = onOpenApiKeysStudio,
-                            opensInBrowserLabel = opensInBrowserLabel,
-                            modifier = sectionModifier,
-                        )
-                    }
+                            AboutSection(
+                                opensInBrowserLabel = opensInBrowserLabel,
+                                onOpenGithubRepo = onOpenGithubRepo,
+                                modifier = sectionModifier,
+                            )
 
-                    item(key = "model_grounding", contentType = "model_grounding") {
-                        ModelAndGroundingSection(
-                            aiPreferences = uiState.aiPreferences,
-                            isCustomSelected = uiState.isCustomModelOptionSelected,
-                            customModelDraft = uiState.customModelDraft,
-                            customModelError = uiState.customModelError,
-                            onSelectPreset = onSelectPresetModel,
-                            onSelectCustomOption = onSelectCustomModelOption,
-                            onCustomModelDraftChange = onCustomModelDraftChange,
-                            onApplyCustomModel = onApplyCustomModel,
-                            onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
-                            onOpenModelIdsDocs = onOpenModelIdsDocs,
-                            opensInBrowserLabel = opensInBrowserLabel,
-                            modifier = sectionModifier,
-                        )
-                    }
-
-                    item(key = "usage_stats", contentType = "usage_stats") {
-                        UsageStatsSection(
-                            cloudByokUsage = uiState.cloudByokUsage,
-                            onDeviceNanoUsage = uiState.onDeviceNanoUsage,
-                            modifier = sectionModifier,
-                        )
-                    }
-
-                    item(key = "backup_restore", contentType = "backup_restore") {
-                        BackupRestoreSection(
-                            isVaultBusy = uiState.isVaultBusy,
-                            vaultStatusMessage = uiState.vaultStatusMessage,
-                            onBackupSqlite = onBackupSqlite,
-                            onRestoreSqlite = onRestoreSqlite,
-                            onExportJson = onExportJson,
-                            onExportDiaryCsv = onExportDiaryCsv,
-                            onExportWeightCsv = onExportWeightCsv,
-                            onDismissVaultMessage = onDismissVaultMessage,
-                            hoistedLaunchers = vaultLaunchers,
-                            modifier = sectionModifier,
-                        )
-                    }
-
-                    item(key = "about", contentType = "about") {
-                        AboutSection(
-                            opensInBrowserLabel = opensInBrowserLabel,
-                            onOpenGithubRepo = onOpenGithubRepo,
-                            modifier = sectionModifier,
-                        )
-                    }
-
-                    item(key = "bottom_spacer", contentType = "spacer") {
-                        Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                    } else {
+                        val subscreenScrollState = rememberScrollState()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(subscreenScrollState)
+                                .padding(horizontal = horizontalMargin, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            SettingsCategoryDetailContent(
+                                category = category,
+                                uiState = uiState,
+                                formulaSnapshot = formulaSnapshot,
+                                apiKeyFieldState = apiKeyFieldState,
+                                emphasizeNanoPrimary = emphasizeNanoPrimary,
+                                emphasizeSaveKeyPrimary = emphasizeSaveKeyPrimary,
+                                vaultLaunchers = vaultLaunchers,
+                                opensInBrowserLabel = opensInBrowserLabel,
+                                onSelectRoutingMode = onSelectRoutingMode,
+                                onStartNanoDownload = onStartNanoDownload,
+                                onRefreshNanoStatus = onRefreshNanoStatus,
+                                onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
+                                onClearApiKey = onClearApiKey,
+                                onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
+                                onOpenApiKeysStudio = onOpenApiKeysStudio,
+                                onSelectPresetModel = onSelectPresetModel,
+                                onSelectCustomModelOption = onSelectCustomModelOption,
+                                onCustomModelDraftChange = onCustomModelDraftChange,
+                                onApplyCustomModel = onApplyCustomModel,
+                                onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                                onOpenModelIdsDocs = onOpenModelIdsDocs,
+                                onBackupSqlite = onBackupSqlite,
+                                onRestoreSqlite = onRestoreSqlite,
+                                onExportJson = onExportJson,
+                                onExportDiaryCsv = onExportDiaryCsv,
+                                onExportWeightCsv = onExportWeightCsv,
+                                onDismissVaultMessage = onDismissVaultMessage,
+                                modifier = sectionModifier,
+                            )
+                            Spacer(modifier = Modifier.height(24.dp))
+                        }
                     }
                 }
             }
@@ -549,6 +669,263 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsCategoryList(
+    goalFormulaSummary: String,
+    aiEstimatorSummary: String,
+    dataBackupSummary: String,
+    selectedCategory: SettingsCategory?,
+    showSelectionHighlight: Boolean,
+    onSelectCategory: (SettingsCategory) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val count = AllSettingsCategories.size
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_hub_preferences_heading),
+            style = MaterialTheme.typography.titleMediumEmphasized,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() },
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            for (index in AllSettingsCategories.indices) {
+                val category = AllSettingsCategories[index]
+                val isSelected = showSelectionHighlight && selectedCategory == category
+                val summary = when (category) {
+                    SettingsCategory.GOAL_FORMULA -> goalFormulaSummary
+                    SettingsCategory.AI_ESTIMATOR -> aiEstimatorSummary
+                    SettingsCategory.DATA_AND_BACKUP -> dataBackupSummary
+                }
+                val badgeBg = if (isSelected) {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                }
+                val badgeFg = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                }
+
+                SettingsSegmentedRow(
+                    title = stringResource(category.titleRes),
+                    supportingText = summary,
+                    selected = if (showSelectionHighlight) isSelected else null,
+                    onClick = { onSelectCategory(category) },
+                    index = index,
+                    count = count,
+                    leadingContent = {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(badgeBg, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(category.iconRes),
+                                contentDescription = null,
+                                tint = badgeFg,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SettingsCategoryDetailContent(
+    category: SettingsCategory,
+    uiState: SettingsUiState,
+    formulaSnapshot: GoalFormulaSnapshot,
+    apiKeyFieldState: TextFieldState,
+    emphasizeNanoPrimary: Boolean,
+    emphasizeSaveKeyPrimary: Boolean,
+    vaultLaunchers: SettingsVaultLaunchers,
+    opensInBrowserLabel: String,
+    onSelectRoutingMode: (AiRoutingMode) -> Unit,
+    onStartNanoDownload: () -> Unit,
+    onRefreshNanoStatus: () -> Unit,
+    onSaveApiKey: () -> Unit,
+    onClearApiKey: () -> Unit,
+    onTestConnection: () -> Unit,
+    onOpenApiKeysStudio: () -> Unit,
+    onSelectPresetModel: (GeminiModelPreset) -> Unit,
+    onSelectCustomModelOption: () -> Unit,
+    onCustomModelDraftChange: (String) -> Unit,
+    onApplyCustomModel: () -> Unit,
+    onToggleGoogleSearchGrounding: (Boolean) -> Unit,
+    onOpenModelIdsDocs: () -> Unit,
+    onBackupSqlite: (Uri) -> Unit,
+    onRestoreSqlite: (Uri) -> Unit,
+    onExportJson: (Uri) -> Unit,
+    onExportDiaryCsv: (Uri) -> Unit,
+    onExportWeightCsv: (Uri) -> Unit,
+    onDismissVaultMessage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (category) {
+        SettingsCategory.GOAL_FORMULA -> {
+            GoalFormulaSection(
+                snapshot = formulaSnapshot,
+                showHeader = false,
+                modifier = modifier,
+            )
+        }
+
+        SettingsCategory.AI_ESTIMATOR -> {
+            val routingMode = uiState.aiPreferences.routingMode
+            val showNano = routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY
+            val showCloud = routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.BYOK_ONLY
+            val isDisabled = routingMode == AiRoutingMode.DISABLED
+
+            Column(
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                AiRoutingModeSection(
+                    selectedMode = routingMode,
+                    onSelectMode = onSelectRoutingMode,
+                )
+
+                AnimatedVisibility(
+                    visible = isDisabled,
+                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_ai_disabled_detail_note),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.extraLarge)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(16.dp),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showNano,
+                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                ) {
+                    NanoDownloadCard(
+                        availabilityState = uiState.nanoAvailabilityState,
+                        emphasizePrimaryAction = emphasizeNanoPrimary,
+                        onStartDownload = onStartNanoDownload,
+                        onRefreshStatus = onRefreshNanoStatus,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showCloud,
+                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        ApiKeySettingsSection(
+                            apiKeyStatus = uiState.apiKeyStatus,
+                            apiKeyFieldState = apiKeyFieldState,
+                            keyFeedbackMessage = uiState.keyFeedbackMessage,
+                            keyFeedbackIsError = uiState.keyFeedbackIsError,
+                            testConnectionState = uiState.testConnectionState,
+                            emphasizePrimarySave = emphasizeSaveKeyPrimary,
+                            onSaveApiKey = onSaveApiKey,
+                            onClearApiKey = onClearApiKey,
+                            onTestConnection = onTestConnection,
+                            onOpenApiKeysStudio = onOpenApiKeysStudio,
+                            opensInBrowserLabel = opensInBrowserLabel,
+                        )
+
+                        ModelAndGroundingSection(
+                            aiPreferences = uiState.aiPreferences,
+                            isCustomSelected = uiState.isCustomModelOptionSelected,
+                            customModelDraft = uiState.customModelDraft,
+                            customModelError = uiState.customModelError,
+                            onSelectPreset = onSelectPresetModel,
+                            onSelectCustomOption = onSelectCustomModelOption,
+                            onCustomModelDraftChange = onCustomModelDraftChange,
+                            onApplyCustomModel = onApplyCustomModel,
+                            onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
+                            onOpenModelIdsDocs = onOpenModelIdsDocs,
+                            opensInBrowserLabel = opensInBrowserLabel,
+                        )
+                    }
+                }
+
+                UsageStatsSection(
+                    cloudByokUsage = uiState.cloudByokUsage,
+                    onDeviceNanoUsage = uiState.onDeviceNanoUsage,
+                )
+            }
+        }
+
+        SettingsCategory.DATA_AND_BACKUP -> {
+            BackupRestoreSection(
+                isVaultBusy = uiState.isVaultBusy,
+                vaultStatusMessage = uiState.vaultStatusMessage,
+                onBackupSqlite = onBackupSqlite,
+                onRestoreSqlite = onRestoreSqlite,
+                onExportJson = onExportJson,
+                onExportDiaryCsv = onExportDiaryCsv,
+                onExportWeightCsv = onExportWeightCsv,
+                onDismissVaultMessage = onDismissVaultMessage,
+                hoistedLaunchers = vaultLaunchers,
+                showHeader = false,
+                modifier = modifier,
+            )
+        }
+    }
+}
+
+@Composable
+private fun goalFormulaCategorySummary(
+    formulaSnapshot: GoalFormulaSnapshot,
+): String {
+    val liveTf = formulaSnapshot.liveTimeframe
+    val liveManual = formulaSnapshot.liveManual
+    return when {
+        liveTf != null -> {
+            "Mifflin-St Jeor · BMR ${formatLocalizedInteger(liveTf.bmr.roundToInt())} · " +
+                "TDEE ${formatLocalizedInteger(liveTf.tdee.roundToInt())}"
+        }
+
+        liveManual != null -> when (formulaSnapshot.manualMacroMode) {
+            ManualMacroMode.BALANCED -> "Manual target · Balanced 30/40/30"
+            ManualMacroMode.HIGH_PROTEIN -> "Manual target · High protein 35/35/30"
+            ManualMacroMode.CUSTOM ->
+                "Manual target · Custom (${liveManual.proteinTargetG}P · ${liveManual.carbsTargetG}C · ${liveManual.fatTargetG}F)"
+        }
+
+        else -> stringResource(R.string.settings_category_goal_formula_default_summary)
+    }
+}
+
+@Composable
+private fun dataBackupCategorySummary(
+    isVaultBusy: Boolean,
+    vaultStatusMessage: VaultStatusMessage?,
+): String = when {
+    isVaultBusy -> stringResource(R.string.settings_vault_busy)
+    vaultStatusMessage != null -> vaultStatusMessage.message
+    else -> stringResource(R.string.settings_category_data_summary)
 }
 
 @Composable
@@ -669,7 +1046,7 @@ private fun ApiKeySettingsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.extraLarge)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -816,19 +1193,16 @@ private fun ApiKeySettingsSection(
                 } else {
                     MaterialTheme.colorScheme.onSecondaryContainer
                 }
-                Box(
+                Text(
+                    text = keyFeedbackMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = content,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.medium)
                         .background(container)
                         .padding(12.dp),
-                ) {
-                    Text(
-                        text = keyFeedbackMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = content,
-                    )
-                }
+                )
             }
 
             when (testConnectionState) {
@@ -956,7 +1330,7 @@ private fun ModelAndGroundingSection(
     opensInBrowserLabel: String,
     modifier: Modifier = Modifier,
 ) {
-    val presets = GeminiModelPreset.entries
+    val presets = AllGeminiModelPresets
     val totalRows = presets.size + 1
 
     Column(
@@ -979,17 +1353,14 @@ private fun ModelAndGroundingSection(
                     .padding(end = 8.dp)
                     .semantics { heading() },
             )
-            Box(
+            Text(
+                text = aiPreferences.activeModelId,
+                style = DataNumeralSmallStyle,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = aiPreferences.activeModelId,
-                    style = DataNumeralSmallStyle,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -1328,7 +1699,7 @@ private fun UsageMetricTile(
     }
 }
 
-@Preview(name = "Settings Compact Light", widthDp = 412, heightDp = 1100, showBackground = true)
+@Preview(name = "Settings Compact Light", widthDp = 412, heightDp = 1220, showBackground = true)
 @Composable
 private fun SettingsScreenLightPreview() {
     KcalioTheme(darkTheme = false, dynamicColor = false) {
@@ -1349,6 +1720,13 @@ private fun SettingsScreenLightPreview() {
                     targetWeightChangeKg = 5.0,
                     timeframeWeeks = 10,
                 ),
+                profilePreferences = UserProfilePreferences(
+                    sex = com.kcalio.app.domain.model.Sex.MALE,
+                    ageYears = 30,
+                    heightCm = 180.0,
+                    activityLevel = com.kcalio.app.domain.model.ActivityLevel.MODERATE,
+                ),
+                latestWeightKg = 80.0,
                 apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
                 aiPreferences = AiPreferences(
                     selectedPreset = GeminiModelPreset.GEMINI_HELIUM,
@@ -1357,14 +1735,127 @@ private fun SettingsScreenLightPreview() {
                 ),
                 testConnectionState = TestConnectionUiState.Success("gemini-helium"),
                 cloudByokUsage = AiUsageSummary(totalCount = 14, successCount = 13, failureCount = 1),
-                nanoAvailabilityState = NanoAvailabilityState.Downloading(12_582_912L),
+                nanoAvailabilityState = NanoAvailabilityState.Available,
                 onDeviceNanoUsage = AiUsageSummary(totalCount = 4, successCount = 4, failureCount = 0),
-                vaultStatusMessage = VaultStatusMessage(
-                    message = "SQLite database backed up successfully (BYOK keys excluded).",
-                    isError = false,
-                ),
                 todayDate = LocalDate.of(2026, 12, 28),
             ),
+            onNavigateBack = {},
+            onSaveApiKey = {},
+            onClearApiKey = {},
+            onTestConnection = {},
+            onConsumeClearKeyInputEvent = {},
+            onSelectPresetModel = {},
+            onSelectCustomModelOption = {},
+            onCustomModelDraftChange = {},
+            onApplyCustomModel = {},
+            onToggleGoogleSearchGrounding = {},
+        )
+    }
+}
+
+@Preview(name = "Settings Compact Dark Hub", widthDp = 412, heightDp = 1220, showBackground = true)
+@Composable
+private fun SettingsScreenDarkHubPreview() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        SettingsScreen(
+            uiState = SettingsUiState(
+                themePreferences = ThemePreferences(
+                    mode = ThemeMode.DARK,
+                    palette = AppColorPalette.BOTANICAL_SAGE,
+                ),
+                activeGoal = ActiveGoal(
+                    effectiveDateIso = "2026-12-28",
+                    goalMode = GoalMode.TIMEFRAME_PLAN,
+                    goalDirection = GoalDirection.LOSE,
+                    kcalTarget = 2209,
+                    proteinTargetG = 144,
+                    carbsTargetG = 260,
+                    fatTargetG = 66,
+                    targetWeightChangeKg = 5.0,
+                    timeframeWeeks = 10,
+                ),
+                profilePreferences = UserProfilePreferences(
+                    sex = com.kcalio.app.domain.model.Sex.MALE,
+                    ageYears = 30,
+                    heightCm = 180.0,
+                    activityLevel = com.kcalio.app.domain.model.ActivityLevel.MODERATE,
+                ),
+                latestWeightKg = 80.0,
+                apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••4821"),
+                aiPreferences = AiPreferences(
+                    selectedPreset = GeminiModelPreset.GEMINI_HELIUM,
+                    routingMode = AiRoutingMode.AUTO,
+                ),
+                nanoAvailabilityState = NanoAvailabilityState.Available,
+                todayDate = LocalDate.of(2026, 12, 28),
+            ),
+            onNavigateBack = {},
+            onSaveApiKey = {},
+            onClearApiKey = {},
+            onTestConnection = {},
+            onConsumeClearKeyInputEvent = {},
+            onSelectPresetModel = {},
+            onSelectCustomModelOption = {},
+            onCustomModelDraftChange = {},
+            onApplyCustomModel = {},
+            onToggleGoogleSearchGrounding = {},
+        )
+    }
+}
+
+@Preview(name = "Settings Goal Formula Subscreen Light", widthDp = 412, heightDp = 1280, showBackground = true)
+@Composable
+private fun SettingsGoalFormulaSubscreenPreview() {
+    KcalioTheme(darkTheme = false, dynamicColor = false) {
+        SettingsScreen(
+            uiState = SettingsUiState(
+                activeGoal = ActiveGoal(
+                    effectiveDateIso = "2026-12-28",
+                    goalMode = GoalMode.TIMEFRAME_PLAN,
+                    goalDirection = GoalDirection.LOSE,
+                    kcalTarget = 2209,
+                    proteinTargetG = 144,
+                    carbsTargetG = 260,
+                    fatTargetG = 66,
+                    targetWeightChangeKg = 5.0,
+                    timeframeWeeks = 10,
+                ),
+                profilePreferences = UserProfilePreferences(
+                    sex = com.kcalio.app.domain.model.Sex.MALE,
+                    ageYears = 30,
+                    heightCm = 180.0,
+                    activityLevel = com.kcalio.app.domain.model.ActivityLevel.MODERATE,
+                ),
+                latestWeightKg = 80.0,
+                todayDate = LocalDate.of(2026, 12, 28),
+            ),
+            initialCategory = SettingsCategory.GOAL_FORMULA,
+            onNavigateBack = {},
+            onSaveApiKey = {},
+            onClearApiKey = {},
+            onTestConnection = {},
+            onConsumeClearKeyInputEvent = {},
+            onSelectPresetModel = {},
+            onSelectCustomModelOption = {},
+            onCustomModelDraftChange = {},
+            onApplyCustomModel = {},
+            onToggleGoogleSearchGrounding = {},
+        )
+    }
+}
+
+@Preview(name = "Settings AI Subscreen Nano Dark", widthDp = 412, heightDp = 1020, showBackground = true)
+@Composable
+private fun SettingsAiNanoSubscreenDarkPreview() {
+    KcalioTheme(darkTheme = true, dynamicColor = false) {
+        SettingsScreen(
+            uiState = SettingsUiState(
+                aiPreferences = AiPreferences(routingMode = AiRoutingMode.NANO_ONLY),
+                nanoAvailabilityState = NanoAvailabilityState.Downloadable,
+                cloudByokUsage = AiUsageSummary(totalCount = 2, successCount = 2, failureCount = 0),
+                onDeviceNanoUsage = AiUsageSummary(totalCount = 8, successCount = 8, failureCount = 0),
+            ),
+            initialCategory = SettingsCategory.AI_ESTIMATOR,
             onNavigateBack = {},
             onSaveApiKey = {},
             onClearApiKey = {},
@@ -1473,7 +1964,7 @@ private fun SettingsAiStudioLinksDarkPreview() {
     }
 }
 
-@Preview(name = "Settings Expanded Light", widthDp = 960, heightDp = 1280, showBackground = true)
+@Preview(name = "Settings Expanded Light", widthDp = 960, heightDp = 1220, showBackground = true)
 @Composable
 private fun SettingsScreenLightExpandedPreview() {
     KcalioTheme(darkTheme = false, dynamicColor = false) {
@@ -1483,6 +1974,24 @@ private fun SettingsScreenLightExpandedPreview() {
                     mode = ThemeMode.LIGHT,
                     palette = AppColorPalette.BOTANICAL_SAGE,
                 ),
+                activeGoal = ActiveGoal(
+                    effectiveDateIso = "2026-12-28",
+                    goalMode = GoalMode.TIMEFRAME_PLAN,
+                    goalDirection = GoalDirection.LOSE,
+                    kcalTarget = 2209,
+                    proteinTargetG = 144,
+                    carbsTargetG = 260,
+                    fatTargetG = 66,
+                    targetWeightChangeKg = 5.0,
+                    timeframeWeeks = 10,
+                ),
+                profilePreferences = UserProfilePreferences(
+                    sex = com.kcalio.app.domain.model.Sex.MALE,
+                    ageYears = 30,
+                    heightCm = 180.0,
+                    activityLevel = com.kcalio.app.domain.model.ActivityLevel.MODERATE,
+                ),
+                latestWeightKg = 80.0,
                 apiKeyStatus = ApiKeyStatus(isConfigured = false),
                 aiPreferences = AiPreferences(
                     routingMode = AiRoutingMode.AUTO,
@@ -1493,6 +2002,7 @@ private fun SettingsScreenLightExpandedPreview() {
                 nanoAvailabilityState = NanoAvailabilityState.Available,
                 onDeviceNanoUsage = AiUsageSummary(totalCount = 2, successCount = 2, failureCount = 0),
             ),
+            initialCategory = SettingsCategory.GOAL_FORMULA,
             onNavigateBack = {},
             onSaveApiKey = {},
             onClearApiKey = {},
@@ -1586,7 +2096,7 @@ private fun SettingsScreenLightLowerPreview() {
     }
 }
 
-@Preview(name = "Settings Expanded Dark", widthDp = 960, heightDp = 760, showBackground = true)
+@Preview(name = "Settings Expanded Dark", widthDp = 960, heightDp = 1120, showBackground = true)
 @Composable
 private fun SettingsScreenDarkExpandedPreview() {
     KcalioTheme(darkTheme = true, dynamicColor = false) {
@@ -1609,6 +2119,7 @@ private fun SettingsScreenDarkExpandedPreview() {
                 nanoAvailabilityState = NanoAvailabilityState.Downloadable,
                 onDeviceNanoUsage = AiUsageSummary(totalCount = 6, successCount = 5, failureCount = 1),
             ),
+            initialCategory = SettingsCategory.AI_ESTIMATOR,
             onNavigateBack = {},
             onSaveApiKey = {},
             onClearApiKey = {},

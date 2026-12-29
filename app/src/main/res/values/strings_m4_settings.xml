@@ -52,4 +52,13 @@
     <string name="settings_restore_dialog_body">Restoring from this backup will replace all current diary entries, custom foods, catalog favorites, daily goals, weight logs, and AI usage history.\n\nYour BYOK API key is stored separately and will NOT be restored or overwritten.</string>
     <string name="settings_restore_dialog_cancel">Cancel</string>
     <string name="settings_restore_dialog_confirm">Restore</string>
+
+    <string name="settings_hub_preferences_heading">Preferences</string>
+    <string name="settings_category_goal_formula_title">Goal formula</string>
+    <string name="settings_category_goal_formula_default_summary">Mifflin-St Jeor, TDEE &amp; macro equations</string>
+    <string name="settings_category_appearance_title">Appearance</string>
+    <string name="settings_category_ai_title">AI meal estimator</string>
+    <string name="settings_category_data_title">Data &amp; backup</string>
+    <string name="settings_category_data_summary">SQLite backup, restore, JSON &amp; CSV exports</string>
+    <string name="settings_ai_disabled_detail_note">AI meal estimation is disabled. Switch routing mode above to enable on-device Gemini Nano or Cloud BYOK.</string>
 </resources>

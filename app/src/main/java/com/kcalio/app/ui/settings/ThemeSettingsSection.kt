@@ -99,6 +99,7 @@ internal fun ThemeSettingsSection(
     onSelectColorPalette: (AppColorPalette) -> Unit,
     modifier: Modifier = Modifier,
     dynamicColorSupported: Boolean = supportsDynamicColor(),
+    showHeader: Boolean = true,
 ) {
     val activePalette = themePreferences.effectivePalette(dynamicColorSupported)
     val availablePalettes = remember(dynamicColorSupported) {
@@ -114,29 +115,28 @@ internal fun ThemeSettingsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = stringResource(R.string.settings_theme_heading),
-                style = MaterialTheme.typography.titleMediumEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
-                    .semantics { heading() },
-            )
-            Box(
-                modifier = Modifier
-                    .background(cardSurfaceColor, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+        if (showHeader) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                Text(
+                    text = stringResource(R.string.settings_category_appearance_title),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .semantics { heading() },
+                )
                 Text(
                     text = "$modeLabel · $paletteShortLabel",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .background(cardSurfaceColor, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }

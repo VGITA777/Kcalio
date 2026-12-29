@@ -7,7 +7,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreProvider
@@ -29,6 +31,7 @@ import com.kcalio.app.ui.catalog.ProvideCatalogRowResources
 import com.kcalio.app.ui.diary.DiaryScreen
 import com.kcalio.app.ui.diary.DiaryViewModel
 import com.kcalio.app.ui.diary.ProvideDiaryRowResources
+import com.kcalio.app.ui.settings.SettingsCategory
 import com.kcalio.app.ui.settings.SettingsScreen
 import com.kcalio.app.ui.settings.SettingsViewModel
 
@@ -55,6 +58,15 @@ fun AppNavDisplay(
                     rememberNavBackStack(Route.Diary, Route.Settings)
                 } else {
                     rememberNavBackStack(Route.Diary)
+                }
+                var initialSettingsCategory by remember(databaseGeneration) {
+                    mutableStateOf(
+                        if (databaseGeneration > 0L) {
+                            SettingsCategory.DATA_AND_BACKUP
+                        } else {
+                            null
+                        },
+                    )
                 }
                 val appContext = LocalContext.current.applicationContext
                 val viewModelStoreProvider = rememberViewModelStoreProvider(
@@ -98,6 +110,7 @@ fun AppNavDisplay(
                                     )
                                 },
                                 onOpenSettings = {
+                                    initialSettingsCategory = null
                                     backStack.pushDistinct(Route.Settings)
                                 },
                             )
@@ -127,7 +140,10 @@ fun AppNavDisplay(
                                 geminiNanoClient = geminiNanoClient,
                                 networkMonitor = networkMonitor,
                                 onNavigateBack = { backStack.popSafely(route) },
-                                onOpenSettings = { backStack.pushDistinct(Route.Settings) },
+                                onOpenSettings = {
+                                    initialSettingsCategory = SettingsCategory.AI_ESTIMATOR
+                                    backStack.pushDistinct(Route.Settings)
+                                },
                             )
                         }
 
@@ -137,6 +153,7 @@ fun AppNavDisplay(
                                 dependencies = dependencies,
                                 geminiNanoClient = geminiNanoClient,
                                 consumePendingRestoreMessage = consumePendingRestoreMessage,
+                                initialCategory = initialSettingsCategory,
                                 onNavigateBack = { backStack.popSafely(Route.Settings) },
                             )
                         }
@@ -334,6 +351,7 @@ private fun SettingsRoute(
     dependencies: AppDependencies,
     geminiNanoClient: GeminiNanoClient,
     consumePendingRestoreMessage: () -> String?,
+    initialCategory: SettingsCategory?,
     onNavigateBack: () -> Unit,
 ) {
     val initialStatusMessage = remember(databaseGeneration) {
@@ -382,5 +400,6 @@ private fun SettingsRoute(
         onDismissGoalFeedback = settingsViewModel::dismissGoalFeedback,
         onSelectThemeMode = settingsViewModel::setThemeMode,
         onSelectColorPalette = settingsViewModel::setColorPalette,
+        initialCategory = initialCategory,
     )
 }

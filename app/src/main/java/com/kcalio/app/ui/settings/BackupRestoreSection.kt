@@ -135,6 +135,7 @@ fun BackupRestoreSection(
     onDismissVaultMessage: () -> Unit,
     modifier: Modifier = Modifier,
     hoistedLaunchers: SettingsVaultLaunchers? = null,
+    showHeader: Boolean = true,
 ) {
     var localPendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -152,12 +153,14 @@ fun BackupRestoreSection(
             .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = stringResource(R.string.settings_vault_heading),
-            style = MaterialTheme.typography.titleMediumEmphasized,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.semantics { heading() },
-        )
+        if (showHeader) {
+            Text(
+                text = stringResource(R.string.settings_vault_heading),
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
 
         if (isVaultBusy) {
             Row(
