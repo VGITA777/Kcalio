@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -241,7 +242,11 @@ fun WeightTrendChart(
         val previousActionLabel = stringResource(R.string.stats_action_previous_point)
         val nextActionLabel = stringResource(R.string.stats_action_next_point)
         val clearActionLabel = stringResource(R.string.stats_action_clear_selection)
-        val chartDescription = stringResource(R.string.stats_weight_chart_cd, points.size)
+        val chartDescription = pluralStringResource(
+            R.plurals.stats_weight_chart_cd,
+            points.size,
+            points.size,
+        )
 
         val selectedDescription = selectedPoint?.let { point ->
             val dateLabel = textCache?.formatScrubDateRange(point.dateIso, point.dateIso)
@@ -278,7 +283,6 @@ fun WeightTrendChart(
                     plotLeftPxProvider = plotLeftProvider,
                     plotRightPxProvider = plotRightProvider,
                     onSelectIndex = onSelectPoint,
-                    onClearSelection = onClearPoint,
                 )
                 .graphicsLayer()
                 .drawWithCache {

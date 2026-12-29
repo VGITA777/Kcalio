@@ -40,13 +40,11 @@ fun Modifier.chartScrubGestures(
     plotLeftPxProvider: () -> Float,
     plotRightPxProvider: () -> Float,
     onSelectIndex: (Int) -> Unit,
-    onClearSelection: () -> Unit,
 ): Modifier = this then ChartScrubGesturesElement(
     bucketCount = bucketCount,
     plotLeftPxProvider = plotLeftPxProvider,
     plotRightPxProvider = plotRightPxProvider,
     onSelectIndex = onSelectIndex,
-    onClearSelection = onClearSelection,
 )
 
 private class ChartScrubGesturesElement(
@@ -54,7 +52,6 @@ private class ChartScrubGesturesElement(
     private val plotLeftPxProvider: () -> Float,
     private val plotRightPxProvider: () -> Float,
     private val onSelectIndex: (Int) -> Unit,
-    private val onClearSelection: () -> Unit,
 ) : ModifierNodeElement<ChartScrubGesturesNode>() {
 
     override fun create(): ChartScrubGesturesNode = ChartScrubGesturesNode(
@@ -62,7 +59,6 @@ private class ChartScrubGesturesElement(
         plotLeftPxProvider = plotLeftPxProvider,
         plotRightPxProvider = plotRightPxProvider,
         onSelectIndex = onSelectIndex,
-        onClearSelection = onClearSelection,
     )
 
     override fun update(node: ChartScrubGesturesNode) {
@@ -71,7 +67,6 @@ private class ChartScrubGesturesElement(
             plotLeftPxProvider = plotLeftPxProvider,
             plotRightPxProvider = plotRightPxProvider,
             onSelectIndex = onSelectIndex,
-            onClearSelection = onClearSelection,
         )
     }
 
@@ -86,8 +81,7 @@ private class ChartScrubGesturesElement(
         return bucketCount == other.bucketCount &&
             plotLeftPxProvider === other.plotLeftPxProvider &&
             plotRightPxProvider === other.plotRightPxProvider &&
-            onSelectIndex === other.onSelectIndex &&
-            onClearSelection === other.onClearSelection
+            onSelectIndex === other.onSelectIndex
     }
 
     override fun hashCode(): Int {
@@ -95,7 +89,6 @@ private class ChartScrubGesturesElement(
         result = 31 * result + plotLeftPxProvider.hashCode()
         result = 31 * result + plotRightPxProvider.hashCode()
         result = 31 * result + onSelectIndex.hashCode()
-        result = 31 * result + onClearSelection.hashCode()
         return result
     }
 }
@@ -105,7 +98,6 @@ private class ChartScrubGesturesNode(
     private var plotLeftPxProvider: () -> Float,
     private var plotRightPxProvider: () -> Float,
     private var onSelectIndex: (Int) -> Unit,
-    private var onClearSelection: () -> Unit,
 ) : DelegatingNode(), CompositionLocalConsumerModifierNode {
 
     private val pointerInputNode = delegate(
@@ -194,14 +186,12 @@ private class ChartScrubGesturesNode(
         plotLeftPxProvider: () -> Float,
         plotRightPxProvider: () -> Float,
         onSelectIndex: (Int) -> Unit,
-        onClearSelection: () -> Unit,
     ) {
         val countChanged = this.bucketCount != bucketCount
         this.bucketCount = bucketCount
         this.plotLeftPxProvider = plotLeftPxProvider
         this.plotRightPxProvider = plotRightPxProvider
         this.onSelectIndex = onSelectIndex
-        this.onClearSelection = onClearSelection
         if (countChanged) {
             pointerInputNode.resetPointerInputHandler()
         }

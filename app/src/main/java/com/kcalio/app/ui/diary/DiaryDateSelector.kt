@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -73,7 +74,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.LoggedDaySummary
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.components.formatLocalizedInteger
+import com.kcalio.app.ui.components.formatLocalizedYearMonth
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
@@ -81,32 +84,16 @@ import com.kcalio.app.ui.theme.KcalioTheme
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val ShortMonthDayFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
-
-private val HistoryRowDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
-
-private val HistoryRowDateWithYearFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.getDefault())
-
-private val MonthYearFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
-
-private val ShortMonthFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM", Locale.getDefault())
-
-private val ShortMonthYearFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
-
-private val AccessibleDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault())
+private const val ShortMonthDayPattern = "MMM d"
+private const val HistoryRowDatePattern = "EEE, MMM d"
+private const val HistoryRowDateWithYearPattern = "EEE, MMM d, yyyy"
+private const val MonthYearPattern = "MMMM yyyy"
+private const val AccessibleDatePattern = "EEEE, MMMM d, yyyy"
 
 private val HistoryRowSingleShape = RoundedCornerShape(16.dp)
 private val HistoryRowFirstShape = RoundedCornerShape(
@@ -133,12 +120,12 @@ fun DiaryWeekStrip(
     todayDate: LocalDate,
     loggedDaySummaries: Map<String, LoggedDaySummary>,
     onSelectDate: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
     onOpenHistory: () -> Unit = {},
     prevWeekPainter: Painter? = null,
     nextWeekPainter: Painter? = null,
-    modifier: Modifier = Modifier,
 ) {
-    val locale = Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     val firstDayOfWeek = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
     val weekDates = remember(selectedDate, firstDayOfWeek) {
         weekDatesFor(selectedDate, firstDayOfWeek)
@@ -424,7 +411,7 @@ private fun WeekDayCell(
             .semantics {
                 selected = isSelected
                 contentDescription = buildString {
-                    append(date.format(AccessibleDateFormatter))
+                    append(formatLocalizedDate(date, AccessibleDatePattern, locale))
                     if (isToday) append(", Today")
                     if (logSummary != null && logSummary.entryCount > 0) {
                         append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
@@ -503,7 +490,7 @@ internal fun DiaryDateHistoryContent(
     onSelectDate: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val locale = Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     val firstDayOfWeek = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
     var displayedMonthIso by rememberSaveable(selectedDate.toString()) {
         mutableStateOf(YearMonth.from(selectedDate).toString())
@@ -527,7 +514,7 @@ internal fun DiaryDateHistoryContent(
             .sortedByDescending { it.dateIso }
             .take(14)
     }
-    val visibleRecentDays = remember(recentLoggedDays, showAllRecentDays, todayDate) {
+    val visibleRecentDays = remember(recentLoggedDays, showAllRecentDays, todayDate, locale) {
         val slice = if (showAllRecentDays || recentLoggedDays.size <= INITIAL_RECENT_DAYS_COUNT) {
             recentLoggedDays
         } else {
@@ -537,7 +524,7 @@ internal fun DiaryDateHistoryContent(
             val day = LocalDate.parse(summary.dateIso)
             RecentHistoryDayItem(
                 date = day,
-                formattedDate = formatRelativeHistoryDate(day, todayDate),
+                formattedDate = formatRelativeHistoryDate(day, todayDate, locale),
                 itemCountText = if (summary.entryCount == 1) {
                     "1 item logged"
                 } else {
@@ -626,7 +613,7 @@ internal fun DiaryDateHistoryContent(
                     }
 
                     Text(
-                        text = displayedMonth.format(MonthYearFormatter),
+                        text = formatLocalizedYearMonth(displayedMonth, MonthYearPattern, locale),
                         style = MaterialTheme.typography.titleMediumEmphasized,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -867,9 +854,10 @@ private fun CalendarMonthDayCell(
     } else {
         primaryColor
     }
-    val accessibleLabel = remember(date, isToday, logSummary?.totalKcal, logSummary?.entryCount) {
+    val locale = LocalLocale.current.platformLocale
+    val accessibleLabel = remember(date, isToday, logSummary?.totalKcal, logSummary?.entryCount, locale) {
         buildString {
-            append(date.format(AccessibleDateFormatter))
+            append(formatLocalizedDate(date, AccessibleDatePattern, locale))
             if (isToday) append(", Today")
             if (logSummary != null && logSummary.entryCount > 0) {
                 append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
@@ -964,38 +952,18 @@ internal fun buildMonthCalendarCells(
     }
 }
 
-internal fun formatWeekHeaderLabel(
-    weekDates: List<LocalDate>,
-    locale: Locale = Locale.getDefault(),
-): String {
-    if (weekDates.isEmpty()) return ""
-    val first = weekDates.first()
-    val last = weekDates.last()
-    return when {
-        first.year == last.year && first.month == last.month ->
-            first.format(MonthYearFormatter.withLocale(locale))
-        first.year == last.year ->
-            "${first.format(ShortMonthFormatter.withLocale(locale))} – ${
-                last.format(ShortMonthYearFormatter.withLocale(locale))
-            }"
-        else ->
-            "${first.format(ShortMonthYearFormatter.withLocale(locale))} – ${
-                last.format(ShortMonthYearFormatter.withLocale(locale))
-            }"
-    }
-}
-
 internal fun formatRelativeHistoryDate(
     date: LocalDate,
     todayDate: LocalDate,
+    locale: Locale = Locale.getDefault(),
 ): String {
     return when (date) {
-        todayDate -> "Today, ${date.format(ShortMonthDayFormatter)}"
-        todayDate.minusDays(1) -> "Yesterday, ${date.format(ShortMonthDayFormatter)}"
+        todayDate -> "Today, ${formatLocalizedDate(date, ShortMonthDayPattern, locale)}"
+        todayDate.minusDays(1) -> "Yesterday, ${formatLocalizedDate(date, ShortMonthDayPattern, locale)}"
         else -> if (date.year == todayDate.year) {
-            date.format(HistoryRowDateFormatter)
+            formatLocalizedDate(date, HistoryRowDatePattern, locale)
         } else {
-            date.format(HistoryRowDateWithYearFormatter)
+            formatLocalizedDate(date, HistoryRowDateWithYearPattern, locale)
         }
     }
 }

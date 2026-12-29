@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -57,21 +58,15 @@ import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.CalorieAdherenceStatus
 import com.kcalio.app.domain.model.CalorieBucketPoint
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
 private val ChartCardShape = RoundedCornerShape(24.dp)
-private val ShortWeekdayFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE", Locale.getDefault())
-private val AxisDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
-private val ScrubDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -114,7 +109,11 @@ fun CalorieBarChart(
     val previousActionLabel = stringResource(R.string.stats_action_previous_point)
     val nextActionLabel = stringResource(R.string.stats_action_next_point)
     val clearActionLabel = stringResource(R.string.stats_action_clear_selection)
-    val chartDescription = stringResource(R.string.stats_calorie_chart_cd, buckets.size)
+    val chartDescription = pluralStringResource(
+        R.plurals.stats_calorie_chart_cd,
+        buckets.size,
+        buckets.size,
+    )
 
     Column(
         modifier = modifier
@@ -297,7 +296,6 @@ fun CalorieBarChart(
                     plotLeftPxProvider = plotLeftProvider,
                     plotRightPxProvider = plotRightProvider,
                     onSelectIndex = onSelectBucket,
-                    onClearSelection = onClearBucket,
                 )
                 .graphicsLayer()
                 .drawWithCache {
@@ -551,8 +549,9 @@ private fun CalorieScrubSummaryRow(
                 )
                 if (bucket.totalDaysCount > 1) {
                     BasicText(
-                        text = stringResource(
-                            R.string.stats_scrub_logged_days_format,
+                        text = pluralStringResource(
+                            R.plurals.stats_scrub_logged_days_format,
+                            bucket.totalDaysCount,
                             bucket.loggedDaysCount,
                             bucket.totalDaysCount,
                         ),
@@ -713,7 +712,7 @@ internal fun formatAxisBucketLabel(
     shortWeekday: Boolean,
 ): String {
     val parsed = runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: return dateIso
-    return parsed.format(if (shortWeekday) ShortWeekdayFormatter else AxisDateFormatter)
+    return formatLocalizedDate(parsed, if (shortWeekday) "EEE" else "MMM d")
 }
 
 internal fun formatScrubDateRange(
@@ -722,8 +721,8 @@ internal fun formatScrubDateRange(
 ): String {
     val start = runCatching { LocalDate.parse(startDateIso) }.getOrNull() ?: return startDateIso
     if (startDateIso == endDateIso) {
-        return start.format(ScrubDateFormatter)
+        return formatLocalizedDate(start, "EEE, MMM d")
     }
     val end = runCatching { LocalDate.parse(endDateIso) }.getOrNull() ?: return "$startDateIso – $endDateIso"
-    return "${start.format(AxisDateFormatter)} – ${end.format(AxisDateFormatter)}"
+    return "${formatLocalizedDate(start, "MMM d")} – ${formatLocalizedDate(end, "MMM d")}"
 }

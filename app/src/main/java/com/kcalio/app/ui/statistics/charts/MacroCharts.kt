@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -348,7 +349,11 @@ fun MacroStackedBarChart(
     val previousActionLabel = stringResource(R.string.stats_action_previous_point)
     val nextActionLabel = stringResource(R.string.stats_action_next_point)
     val clearActionLabel = stringResource(R.string.stats_action_clear_selection)
-    val chartDescription = stringResource(R.string.stats_macro_chart_cd, buckets.size)
+    val chartDescription = pluralStringResource(
+        R.plurals.stats_macro_chart_cd,
+        buckets.size,
+        buckets.size,
+    )
 
     Column(
         modifier = modifier
@@ -520,7 +525,6 @@ fun MacroStackedBarChart(
                     plotLeftPxProvider = plotLeftProvider,
                     plotRightPxProvider = plotRightProvider,
                     onSelectIndex = onSelectBucket,
-                    onClearSelection = onClearBucket,
                 )
                 .graphicsLayer()
                 .drawWithCache {

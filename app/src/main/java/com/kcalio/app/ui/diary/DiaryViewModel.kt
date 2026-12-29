@@ -406,8 +406,10 @@ class DiaryViewModel(
         val targetDate = LocalDate.parse(selectedDateIso.value)
         viewModelScope.launch {
             try {
-                repo.softDeleteWeight(date = targetDate)
-                emitSnackbar("Weight entry removed")
+                val deletedRows = repo.softDeleteWeight(date = targetDate)
+                if (deletedRows > 0) {
+                    emitSnackbar("Weight entry removed")
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {

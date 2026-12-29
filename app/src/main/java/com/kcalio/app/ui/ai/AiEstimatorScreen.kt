@@ -4,7 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -94,21 +94,17 @@ import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.components.rememberWindowBreakpoints
 import com.kcalio.app.ui.diary.MealSlotSelector
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.max
 
-private val EstimatorDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
-
 private fun formatEstimatorDate(date: LocalDate): String =
-    date.format(EstimatorDateFormatter)
+    formatLocalizedDate(date, "EEE, MMM d")
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -289,13 +285,15 @@ fun AiEstimatorScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        ActiveEnginePill(
-                            apiKeyStatus = uiState.apiKeyStatus,
-                            aiPreferences = uiState.aiPreferences,
-                            isOnline = uiState.isOnline,
-                            nanoAvailability = uiState.nanoAvailability,
-                            onOpenSettings = onOpenSettings,
-                        )
+                        if (!uiState.isAiDisabled) {
+                            ActiveEnginePill(
+                                apiKeyStatus = uiState.apiKeyStatus,
+                                aiPreferences = uiState.aiPreferences,
+                                isOnline = uiState.isOnline,
+                                nanoAvailability = uiState.nanoAvailability,
+                                onOpenSettings = onOpenSettings,
+                            )
+                        }
                         AiDisabledBanner(
                             visible = uiState.isAiDisabled,
                             onOpenSettings = onOpenSettings,
@@ -375,13 +373,15 @@ fun AiEstimatorScreen(
                             .widthIn(max = 420.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        ActiveEnginePill(
-                            apiKeyStatus = uiState.apiKeyStatus,
-                            aiPreferences = uiState.aiPreferences,
-                            isOnline = uiState.isOnline,
-                            nanoAvailability = uiState.nanoAvailability,
-                            onOpenSettings = onOpenSettings,
-                        )
+                        if (!uiState.isAiDisabled) {
+                            ActiveEnginePill(
+                                apiKeyStatus = uiState.apiKeyStatus,
+                                aiPreferences = uiState.aiPreferences,
+                                isOnline = uiState.isOnline,
+                                nanoAvailability = uiState.nanoAvailability,
+                                onOpenSettings = onOpenSettings,
+                            )
+                        }
 
                         AiDisabledBanner(
                             visible = uiState.isAiDisabled,
