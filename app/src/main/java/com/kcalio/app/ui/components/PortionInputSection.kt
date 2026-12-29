@@ -183,8 +183,8 @@ fun PortionInputSection(
     onSelectUnit: (newUnit: String, convertedQuantityText: String) -> Unit,
     validationError: String?,
     onClearError: () -> Unit,
-    imeAction: ImeAction = ImeAction.Done,
     modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Done,
     initialUnitTrayExpanded: Boolean = false,
     fadeSurfaceColor: Color = Color.Unspecified,
 ) {

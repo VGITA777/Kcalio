@@ -50,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -61,16 +62,13 @@ import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
-
-private val WeightDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
 
 private val WEIGHT_NUDGE_DELTAS = doubleArrayOf(-0.5, -0.1, 0.1, 0.5)
 
@@ -165,8 +163,9 @@ internal fun WeightLogContent(
                             style = MaterialTheme.typography.headlineSmall,
                             modifier = Modifier.semantics { heading() },
                         )
-                        val formattedDate = remember(selectedDate) {
-                            selectedDate.format(WeightDateFormatter)
+                        val locale = LocalLocale.current.platformLocale
+                        val formattedDate = remember(selectedDate, locale) {
+                            formatLocalizedDate(selectedDate, "EEE, MMM d", locale)
                         }
                         Text(
                             text = formattedDate,

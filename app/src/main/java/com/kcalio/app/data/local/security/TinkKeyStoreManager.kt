@@ -1,6 +1,8 @@
 package com.kcalio.app.data.local.security
 
+import android.annotation.SuppressLint
 import android.content.Context
+import androidx.core.content.edit
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.RegistryConfiguration
@@ -38,12 +40,14 @@ object TinkKeyStoreManager {
         }
     }
 
+    @SuppressLint("ApplySharedPref")
     private fun recoverCorruptedKeyset(appContext: Context): Aead {
+        // commit = true is required so buildAead() immediately below reads the cleared prefs synchronously.
         appContext
             .getSharedPreferences(KEYSET_PREF_FILE_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .commit()
+            .edit(commit = true) {
+                clear()
+            }
         return buildAead(appContext)
     }
 

@@ -5,8 +5,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
+import androidx.core.graphics.scale
+import androidx.core.net.toUri
+import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +67,7 @@ class AndroidNanoImagePreprocessor(
     }
 
     private fun prepareInternal(rawUri: String): AndroidNanoMealImage {
-        val uri = Uri.parse(rawUri)
+        val uri = rawUri.toUri()
         val resolver = appContext.contentResolver
         val orientation = readExifOrientation(resolver, uri)
         val bounds = readImageBounds(resolver, uri)
@@ -97,7 +99,7 @@ class AndroidNanoImagePreprocessor(
                 workingBitmap.width != target.width ||
                 workingBitmap.height != target.height
             ) {
-                Bitmap.createScaledBitmap(workingBitmap, target.width, target.height, true)
+                workingBitmap.scale(target.width, target.height)
             } else {
                 workingBitmap
             }

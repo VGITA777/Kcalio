@@ -1,14 +1,10 @@
 <resources>
     <string name="app_name">Kcalio</string>
-    <string name="diary_title">Daily diary</string>
     <string name="today">Today</string>
-    <string name="previous_day">Previous day</string>
-    <string name="next_day">Next day</string>
     <string name="previous_week">Previous week</string>
     <string name="next_week">Next week</string>
     <string name="previous_month">Previous month</string>
     <string name="next_month">Next month</string>
-    <string name="open_date_history">Open calendar &amp; history</string>
     <string name="date_history_title">Diary history</string>
     <string name="date_history_recent_heading">Recent logged days</string>
     <string name="date_history_empty">Days with logged meals appear here for quick jumping.</string>
@@ -23,7 +19,6 @@
     <string name="diary_collapse_all">Collapse all</string>
     <string name="diary_expand_all">Expand all</string>
     <string name="diary_remove_entry">Remove</string>
-    <string name="diary_tap_to_log">Tap to log</string>
     <string name="diary_empty_breakfast">Start your morning</string>
     <string name="diary_empty_lunch">Log midday fuel</string>
     <string name="diary_empty_dinner">Plan or log dinner</string>
@@ -40,7 +35,6 @@
     <string name="init_error_title">Unable to open local database</string>
     <string name="log_meal_action">Log meal</string>
     <string name="close_menu">Close menu</string>
-    <string name="energy_logged">Energy logged</string>
     <string name="navigate_back">Navigate back</string>
     <string name="clear_search">Clear search</string>
     <string name="new_food">New food</string>
@@ -126,25 +120,19 @@
     <string name="privacy_policy_security_key_heading">API key protection</string>
     <string name="privacy_policy_security_backup_exclusion_heading">Exclusion from Android Cloud Auto Backup &amp; Device Transfer</string>
     <string name="privacy_policy_security_manual_exports_heading">Manual backups and exports (user-controlled)</string>
-    <string name="settings_grounding_heading">Search grounding</string>
     <string name="settings_grounding_title">Google Search grounding</string>
     <string name="settings_grounding_summary">Help Gemini look up packaged or restaurant nutrition facts.</string>
-    <string name="settings_usage_heading">Cloud BYOK usage</string>
     <string name="settings_usage_total">Total</string>
     <string name="settings_usage_succeeded">Succeeded</string>
     <string name="settings_usage_failed">Failed</string>
     <string name="portion_amount_label">Amount</string>
-    <string name="portion_unit_anchor_format">Unit: %1$s</string>
     <string name="portion_unit_group_food">Food units</string>
     <string name="portion_unit_group_weight">Weight</string>
-    <string name="portion_unit_grams_name">Grams (g)</string>
-    <string name="portion_unit_ounces_name">Ounces (oz)</string>
     <string name="portion_unit_grams_chip">g · Grams</string>
     <string name="portion_unit_ounces_chip">oz · Ounces</string>
     <string name="unit_group_common">Common</string>
     <string name="unit_group_weight_volume">Weight &amp; volume</string>
     <string name="unit_option_custom">Custom</string>
-    <string name="portion_unit_per_unit_format">%1$sg per %2$s</string>
     <string name="portion_enter_positive_hint">Enter an amount above 0 to calculate calories and macros.</string>
     <string name="portion_error_positive">Enter a portion greater than 0.</string>
     <string name="portion_macro_protein">Protein</string>
@@ -166,5 +154,4 @@
     <string name="portion_delete_options_cd">Delete custom food options</string>
     <string name="portion_archive">Archive</string>
     <string name="portion_delete_permanently">Delete permanently</string>
-    <string name="portion_change_unit_cd">Change unit: %1$s</string>
 </resources>

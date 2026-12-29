@@ -77,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -107,6 +108,7 @@ import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.ui.components.SharedInputTransformations
 import com.kcalio.app.ui.components.formatLocalizedInteger
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
@@ -114,13 +116,9 @@ import com.kcalio.app.ui.theme.HeroKcalNumeralStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import com.kcalio.app.ui.theme.MacroColorRole
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-private val GoalFinishDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
 
 private data class ActivityLevelDescriptor(
     val level: ActivityLevel,
@@ -823,7 +821,11 @@ private fun SafetyWarningsBanner(
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = stringResource(R.string.goal_warning_use_weeks_cta, suggestedWeeks),
+                        text = pluralStringResource(
+                            R.plurals.goal_warning_use_weeks_cta,
+                            suggestedWeeks,
+                            suggestedWeeks,
+                        ),
                         style = ButtonDefaults.textStyleFor(chipHeight),
                     )
                 }
@@ -2089,7 +2091,7 @@ private fun formatWholeKcal(value: Int): String {
 
 private fun formatFinishDate(isoDate: String): String {
     return runCatching {
-        LocalDate.parse(isoDate).format(GoalFinishDateFormatter)
+        formatLocalizedDate(LocalDate.parse(isoDate), "MMM d, yyyy")
     }.getOrDefault(isoDate)
 }
 

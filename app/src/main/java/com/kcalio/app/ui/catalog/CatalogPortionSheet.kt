@@ -60,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -77,6 +78,7 @@ import com.kcalio.app.ui.components.FormFactorPreviews
 import com.kcalio.app.ui.components.PortionInputSection
 import com.kcalio.app.ui.components.computeTotalGramsForPortion
 import com.kcalio.app.ui.components.formatLocalizedInteger
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.components.formatPortionInputNumber
 import com.kcalio.app.ui.components.parsePositivePortionDecimal
 import com.kcalio.app.ui.diary.MealSlotSelector
@@ -84,12 +86,7 @@ import com.kcalio.app.ui.diary.formatMacro
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
-
-private val PortionDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
 
 @OptIn(
     ExperimentalMaterial3Api::class,
@@ -294,7 +291,11 @@ internal fun CatalogPortionContent(
                         ) {
                             FoodOriginBadge(sourceType = item.sourceType)
                             Text(
-                                text = targetDate.format(PortionDateFormatter),
+                                text = formatLocalizedDate(
+                                    date = targetDate,
+                                    pattern = "EEE, MMM d",
+                                    locale = LocalLocale.current.platformLocale,
+                                ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

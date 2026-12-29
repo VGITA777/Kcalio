@@ -104,6 +104,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -155,14 +156,13 @@ import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.DataNumeralTitleStyle
 import com.kcalio.app.ui.theme.DiaryMastheadDateStyle
 import com.kcalio.app.ui.theme.HeroDiaryKcalStyle
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.theme.KcalioMacroColors
 import com.kcalio.app.ui.theme.KcalioTheme
 import com.kcalio.app.ui.theme.MacroColorRole
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class ActiveDiarySheet {
@@ -175,11 +175,8 @@ private enum class ActiveDiarySheet {
     DATE_HISTORY,
 }
 
-private val HeaderDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
-
-private val HeaderAccessibleDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault())
+private const val HeaderDatePattern = "EEE, MMM d"
+private const val HeaderAccessibleDatePattern = "EEEE, MMMM d, yyyy"
 
 private val StringSetSaver = Saver<Set<String>, ArrayList<String>>(
     save = { ArrayList(it) },
@@ -1236,11 +1233,12 @@ private fun DiaryEditorialMasthead(
     val primaryColor = resources.primaryColor
     val secondaryTextColor = resources.onSurfaceVariantColor
 
-    val formattedDate = remember(selectedDate) {
-        selectedDate.format(HeaderDateFormatter)
+    val locale = LocalLocale.current.platformLocale
+    val formattedDate = remember(selectedDate, locale) {
+        formatLocalizedDate(selectedDate, HeaderDatePattern, locale)
     }
-    val accessibleDateLabel = remember(selectedDate) {
-        "${selectedDate.format(HeaderAccessibleDateFormatter)}, open calendar and history"
+    val accessibleDateLabel = remember(selectedDate, locale) {
+        "${formatLocalizedDate(selectedDate, HeaderAccessibleDatePattern, locale)}, open calendar and history"
     }
     val relativePrefix = remember(selectedDate, todayDate) {
         when (selectedDate) {
@@ -1959,10 +1957,10 @@ private fun DailyHeroSummary(
     summary: DailyNutritionSummary,
     activeGoal: ActiveGoal?,
     resources: DiaryRowResources,
+    modifier: Modifier = Modifier,
     onEditGoal: () -> Unit = {},
     isScrollInProgressProvider: () -> Boolean = { false },
     isForegroundActiveProvider: () -> Boolean = { true },
-    modifier: Modifier = Modifier,
 ) {
     val macroColors = resources.macroColors
     val totalKcalInt = summary.totalKcal.roundToInt().coerceAtLeast(0)

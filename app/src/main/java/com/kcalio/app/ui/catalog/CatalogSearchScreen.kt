@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -119,6 +120,7 @@ import com.kcalio.app.ui.navigation.LocalBottomNavigationBarHeight
 import com.kcalio.app.ui.navigation.LocalContentWindowBreakpoints
 import com.kcalio.app.ui.navigation.LocalHasBottomNavigationBar
 import com.kcalio.app.ui.navigation.Route
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
@@ -126,13 +128,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-private val CatalogDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
 
 internal data class QuickBrowseCategory(
     val label: String,
@@ -265,8 +262,9 @@ fun CatalogSearchScreen(
     val isLargeWindow = breakpoints.isLargeWindow
     val isWideSinglePane = breakpoints.isWideSinglePane
     val horizontalMargin = breakpoints.horizontalMargin
-    val headerSubtitle = remember(uiState.targetDate, uiState.defaultMealSlot) {
-        "${uiState.targetDate.format(CatalogDateFormatter)} · ${uiState.defaultMealSlot.displayName}"
+    val locale = LocalLocale.current.platformLocale
+    val headerSubtitle = remember(uiState.targetDate, uiState.defaultMealSlot, locale) {
+        "${formatLocalizedDate(uiState.targetDate, "EEE, MMM d", locale)} · ${uiState.defaultMealSlot.displayName}"
     }
     val floatingBottomBarHeight = if (hasBottomNavigationBar) {
         val shellHeight = LocalBottomNavigationBarHeight.current
@@ -911,7 +909,6 @@ private fun CatalogListPane(
     rowResources: CatalogRowResources,
     edgeBleedPadding: Dp,
     bottomContentPadding: Dp,
-    reselectEvents: Flow<Route>? = null,
     onClearQuery: () -> Unit,
     onSearchSubmit: () -> Unit,
     onSelectFilter: (CatalogFilter) -> Unit,
@@ -920,6 +917,7 @@ private fun CatalogListPane(
     onToggleFavorite: (UnifiedFoodItem) -> Unit,
     onCreateCustomFoodClick: () -> Unit,
     modifier: Modifier = Modifier,
+    reselectEvents: Flow<Route>? = null,
 ) {
     Column(
         modifier = modifier,
@@ -1245,12 +1243,12 @@ private fun CatalogResultsList(
     highlightSelection: Boolean,
     edgeBleedPadding: Dp,
     bottomContentPadding: Dp,
-    reselectEvents: Flow<Route>? = null,
     rowResources: CatalogRowResources,
     onItemClick: (UnifiedFoodItem) -> Unit,
     onToggleFavorite: (UnifiedFoodItem) -> Unit,
     onCreateCustomFoodClick: () -> Unit,
     modifier: Modifier = Modifier,
+    reselectEvents: Flow<Route>? = null,
 ) {
     val listState = rememberLazyListState()
     if (reselectEvents != null) {

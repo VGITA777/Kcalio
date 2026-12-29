@@ -1,5 +1,6 @@
 package com.kcalio.app.ui.components
 
+import android.annotation.SuppressLint
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -48,7 +49,9 @@ internal fun rememberWindowBreakpoints(): WindowBreakpoints {
         )
     }
     // Only subscribe to LocalConfiguration when LocalWindowInfo hasn't reported size yet (e.g. previews).
+    @SuppressLint("ConfigurationScreenWidthHeight")
     val configuration = LocalConfiguration.current
+    @SuppressLint("ConfigurationScreenWidthHeight")
     return WindowBreakpoints(
         widthDp = configuration.screenWidthDp.dp,
         heightDp = configuration.screenHeightDp.dp,

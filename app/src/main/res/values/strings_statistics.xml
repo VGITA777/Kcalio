@@ -51,9 +51,15 @@
     <string name="stats_scrub_kcal_value">%1$s kcal</string>
     <string name="stats_scrub_kcal_avg_value">%1$s kcal avg</string>
     <string name="stats_scrub_goal_value">Goal %1$s kcal</string>
-    <string name="stats_scrub_logged_days_format">%1$d/%2$d days logged</string>
+    <plurals name="stats_scrub_logged_days_format">
+        <item quantity="one">%1$d/%2$d day logged</item>
+        <item quantity="other">%1$d/%2$d days logged</item>
+    </plurals>
     <string name="stats_scrub_no_data">No meals logged</string>
-    <string name="stats_calorie_chart_cd">Calorie intake bar chart across %1$d periods. Swipe or use accessibility actions to inspect individual periods.</string>
+    <plurals name="stats_calorie_chart_cd">
+        <item quantity="one">Calorie intake bar chart across %1$d period. Swipe or use accessibility actions to inspect individual periods.</item>
+        <item quantity="other">Calorie intake bar chart across %1$d periods. Swipe or use accessibility actions to inspect individual periods.</item>
+    </plurals>
     <string name="stats_calorie_bucket_cd">%1$s: %2$s kcal, %3$s.</string>
 
     <!-- Weight trend chart -->
@@ -70,7 +76,10 @@
     <string name="stats_weight_legend_actual">Weigh-in</string>
     <string name="stats_weight_legend_rolling">7d rolling avg</string>
     <string name="stats_weight_no_weigh_in">No weigh-in</string>
-    <string name="stats_weight_chart_cd">Body weight trend chart across %1$d days. Use accessibility actions to inspect daily weight and rolling averages.</string>
+    <plurals name="stats_weight_chart_cd">
+        <item quantity="one">Body weight trend chart across %1$d day. Use accessibility actions to inspect daily weight and rolling averages.</item>
+        <item quantity="other">Body weight trend chart across %1$d days. Use accessibility actions to inspect daily weight and rolling averages.</item>
+    </plurals>
 
     <!-- Macro charts -->
     <string name="stats_macro_split_title">Macro split</string>
@@ -85,14 +94,19 @@
     <string name="stats_macro_grams_of_target">%1$dg / %2$dg</string>
     <string name="stats_macro_share_pct">%1$d%%</string>
     <string name="stats_macro_scrub_summary">P %1$dg · C %2$dg · F %3$dg</string>
-    <string name="stats_macro_chart_cd">Stacked macro intake bar chart across %1$d periods.</string>
+    <plurals name="stats_macro_chart_cd">
+        <item quantity="one">Stacked macro intake bar chart across %1$d period.</item>
+        <item quantity="other">Stacked macro intake bar chart across %1$d periods.</item>
+    </plurals>
 
     <!-- Meal distribution chart -->
     <string name="stats_meal_dist_title">Meal distribution</string>
     <string name="stats_meal_dist_subtitle">Share of logged calories by meal</string>
     <string name="stats_meal_avg_kcal">%1$s kcal/day avg</string>
-    <string name="stats_meal_entries_singular">1 entry</string>
-    <string name="stats_meal_entries_plural">%1$d entries</string>
+    <plurals name="stats_meal_entries">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
 
     <!-- Most logged foods & empty banner -->
     <string name="stats_top_foods_title">Most logged foods</string>

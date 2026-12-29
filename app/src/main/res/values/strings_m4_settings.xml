@@ -30,7 +30,6 @@
     <string name="settings_usage_section_heading">AI usage</string>
     <string name="settings_usage_byok_heading">Cloud BYOK</string>
     <string name="settings_usage_nano_heading">On-device Nano</string>
-    <string name="settings_usage_requests_count">%1$d requests</string>
 
     <string name="settings_vault_heading">Data vault &amp; exports</string>
     <string name="settings_vault_backup_subheading">Database backup</string>

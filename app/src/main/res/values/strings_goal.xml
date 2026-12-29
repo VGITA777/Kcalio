@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="goal_section_heading">Daily calorie goal</string>
     <string name="goal_set_cta">Set daily goal</string>
     <string name="goal_edit_cta">Edit goal</string>
@@ -7,7 +7,6 @@
     <string name="goal_sheet_subtitle">Effective from today; past diary days keep their historical targets.</string>
     <string name="goal_save_cta">Save goal</string>
     <string name="goal_cancel_cta">Cancel</string>
-    <string name="goal_saved_feedback">Daily goal saved: %1$d kcal/day.</string>
 
     <string name="goal_mode_timeframe">Goal calculator</string>
     <string name="goal_mode_manual">Manual target</string>
@@ -66,10 +65,13 @@
     <string name="goal_preview_invalid_metrics">Check age (1–120), weight (1–700 kg), and height (50–300 cm).</string>
     <string name="goal_preview_invalid_timeframe">Enter a positive weight change (kg) and at least 1 week.</string>
     <string name="goal_preview_invalid_macros">Enter valid non-negative gram values for protein, carbs, and fat.</string>
-    <string name="goal_preview_non_positive">This plan calculates %1$d kcal/day. Extend your timeframe or reduce the weight change so daily calories stay above 0.</string>
-    <string name="goal_warning_low_kcal">Target (%1$d kcal/day) is below the recommended %2$d kcal/day minimum.</string>
+    <string name="goal_preview_non_positive" tools:ignore="PluralsCandidate">This plan calculates %1$d kcal/day. Extend your timeframe or reduce the weight change so daily calories stay above 0.</string>
+    <string name="goal_warning_low_kcal" tools:ignore="PluralsCandidate">Target (%1$d kcal/day) is below the recommended %2$d kcal/day minimum.</string>
     <string name="goal_warning_rapid_loss">Losing %1$.2f kg/week is faster than the recommended 1.0 kg/week pace.</string>
-    <string name="goal_warning_use_weeks_cta">Use %1$d weeks</string>
+    <plurals name="goal_warning_use_weeks_cta">
+        <item quantity="one">Use %1$d week</item>
+        <item quantity="other">Use %1$d weeks</item>
+    </plurals>
 
     <string name="goal_mode_badge_timeframe">Timeframe plan</string>
     <string name="goal_mode_badge_manual">Manual target</string>
@@ -78,9 +80,6 @@
     <string name="goal_formula_badge_mifflin">Mifflin-St Jeor</string>
     <string name="goal_formula_badge_manual_preset">Macro split</string>
     <string name="goal_formula_badge_manual_custom">Custom macros</string>
-    <string name="goal_formula_toggle_title">Goal computation formula</string>
-    <string name="goal_formula_toggle_summary_timeframe">Mifflin-St Jeor BMR, TDEE &amp; macro equations</string>
-    <string name="goal_formula_toggle_summary_manual">Daily calorie target &amp; macro split equations</string>
     <string name="goal_formula_step_bmr_title">Basal metabolic rate</string>
     <string name="goal_formula_step_tdee_title">Maintenance calories</string>
     <string name="goal_formula_step_target_title">Daily calorie target</string>

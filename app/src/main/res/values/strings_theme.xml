@@ -1,5 +1,4 @@
 <resources>
-    <string name="settings_theme_heading">Theme</string>
     <string name="settings_theme_mode_label">Mode</string>
     <string name="settings_theme_mode_system">System</string>
     <string name="settings_theme_mode_light">Light</string>

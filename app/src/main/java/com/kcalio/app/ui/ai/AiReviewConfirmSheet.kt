@@ -89,6 +89,7 @@ import com.kcalio.app.ui.components.UnitFieldTrigger
 import com.kcalio.app.ui.diary.MealSlotSelector
 import com.kcalio.app.ui.diary.formatInputNumber
 import com.kcalio.app.ui.diary.parseNonNegativeDecimal
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.diary.parsePositiveDecimal
 import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
@@ -96,16 +97,11 @@ import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val ReviewDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
-
 private fun formatReviewDate(date: LocalDate): String =
-    date.format(ReviewDateFormatter)
+    formatLocalizedDate(date, "EEE, MMM d")
 
 private fun resolveInitialPortion(initialItem: ReviewMealItem): Pair<Double, String> {
     val normalizedUnit = initialItem.servingUnit

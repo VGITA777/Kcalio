@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -263,11 +264,11 @@ private fun MealBreakdownRow(
 ) {
     val pct = (item.shareFraction.coerceIn(0f, 1f) * 100f).roundToInt()
     val avgKcal = item.avgKcalPerLoggedDay.roundToInt().coerceAtLeast(0)
-    val entryLabel = if (item.entryCount == 1) {
-        stringResource(R.string.stats_meal_entries_singular)
-    } else {
-        stringResource(R.string.stats_meal_entries_plural, item.entryCount)
-    }
+    val entryLabel = pluralStringResource(
+        R.plurals.stats_meal_entries,
+        item.entryCount,
+        item.entryCount,
+    )
 
     Row(
         modifier = Modifier.fillMaxWidth(),

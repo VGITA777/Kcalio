@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -62,10 +63,10 @@ import com.kcalio.app.R
 import com.kcalio.app.domain.model.StatisticsSnapshot
 import com.kcalio.app.domain.model.StatisticsTimeframe
 import com.kcalio.app.domain.model.TopLoggedFoodItem
+import com.kcalio.app.ui.components.formatLocalizedDate
 import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.statistics.charts.areSystemAnimatorsEnabled
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -85,12 +86,6 @@ private val HeroMetricDockShape = RoundedCornerShape(
 )
 
 private val EmptyBannerShape = RoundedCornerShape(24.dp)
-
-private val SameYearRangeFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
-
-private val CrossYearRangeFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -257,8 +252,9 @@ internal fun DateRangeStepper(
     resources: StatisticsScreenResources,
     modifier: Modifier = Modifier,
 ) {
-    val rangeLabel = remember(startDateIso, endDateIso) {
-        formatStepperDateRange(startDateIso, endDateIso)
+    val locale = LocalLocale.current.platformLocale
+    val rangeLabel = remember(startDateIso, endDateIso, locale) {
+        formatStepperDateRange(startDateIso, endDateIso, locale)
     }
     val motionScheme = MaterialTheme.motionScheme
 
@@ -755,13 +751,14 @@ internal fun StatisticsEmptyBanner(
 private fun formatStepperDateRange(
     startDateIso: String,
     endDateIso: String,
+    locale: Locale = Locale.getDefault(),
 ): String {
     val start = runCatching { LocalDate.parse(startDateIso) }.getOrNull() ?: return startDateIso
     val end = runCatching { LocalDate.parse(endDateIso) }.getOrNull() ?: return endDateIso
-    val formatter = if (start.year == end.year) {
-        SameYearRangeFormatter
+    val pattern = if (start.year == end.year) {
+        "MMM d"
     } else {
-        CrossYearRangeFormatter
+        "MMM d, yyyy"
     }
-    return "${start.format(formatter)} – ${end.format(formatter)}"
+    return "${formatLocalizedDate(start, pattern, locale)} – ${formatLocalizedDate(end, pattern, locale)}"
 }
