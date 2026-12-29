@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -168,9 +169,11 @@ class SettingsViewModel(
     )
 
     private val goalStateFlow = combine(
-        goalRepository?.observeActiveGoal(todayIso) ?: flowOf(null),
+        goalRepository?.observeActiveGoal(todayIso)?.distinctUntilChanged() ?: flowOf(null),
         userPreferencesStore.profilePreferences,
-        weightRepository?.observeLatestWeightAsOf(todayIso)?.map { it?.weightKg } ?: flowOf(null),
+        weightRepository?.observeLatestWeightAsOf(todayIso)
+            ?.map { it?.weightKg }
+            ?.distinctUntilChanged() ?: flowOf(null),
         goalFeedbackFlow,
     ) { activeGoal, profilePrefs, latestWeightKg, goalFeedback ->
         GoalSnapshot(
@@ -179,7 +182,7 @@ class SettingsViewModel(
             latestWeightKg = latestWeightKg,
             goalFeedback = goalFeedback,
         )
-    }
+    }.distinctUntilChanged()
 
     private data class GoalSnapshot(
         val activeGoal: ActiveGoal?,
@@ -205,14 +208,14 @@ class SettingsViewModel(
             testConnectionState = values[4] as TestConnectionUiState,
             clearKeyInputEventId = values[5] as Long?,
         )
-    }
+    }.distinctUntilChanged()
 
     private val usagePairFlow = combine(
-        aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK),
-        aiUsageRepository.observeUsage(AiSource.ON_DEVICE_NANO),
+        aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).distinctUntilChanged(),
+        aiUsageRepository.observeUsage(AiSource.ON_DEVICE_NANO).distinctUntilChanged(),
     ) { cloudByokUsage, onDeviceNanoUsage ->
         cloudByokUsage to onDeviceNanoUsage
-    }
+    }.distinctUntilChanged()
 
     private val vaultAndNanoFlow = combine(
         isVaultBusyFlow,
@@ -231,7 +234,7 @@ class SettingsViewModel(
             goalFeedback = goalSnapshot.goalFeedback,
             themePreferences = themePrefs,
         )
-    }
+    }.distinctUntilChanged()
 
     val uiState: StateFlow<SettingsUiState> = combine(
         apiKeyStore.status,

@@ -21,6 +21,7 @@ import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.model.UserProfilePreferences
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -37,7 +38,7 @@ class UserPreferencesStore(
                 runCatching { ActivityLevel.valueOf(raw) }.getOrNull()
             },
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun getProfilePreferences(): UserProfilePreferences = profilePreferences.first()
 
@@ -88,7 +89,7 @@ class UserPreferencesStore(
             googleSearchGroundingEnabled = prefs[KEY_AI_GROUNDING_ENABLED] ?: false,
             routingMode = routingMode,
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun getAiPreferences(): AiPreferences = aiPreferences.first()
 
@@ -132,7 +133,7 @@ class UserPreferencesStore(
             mode = mode,
             palette = palette,
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun getThemePreferences(): ThemePreferences = themePreferences.first()
 

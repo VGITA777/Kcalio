@@ -21,6 +21,9 @@ import com.kcalio.app.domain.model.ThemePreferences
 val LocalKcalioMacroColors = staticCompositionLocalOf { LightMacroColors }
 val LocalKcalioDarkTheme = staticCompositionLocalOf { false }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val KcalioMotionScheme = MotionScheme.expressive()
+
 object KcalioTheme {
     val macroColors: KcalioMacroColors
         @Composable
@@ -108,7 +111,7 @@ fun KcalioTheme(
     ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
-            motionScheme = MotionScheme.expressive(),
+            motionScheme = KcalioMotionScheme,
             typography = KcalioTypography,
             content = content,
         )

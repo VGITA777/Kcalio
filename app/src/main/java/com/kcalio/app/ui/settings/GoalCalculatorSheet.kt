@@ -1,6 +1,8 @@
 package com.kcalio.app.ui.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,10 +15,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -67,7 +67,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +75,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -120,6 +121,35 @@ import kotlin.math.roundToInt
 
 private val GoalFinishDateFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
+
+private data class ActivityLevelDescriptor(
+    val level: ActivityLevel,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val summaryRes: Int,
+)
+
+private val ActivityLevelDescriptors = arrayOf(
+    ActivityLevelDescriptor(
+        level = ActivityLevel.SEDENTARY,
+        titleRes = R.string.goal_activity_sedentary_title,
+        summaryRes = R.string.goal_activity_sedentary_summary,
+    ),
+    ActivityLevelDescriptor(
+        level = ActivityLevel.LIGHT,
+        titleRes = R.string.goal_activity_light_title,
+        summaryRes = R.string.goal_activity_light_summary,
+    ),
+    ActivityLevelDescriptor(
+        level = ActivityLevel.MODERATE,
+        titleRes = R.string.goal_activity_moderate_title,
+        summaryRes = R.string.goal_activity_moderate_summary,
+    ),
+    ActivityLevelDescriptor(
+        level = ActivityLevel.ACTIVE,
+        titleRes = R.string.goal_activity_active_title,
+        summaryRes = R.string.goal_activity_active_summary,
+    ),
+)
 
 internal enum class ManualMacroMode {
     BALANCED,
@@ -255,7 +285,7 @@ internal fun GoalCalculatorContent(
         carbsField,
         fatField,
     ) {
-        derivedStateOf {
+        computedStateOf {
             evaluateGoalDraft(
                 calculator = calculator,
                 mode = selectedMode,
@@ -547,34 +577,26 @@ private fun LiveGoalPreviewCard(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         MacroTargetChip(
                             label = "Protein",
                             grams = plan.proteinTargetG,
                             role = macroColors.protein,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            modifier = Modifier.weight(1f),
                         )
                         MacroTargetChip(
                             label = "Carbs",
                             grams = plan.carbsTargetG,
                             role = macroColors.carbs,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            modifier = Modifier.weight(1f),
                         )
                         MacroTargetChip(
                             label = "Fat",
                             grams = plan.fatTargetG,
                             role = macroColors.fat,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -1128,78 +1150,35 @@ private fun TimeframeInputsSection(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics { heading() },
             )
-            val activities = listOf(
-                Triple(
-                    ActivityLevel.SEDENTARY,
-                    stringResource(R.string.goal_activity_sedentary_title),
-                    stringResource(R.string.goal_activity_sedentary_summary),
-                ),
-                Triple(
-                    ActivityLevel.LIGHT,
-                    stringResource(R.string.goal_activity_light_title),
-                    stringResource(R.string.goal_activity_light_summary),
-                ),
-                Triple(
-                    ActivityLevel.MODERATE,
-                    stringResource(R.string.goal_activity_moderate_title),
-                    stringResource(R.string.goal_activity_moderate_summary),
-                ),
-                Triple(
-                    ActivityLevel.ACTIVE,
-                    stringResource(R.string.goal_activity_active_title),
-                    stringResource(R.string.goal_activity_active_summary),
-                ),
-            )
-            val activitySegmentedColors = ListItemDefaults.segmentedColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedLeadingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedSupportingContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                activities.forEachIndexed { index, (level, title, summary) ->
-                    val isSelected = activityLevel == level
-                    SegmentedListItem(
+                val count = ActivityLevelDescriptors.size
+                for (index in ActivityLevelDescriptors.indices) {
+                    val descriptor = ActivityLevelDescriptors[index]
+                    val isSelected = activityLevel == descriptor.level
+                    SettingsSegmentedRow(
+                        title = stringResource(descriptor.titleRes),
+                        supportingText = stringResource(descriptor.summaryRes),
                         selected = isSelected,
-                        onClick = { onActivityChange(level) },
-                        shapes = ListItemDefaults.segmentedShapes(index = index, count = activities.size),
-                        colors = activitySegmentedColors,
+                        onClick = { onActivityChange(descriptor.level) },
+                        index = index,
+                        count = count,
                         leadingContent = {
                             RadioButton(selected = isSelected, onClick = null)
                         },
-                        supportingContent = {
-                            Text(text = summary, style = MaterialTheme.typography.bodySmall)
-                        },
                         modifier = Modifier.semantics { role = Role.RadioButton },
-                    ) {
-                        Text(
-                            text = title,
-                            style = if (isSelected) {
-                                MaterialTheme.typography.bodyLargeEmphasized
-                            } else {
-                                MaterialTheme.typography.bodyLarge
-                            },
-                        )
-                    }
+                    )
                 }
             }
         }
 
         // Optional custom macros override
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SegmentedListItem(
+            SettingsSegmentedRow(
+                title = stringResource(R.string.goal_customize_macros_title),
+                supportingText = stringResource(R.string.goal_customize_macros_summary),
                 onClick = { onToggleCustomizeMacros(!customizeMacros) },
-                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
-                colors = ListItemDefaults.segmentedColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-                supportingContent = {
-                    Text(
-                        text = stringResource(R.string.goal_customize_macros_summary),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                },
+                index = 0,
+                count = 1,
                 trailingContent = {
                     Switch(checked = customizeMacros, onCheckedChange = null)
                 },
@@ -1207,9 +1186,7 @@ private fun TimeframeInputsSection(
                     role = Role.Switch
                     toggleableState = ToggleableState(customizeMacros)
                 },
-            ) {
-                Text(stringResource(R.string.goal_customize_macros_title))
-            }
+            )
 
             AnimatedVisibility(
                 visible = customizeMacros,
@@ -1633,39 +1610,37 @@ internal fun MacroTargetChip(
     role: MacroColorRole,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        modifier = modifier.semantics(mergeDescendants = true) {},
+    Column(
+        modifier = modifier
+            .clip(MaterialTheme.shapes.large)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(role.color, CircleShape)
-                        .semantics { hideFromAccessibility() },
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(role.color, CircleShape)
+                    .semantics { hideFromAccessibility() },
+            )
             Text(
-                text = "${grams}g",
-                style = DataNumeralMediumStyle,
-                color = MaterialTheme.colorScheme.onSurface,
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
         }
+        Text(
+            text = "${grams}g",
+            style = DataNumeralMediumStyle,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1685,7 +1660,9 @@ fun DailyGoalSection(
 ) {
     val macroColors = KcalioTheme.macroColors
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -1703,9 +1680,10 @@ fun DailyGoalSection(
                     .semantics { heading() },
             )
             if (activeGoal != null) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                Box(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
                         text = if (activeGoal.goalMode == GoalMode.TIMEFRAME_PLAN) {
@@ -1715,19 +1693,12 @@ fun DailyGoalSection(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }
         }
 
-        AnimatedVisibility(
-            visible = goalFeedbackMessage != null,
-            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-        ) {
+        if (goalFeedbackMessage != null) {
             val containerColor = if (goalFeedbackIsError) {
                 MaterialTheme.colorScheme.errorContainer
             } else {
@@ -1738,69 +1709,50 @@ fun DailyGoalSection(
             } else {
                 MaterialTheme.colorScheme.onSecondaryContainer
             }
-            Surface(
-                shape = MaterialTheme.shapes.extraLarge,
-                color = containerColor,
-                modifier = Modifier.fillMaxWidth(),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.extraLarge)
+                    .background(containerColor)
+                    .padding(start = 16.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Icon(
+                    painter = painterResource(
+                        if (goalFeedbackIsError) R.drawable.ic_warning else R.drawable.ic_check,
+                    ),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = goalFeedbackMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onDismissFeedback,
+                    shapes = IconButtonDefaults.shapes(),
                 ) {
                     Icon(
-                        painter = painterResource(
-                            if (goalFeedbackIsError) R.drawable.ic_warning else R.drawable.ic_check,
-                        ),
-                        contentDescription = null,
+                        painter = painterResource(R.drawable.ic_close),
+                        contentDescription = stringResource(R.string.settings_vault_dismiss),
                         tint = contentColor,
-                        modifier = Modifier.size(18.dp),
                     )
-                    Text(
-                        text = goalFeedbackMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = contentColor,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TooltipBox(
-                        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(
-                            TooltipAnchorPosition.Below,
-                        ),
-                        tooltip = {
-                            PlainTooltip(caretShape = TooltipDefaults.caretShape()) {
-                                Text(stringResource(R.string.settings_vault_dismiss))
-                            }
-                        },
-                        state = rememberTooltipState(),
-                    ) {
-                        IconButton(
-                            onClick = onDismissFeedback,
-                            shapes = IconButtonDefaults.shapes(),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_close),
-                                contentDescription = stringResource(R.string.settings_vault_dismiss),
-                                tint = contentColor,
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth(),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.extraLarge)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
                 if (activeGoal != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1836,34 +1788,26 @@ fun DailyGoalSection(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         MacroTargetChip(
                             label = "Protein",
                             grams = activeGoal.proteinTargetG,
                             role = macroColors.protein,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            modifier = Modifier.weight(1f),
                         )
                         MacroTargetChip(
                             label = "Carbs",
                             grams = activeGoal.carbsTargetG,
                             role = macroColors.carbs,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            modifier = Modifier.weight(1f),
                         )
                         MacroTargetChip(
                             label = "Fat",
                             grams = activeGoal.fatTargetG,
                             role = macroColors.fat,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
+                            modifier = Modifier.weight(1f),
                         )
                     }
 
@@ -1961,7 +1905,6 @@ fun DailyGoalSection(
             }
         }
     }
-}
 
 internal sealed interface GoalDraftEvaluation {
     data object Incomplete : GoalDraftEvaluation

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -82,7 +83,7 @@ class EncryptedApiKeyStore internal constructor(
         } else {
             ApiKeyStatus(isConfigured = true, maskedPreview = maskApiKey(trimmed))
         }
-    }
+    }.distinctUntilChanged()
 
     override suspend fun getApiKey(): String? =
         dataStore.data.first().apiKey.trim().takeIf { it.isNotEmpty() }

@@ -1,12 +1,9 @@
 package com.kcalio.app.ui.settings
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,8 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -56,7 +55,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import kotlin.math.max
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.ThemeMode
@@ -65,6 +63,33 @@ import com.kcalio.app.ui.components.horizontalFadingEdge
 import com.kcalio.app.ui.theme.KcalioTheme
 import com.kcalio.app.ui.theme.resolveKcalioColorScheme
 import com.kcalio.app.ui.theme.supportsDynamicColor
+import kotlin.math.max
+
+private val PaletteTileShape = RoundedCornerShape(16.dp)
+
+private data class ThemeModeDescriptor(
+    val mode: ThemeMode,
+    @param:StringRes val labelRes: Int,
+    @param:DrawableRes val iconRes: Int,
+)
+
+private val ThemeModeDescriptors = arrayOf(
+    ThemeModeDescriptor(
+        mode = ThemeMode.SYSTEM,
+        labelRes = R.string.settings_theme_mode_system,
+        iconRes = R.drawable.ic_contrast,
+    ),
+    ThemeModeDescriptor(
+        mode = ThemeMode.LIGHT,
+        labelRes = R.string.settings_theme_mode_light,
+        iconRes = R.drawable.ic_light_mode,
+    ),
+    ThemeModeDescriptor(
+        mode = ThemeMode.DARK,
+        labelRes = R.string.settings_theme_mode_dark,
+        iconRes = R.drawable.ic_dark_mode,
+    ),
+)
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -83,9 +108,7 @@ internal fun ThemeSettingsSection(
     val modeSummary = themeModeSummary(themePreferences.mode)
     val paletteShortLabel = paletteShortLabel(activePalette)
     val paletteFullLabel = paletteFullLabel(activePalette)
-
-    val topCardShape = ListItemDefaults.segmentedShapes(index = 0, count = 2).shape
-    val bottomCardShape = ListItemDefaults.segmentedShapes(index = 1, count = 2).shape
+    val cardSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -105,86 +128,79 @@ internal fun ThemeSettingsSection(
                     .padding(end = 8.dp)
                     .semantics { heading() },
             )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            Box(
+                modifier = Modifier
+                    .background(cardSurfaceColor, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
                     text = "$modeLabel · $paletteShortLabel",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            Surface(
-                shape = topCardShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(SettingsSegmentedFirstShape)
+                    .background(cardSurfaceColor)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = stringResource(R.string.settings_theme_mode_label),
-                            style = MaterialTheme.typography.titleSmallEmphasized,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = modeSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    ThemeModeConnectedGroup(
-                        selectedMode = themePreferences.mode,
-                        onSelectMode = onSelectThemeMode,
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_theme_mode_label),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = modeSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                ThemeModeConnectedGroup(
+                    selectedMode = themePreferences.mode,
+                    onSelectMode = onSelectThemeMode,
+                )
             }
 
-            Surface(
-                shape = bottomCardShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(SettingsSegmentedLastShape)
+                    .background(cardSurfaceColor)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_theme_palette_label),
-                            style = MaterialTheme.typography.titleSmallEmphasized,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = paletteFullLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    ColorPaletteSwatchRow(
-                        palettes = availablePalettes,
-                        selectedPalette = activePalette,
-                        isDarkPreview = KcalioTheme.isDark,
-                        onSelectPalette = onSelectColorPalette,
+                    Text(
+                        text = stringResource(R.string.settings_theme_palette_label),
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = paletteFullLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                ColorPaletteSwatchRow(
+                    palettes = availablePalettes,
+                    selectedPalette = activePalette,
+                    isDarkPreview = KcalioTheme.isDark,
+                    fadeSurfaceColor = cardSurfaceColor,
+                    onSelectPalette = onSelectColorPalette,
+                )
             }
         }
     }
@@ -197,24 +213,6 @@ private fun ThemeModeConnectedGroup(
     onSelectMode: (ThemeMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val options = listOf(
-        ThemeModeOption(
-            mode = ThemeMode.SYSTEM,
-            label = stringResource(R.string.settings_theme_mode_system),
-            iconRes = R.drawable.ic_contrast,
-        ),
-        ThemeModeOption(
-            mode = ThemeMode.LIGHT,
-            label = stringResource(R.string.settings_theme_mode_light),
-            iconRes = R.drawable.ic_light_mode,
-        ),
-        ThemeModeOption(
-            mode = ThemeMode.DARK,
-            label = stringResource(R.string.settings_theme_mode_dark),
-            iconRes = R.drawable.ic_dark_mode,
-        ),
-    )
-
     val toggleColors = ToggleButtonDefaults.colors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -228,11 +226,13 @@ private fun ThemeModeConnectedGroup(
             .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
     ) {
-        options.forEachIndexed { index, option ->
+        val lastIndex = ThemeModeDescriptors.lastIndex
+        for (index in ThemeModeDescriptors.indices) {
+            val option = ThemeModeDescriptors[index]
             val isSelected = selectedMode == option.mode
             val shapes = when (index) {
                 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
             }
             ToggleButton(
@@ -255,7 +255,7 @@ private fun ThemeModeConnectedGroup(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = option.label,
+                    text = stringResource(option.labelRes),
                     style = if (isSelected) {
                         MaterialTheme.typography.labelLargeEmphasized
                     } else {
@@ -269,39 +269,39 @@ private fun ThemeModeConnectedGroup(
     }
 }
 
-private data class ThemeModeOption(
-    val mode: ThemeMode,
-    val label: String,
-    @param:DrawableRes val iconRes: Int,
-)
-
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ColorPaletteSwatchRow(
     palettes: List<AppColorPalette>,
     selectedPalette: AppColorPalette,
     isDarkPreview: Boolean,
+    fadeSurfaceColor: Color,
     onSelectPalette: (AppColorPalette) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val checkPainter = painterResource(R.drawable.ic_check)
     val tileSpacing = 6.dp
     val scrollSpacing = 8.dp
     val minFitTileWidth = 60.dp
     val scrollTileWidth = 66.dp
     val scrollState = rememberScrollState()
 
-    // Single-pass custom Layout eliminates BoxWithConstraints SubcomposeLayout overhead:
-    // tiles expand evenly when all fit in the viewport, or fall back to fixed scrollTileWidth
-    // inside the horizontally scrollable container (horizontalFadingEdge skips FBO when maxValue == 0).
+    // Single-pass custom Layout eliminates BoxWithConstraints SubcomposeLayout overhead;
+    // passing solid fadeSurfaceColor eliminates offscreen GPU layer allocation on narrow viewports.
     Layout(
         modifier = modifier
             .fillMaxWidth()
             .selectableGroup()
-            .horizontalFadingEdge(scrollState = scrollState, edgeWidth = 28.dp)
+            .horizontalFadingEdge(
+                scrollState = scrollState,
+                edgeWidth = 28.dp,
+                surfaceColor = fadeSurfaceColor,
+            )
             .horizontalScroll(scrollState),
         content = {
-            palettes.forEach { palette ->
+            for (i in palettes.indices) {
+                val palette = palettes[i]
                 val isSelected = palette == selectedPalette
                 val previewScheme = remember(palette, isDarkPreview, context) {
                     resolveKcalioColorScheme(
@@ -315,6 +315,7 @@ private fun ColorPaletteSwatchRow(
                     fullLabel = paletteFullLabel(palette),
                     previewScheme = previewScheme,
                     isSelected = isSelected,
+                    checkPainter = checkPainter,
                     onSelect = { onSelectPalette(palette) },
                 )
             }
@@ -337,14 +338,18 @@ private fun ColorPaletteSwatchRow(
         val fitsWithoutScroll = availableWidth >= (minFitWidthPx * count + totalFitSpacing)
 
         val spacingPx: Int
-        val placeables = if (fitsWithoutScroll && availableWidth > 0) {
+        val placeables = ArrayList<Placeable>(count)
+        var totalTileWidths = 0
+        var maxHeight = constraints.minHeight
+
+        if (fitsWithoutScroll && availableWidth > 0) {
             spacingPx = fitSpacingPx
             val usableWidth = (availableWidth - totalFitSpacing).coerceAtLeast(0)
             val baseTileWidth = usableWidth / count
             val remainder = usableWidth % count
-            measurables.mapIndexed { index, measurable ->
+            for (index in 0 until count) {
                 val tileWidth = baseTileWidth + if (index < remainder) 1 else 0
-                measurable.measure(
+                val placeable = measurables[index].measure(
                     Constraints(
                         minWidth = tileWidth,
                         maxWidth = tileWidth,
@@ -352,29 +357,30 @@ private fun ColorPaletteSwatchRow(
                         maxHeight = constraints.maxHeight,
                     ),
                 )
+                placeables.add(placeable)
+                totalTileWidths += placeable.width
+                maxHeight = max(maxHeight, placeable.height)
             }
         } else {
             spacingPx = scrollSpacingPx
-            measurables.map { measurable ->
-                measurable.measure(
-                    Constraints(
-                        minWidth = scrollWidthPx,
-                        maxWidth = Constraints.Infinity,
-                        minHeight = constraints.minHeight,
-                        maxHeight = constraints.maxHeight,
-                    ),
-                )
+            val tileConstraints = Constraints(
+                minWidth = scrollWidthPx,
+                maxWidth = Constraints.Infinity,
+                minHeight = constraints.minHeight,
+                maxHeight = constraints.maxHeight,
+            )
+            for (index in 0 until count) {
+                val placeable = measurables[index].measure(tileConstraints)
+                placeables.add(placeable)
+                totalTileWidths += placeable.width
+                maxHeight = max(maxHeight, placeable.height)
             }
         }
 
-        val totalWidth = placeables.sumOf { it.width } + spacingPx * (count - 1).coerceAtLeast(0)
-        var maxHeight = constraints.minHeight
-        for (i in placeables.indices) {
-            maxHeight = max(maxHeight, placeables[i].height)
-        }
+        val totalWidth = totalTileWidths + spacingPx * (count - 1).coerceAtLeast(0)
         layout(totalWidth, maxHeight) {
             var x = 0
-            for (i in placeables.indices) {
+            for (i in 0 until count) {
                 val placeable = placeables[i]
                 placeable.placeRelative(x, 0)
                 x += placeable.width + spacingPx
@@ -390,10 +396,10 @@ private fun PaletteSwatchOption(
     fullLabel: String,
     previewScheme: ColorScheme,
     isSelected: Boolean,
+    checkPainter: androidx.compose.ui.graphics.painter.Painter,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tileShape = RoundedCornerShape(16.dp)
     val containerColor = if (isSelected) {
         MaterialTheme.colorScheme.secondaryContainer
     } else {
@@ -404,59 +410,57 @@ private fun PaletteSwatchOption(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val borderStroke = if (isSelected) {
-        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-    } else {
-        null
-    }
-
-        Surface(
-            shape = tileShape,
-            color = containerColor,
-            border = borderStroke,
-            modifier = modifier
-                .heightIn(min = 78.dp)
-                .clip(tileShape)
-                .selectable(
-                    selected = isSelected,
-                    role = Role.RadioButton,
-                    onClick = onSelect,
-                )
-                .semantics(mergeDescendants = true) {
-                    contentDescription = fullLabel
-                },
-        ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            PaletteSwatchCircle(
-                previewScheme = previewScheme,
-                isSelected = isSelected,
-            )
-
-            Text(
-                text = shortLabel,
-                style = if (isSelected) {
-                    MaterialTheme.typography.labelSmallEmphasized
-                } else {
-                    MaterialTheme.typography.labelSmall
-                },
-                color = labelColor,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.semantics { hideFromAccessibility() },
-            )
+    val tileModifier = modifier
+        .heightIn(min = 78.dp)
+        .clip(PaletteTileShape)
+        .background(containerColor)
+        .then(
+            if (isSelected) {
+                Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, PaletteTileShape)
+            } else {
+                Modifier
+            },
+        )
+        .selectable(
+            selected = isSelected,
+            role = Role.RadioButton,
+            onClick = onSelect,
+        )
+        .semantics(mergeDescendants = true) {
+            contentDescription = fullLabel
         }
+
+    Column(
+        modifier = tileModifier.padding(horizontal = 6.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        PaletteSwatchCircle(
+            previewScheme = previewScheme,
+            isSelected = isSelected,
+            checkPainter = checkPainter,
+        )
+
+        Text(
+            text = shortLabel,
+            style = if (isSelected) {
+                MaterialTheme.typography.labelSmallEmphasized
+            } else {
+                MaterialTheme.typography.labelSmall
+            },
+            color = labelColor,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.semantics { hideFromAccessibility() },
+        )
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PaletteSwatchCircle(
     previewScheme: ColorScheme,
     isSelected: Boolean,
+    checkPainter: androidx.compose.ui.graphics.painter.Painter,
     modifier: Modifier = Modifier,
 ) {
     val primaryContainerColor = previewScheme.primaryContainer
@@ -508,27 +512,20 @@ private fun PaletteSwatchCircle(
             },
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedVisibility(
-            visible = isSelected,
-            enter = scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()) +
-                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
-            exit = scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()) +
-                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = previewScheme.primary,
-                border = BorderStroke(1.5.dp, previewScheme.surface),
-                modifier = Modifier.size(22.dp),
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .background(previewScheme.primary, CircleShape)
+                    .border(1.5.dp, previewScheme.surface, CircleShape),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_check),
-                        contentDescription = null,
-                        tint = previewScheme.onPrimary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                }
+                Icon(
+                    painter = checkPainter,
+                    contentDescription = null,
+                    tint = previewScheme.onPrimary,
+                    modifier = Modifier.size(13.dp),
+                )
             }
         }
     }
