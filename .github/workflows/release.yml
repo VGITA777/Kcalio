@@ -1,0 +1,270 @@
+name: Release APK
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build & Release Signed APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Check app version and existing release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p; T; q' app/build.gradle.kts)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p; T; q' app/build.gradle.kts)"
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Could not read versionName and versionCode from app/build.gradle.kts"
+            exit 1
+          fi
+          if [[ ! "$VERSION_NAME" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "::error::Invalid versionName '$VERSION_NAME': only [A-Za-z0-9._+-] characters are allowed."
+            exit 1
+          fi
+          if [ "$VERSION_CODE" -le 0 ]; then
+            echo "::error::versionCode must be a positive integer, got '$VERSION_CODE'."
+            exit 1
+          fi
+
+          TAG="v${VERSION_NAME#v}"
+          EXPECTED_APK="Kcalio-${TAG}.apk"
+          EXPECTED_SHA="${EXPECTED_APK}.sha256"
+
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          RELEASES_JSON="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" | jq -sc 'add // []')"
+          MATCHING_RELEASE="$(printf '%s' "$RELEASES_JSON" | jq -c --arg tag "$TAG" '(map(select(.tag_name == $tag)) | .[0]) // empty')"
+
+          if [ -z "$MATCHING_RELEASE" ]; then
+            RELEASE_STATE="none"
+          elif [ "$(printf '%s' "$MATCHING_RELEASE" | jq -r '.draft')" = "true" ]; then
+            RELEASE_STATE="draft"
+          else
+            HAS_ASSETS="$(printf '%s' "$MATCHING_RELEASE" | jq -r --arg apk "$EXPECTED_APK" --arg sha "$EXPECTED_SHA" '
+              ([(.assets // [])[].name] | (index($apk) != null) and (index($sha) != null))
+            ')"
+            if [ "$HAS_ASSETS" = "true" ]; then
+              RELEASE_STATE="complete"
+            else
+              RELEASE_STATE="incomplete_published"
+            fi
+          fi
+          echo "release_state=$RELEASE_STATE" >> "$GITHUB_OUTPUT"
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "Manual workflow run: building signed APK artifact for $TAG (versionCode=$VERSION_CODE) without publishing a GitHub Release."
+          elif [ "$RELEASE_STATE" = "complete" ]; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists with all assets: skipping build and release."
+            {
+              echo "### Release skipped"
+              echo "GitHub Release \`$TAG\` already exists. Bump \`versionName\` and \`versionCode\` in \`app/build.gradle.kts\` and push to \`master\` to publish a new release."
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$RELEASE_STATE" = "draft" ]; then
+            echo "::error::A draft GitHub Release for $TAG already exists. Publish or delete the draft release before pushing to master."
+            exit 1
+          else
+            if [ "$RELEASE_STATE" = "none" ]; then
+              REMOTE_TAG_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | tail -n 1 | awk '{print $1}')"
+              if [ -n "$REMOTE_TAG_SHA" ] && [ "$REMOTE_TAG_SHA" != "$GITHUB_SHA" ]; then
+                echo "::error::Git tag $TAG already exists on commit $REMOTE_TAG_SHA (current commit is $GITHUB_SHA) without a GitHub Release. Delete the stale tag or bump versionName in app/build.gradle.kts."
+                exit 1
+              fi
+
+              PREV_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" '(map(select(.draft == false and .tag_name != $tag)) | .[0].tag_name) // empty')"
+              if [ -n "$PREV_TAG" ]; then
+                if PREV_GRADLE="$(gh api -H "Accept: application/vnd.github.raw+json" "repos/${GITHUB_REPOSITORY}/contents/app/build.gradle.kts?ref=${PREV_TAG}" 2>/dev/null)"; then
+                  PREV_VERSION_CODE="$(printf '%s\n' "$PREV_GRADLE" | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p; T; q')"
+                  if [ -n "$PREV_VERSION_CODE" ] && [ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]; then
+                    echo "::error::versionCode ($VERSION_CODE) must be greater than previous release $PREV_TAG's versionCode ($PREV_VERSION_CODE). Bump versionCode in app/build.gradle.kts."
+                    exit 1
+                  fi
+                fi
+              fi
+            fi
+
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            if [ "$RELEASE_STATE" = "incomplete_published" ]; then
+              echo "Release $TAG exists but is missing expected assets: will rebuild and upload assets."
+            else
+              echo "Release $TAG does not exist yet: will build, sign, and publish $TAG (versionCode=$VERSION_CODE)."
+            fi
+          fi
+
+      - name: Validate signing secrets
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -z "$KEYSTORE_BASE64" ] && missing+=("RELEASE_KEYSTORE_BASE64")
+          [ -z "$STORE_PASSWORD" ] && missing+=("RELEASE_STORE_PASSWORD")
+          [ -z "$KEY_ALIAS" ] && missing+=("RELEASE_KEY_ALIAS")
+          [ -z "$KEY_PASSWORD" ] && missing+=("RELEASE_KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Accept Android SDK licenses
+        if: steps.version.outputs.should_build == 'true'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "$SDKMANAGER" ]; then
+            set +e
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses >/dev/null
+            SDK_STATUS="${PIPESTATUS[1]}"
+            set -o pipefail
+            set -e
+            if [ "$SDK_STATUS" -ne 0 ]; then
+              echo "::error::Failed to accept Android SDK licenses (exit code $SDK_STATUS)."
+              exit "$SDK_STATUS"
+            fi
+          fi
+
+      - name: Set up JDK 25
+        if: steps.version.outputs.should_build == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Gradle
+        if: steps.version.outputs.should_build == 'true'
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run unit tests
+        if: steps.version.outputs.should_build == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" --stacktrace
+
+      - name: Decode release keystore
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/release.jks"
+          if [ ! -s "$RUNNER_TEMP/release.jks" ]; then
+            echo "::error::Decoded release keystore is empty. Verify RELEASE_KEYSTORE_BASE64."
+            exit 1
+          fi
+
+      - name: Build signed release APK
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" --stacktrace
+
+      - name: Clean up keystore
+        if: always() && steps.version.outputs.should_build == 'true'
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Verify signature and prepare release assets
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          APK_OUTPUT="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_OUTPUT" ]; then
+            echo "::error::Expected signed APK at $APK_OUTPUT, but it was not found."
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK_OUTPUT"
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VERSION_LABEL="${RELEASE_TAG}-manual-${GITHUB_SHA::7}"
+          else
+            VERSION_LABEL="${RELEASE_TAG}"
+          fi
+
+          ASSETS_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$ASSETS_DIR"
+          APK_NAME="Kcalio-${VERSION_LABEL}.apk"
+          cp "$APK_OUTPUT" "$ASSETS_DIR/$APK_NAME"
+          (cd "$ASSETS_DIR" && sha256sum "$APK_NAME" > "${APK_NAME}.sha256")
+          cat "$ASSETS_DIR/${APK_NAME}.sha256"
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_STATE: ${{ steps.version.outputs.release_state }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          APK_PATH="$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk"
+          SHA_PATH="$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk.sha256"
+
+          if [ "$RELEASE_STATE" = "incomplete_published" ]; then
+            gh release upload "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" --clobber
+          else
+            RELEASE_ARGS=(
+              "$RELEASE_TAG"
+              "$APK_PATH"
+              "$SHA_PATH"
+              --target "$GITHUB_SHA"
+              --title "Kcalio ${RELEASE_TAG}"
+              --generate-notes
+            )
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              RELEASE_ARGS+=(--prerelease)
+            fi
+            gh release create "${RELEASE_ARGS[@]}"
+          fi
+
+          {
+            echo "### Release published"
+            echo "- Tag: \`${RELEASE_TAG}\`"
+            echo "- Version: \`${VERSION_NAME}\` (\`versionCode=${VERSION_CODE}\`)"
+            echo "- SHA-256: \`$(cat "$SHA_PATH")\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload signed APK artifact (manual run)
+        if: github.event_name == 'workflow_dispatch' && steps.version.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kcalio-release-apk
+          path: ${{ runner.temp }}/release-assets/*
+          retention-days: 7
