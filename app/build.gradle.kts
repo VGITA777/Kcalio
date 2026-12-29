@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -6,6 +7,35 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.room3)
+}
+
+val keystoreProperties = Properties().apply {
+    providers
+        .fileContents(rootProject.layout.projectDirectory.file("keystore.properties"))
+        .asText
+        .orNull
+        ?.let { content -> load(content.reader()) }
+}
+
+fun releaseSigningValue(envName: String, propertyName: String): String? =
+    providers.environmentVariable(envName).orNull?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = releaseSigningValue("RELEASE_STORE_FILE", "storeFile")
+val releaseStorePassword = releaseSigningValue("RELEASE_STORE_PASSWORD", "storePassword")
+val releaseKeyAlias = releaseSigningValue("RELEASE_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = releaseSigningValue("RELEASE_KEY_PASSWORD", "keyPassword")
+
+val missingSigningEntries = listOfNotNull(
+    "RELEASE_STORE_FILE / storeFile".takeIf { releaseStoreFilePath == null },
+    "RELEASE_STORE_PASSWORD / storePassword".takeIf { releaseStorePassword == null },
+    "RELEASE_KEY_ALIAS / keyAlias".takeIf { releaseKeyAlias == null },
+    "RELEASE_KEY_PASSWORD / keyPassword".takeIf { releaseKeyPassword == null },
+)
+if (missingSigningEntries.isNotEmpty() && (missingSigningEntries.size < 4)) {
+    throw GradleException(
+        "Incomplete release signing configuration. Missing: ${missingSigningEntries.joinToString(", ")}",
+    )
 }
 
 android {
@@ -26,8 +56,25 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (
+            releaseStoreFilePath != null &&
+            releaseStorePassword != null &&
+            releaseKeyAlias != null &&
+            releaseKeyPassword != null
+        ) {
+            create("release") {
+                storeFile = rootProject.layout.projectDirectory.asFile.resolve(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlinx.**")
