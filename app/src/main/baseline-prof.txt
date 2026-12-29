@@ -1,0 +1,42 @@
+# Kcalio Baseline Profile — hot startup and screen transition critical user journeys
+# (Diary <-> Catalog <-> Settings <-> AI Estimator)
+
+# Kcalio application classes
+HSPLcom/kcalio/app/MainActivity**;->**(**)**
+Lcom/kcalio/app/MainActivity**;
+HSPLcom/kcalio/app/KcalioApplication**;->**(**)**
+Lcom/kcalio/app/KcalioApplication**;
+HSPLcom/kcalio/app/di/**;->**(**)**
+Lcom/kcalio/app/di/**;
+HSPLcom/kcalio/app/ui/navigation/**;->**(**)**
+Lcom/kcalio/app/ui/navigation/**;
+HSPLcom/kcalio/app/ui/diary/**;->**(**)**
+Lcom/kcalio/app/ui/diary/**;
+HSPLcom/kcalio/app/ui/catalog/**;->**(**)**
+Lcom/kcalio/app/ui/catalog/**;
+HSPLcom/kcalio/app/ui/components/**;->**(**)**
+Lcom/kcalio/app/ui/components/**;
+HSPLcom/kcalio/app/ui/theme/**;->**(**)**
+Lcom/kcalio/app/ui/theme/**;
+HSPLcom/kcalio/app/ui/settings/**;->**(**)**
+Lcom/kcalio/app/ui/settings/**;
+HSPLcom/kcalio/app/ui/ai/**;->**(**)**
+Lcom/kcalio/app/ui/ai/**;
+HSPLcom/kcalio/app/domain/model/**;->**(**)**
+Lcom/kcalio/app/domain/model/**;
+HSPLcom/kcalio/app/data/repository/**;->**(**)**
+Lcom/kcalio/app/data/repository/**;
+
+# Navigation 3 & Predictive Back hot transition path (missing library baseline profile)
+HSPLandroidx/navigation3/**;->**(**)**
+Landroidx/navigation3/**;
+HSPLandroidx/navigationevent/**;->**(**)**
+Landroidx/navigationevent/**;
+
+# Compose Animation, Material 3 Expressive, and Graphics Shapes transition & mount path
+HSPLandroidx/compose/animation/**;->**(**)**
+Landroidx/compose/animation/**;
+HSPLandroidx/compose/material3/**;->**(**)**
+Landroidx/compose/material3/**;
+HSPLandroidx/graphics/shapes/**;->**(**)**
+Landroidx/graphics/shapes/**;
