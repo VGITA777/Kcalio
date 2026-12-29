@@ -140,7 +140,7 @@ class WalSafeSqliteBackupManager(
 
         // Perform critical database swap & post-swap cleanup non-cancellably.
         val swapResult = withContext(NonCancellable + ioDispatcher) {
-            val result = swapLockRunner { currentDb, closeCurrent, reopen ->
+            swapLockRunner { currentDb, closeCurrent, reopen ->
                 var markerCreated = false
                 try {
                     // VACUUM INTO fails if target file already exists; delete stale rollback first.
@@ -176,6 +176,7 @@ class WalSafeSqliteBackupManager(
 
                     val reopened = reopen()
                     verifyReopenedDatabase(reopened)
+                    onDatabaseRestored()
 
                     if (markerFile.exists()) markerFile.delete()
                     if (rollbackFile.exists()) rollbackFile.delete()
@@ -194,6 +195,9 @@ class WalSafeSqliteBackupManager(
                             closeCurrent = closeCurrent,
                             reopen = reopen,
                         )
+                        if (rollbackError != null && rollbackError !== t) {
+                            t.addSuppressed(rollbackError)
+                        }
                         val message = if (rollbackError == null) {
                             "Restore failed and rolled back cleanly: ${t.message ?: t::class.simpleName}"
                         } else {
@@ -208,20 +212,6 @@ class WalSafeSqliteBackupManager(
                         )
                     }
                 }
-            }
-
-            if (result is RestoreResult.Success) {
-                try {
-                    onDatabaseRestored()
-                    result
-                } catch (t: Throwable) {
-                    RestoreResult.Failure(
-                        "Database restored, but post-restore refresh failed: ${t.message ?: t::class.simpleName}",
-                        t,
-                    )
-                }
-            } else {
-                result
             }
         }
 
@@ -320,6 +310,9 @@ class WalSafeSqliteBackupManager(
         }
 
         reopened.useWriterConnection { conn ->
+            conn.usePrepared("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1)") { stmt ->
+                stmt.step()
+            }
             conn.usePrepared("INSERT INTO `custom_foods_fts`(`custom_foods_fts`) VALUES('rebuild')") { stmt ->
                 stmt.step()
             }
@@ -361,19 +354,18 @@ class WalSafeSqliteBackupManager(
             purgeSidecars(parentDir, dbName)
             if (rollbackFile.exists()) {
                 moveAtomicallyOrReplace(rollbackFile.toPath(), liveDbFile.toPath())
-                try {
-                    @Suppress("UNUSED_VARIABLE")
-                    val restoredDb = reopen()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    // Rollback file is already restored on disk.
+                if (markerFile.exists()) markerFile.delete()
+                @Suppress("UNUSED_VARIABLE")
+                val restoredDb = reopen()
+            } else {
+                if (liveDbFile.exists()) {
+                    liveDbFile.delete()
                 }
-            } else if (liveDbFile.exists()) {
-                liveDbFile.delete()
+                if (markerFile.exists()) markerFile.delete()
             }
-            if (markerFile.exists()) markerFile.delete()
             null
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             t
         }

@@ -171,7 +171,8 @@ class SqliteRestoreValidator(
         validateIndexesParity(conn)?.let { return it }
         validateSqliteSequenceWatermarks(conn)?.let { return it }
 
-        // Pre-swap writable FTS5 rebuild & integrity-check (rank = 1)
+        // Pre-swap FTS5 integrity-check (rank = 1) BEFORE rebuild so drifted/tampered backups are rejected
+        conn.execSQL("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1);")
         conn.execSQL("INSERT INTO `custom_foods_fts`(`custom_foods_fts`) VALUES('rebuild');")
         conn.execSQL("INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check', 1);")
 

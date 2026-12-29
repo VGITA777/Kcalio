@@ -32,7 +32,7 @@ interface WeightRepository {
 }
 
 class RoomWeightRepository(
-    private val database: UserDatabase,
+    internal val database: UserDatabase,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
 ) : WeightRepository {
 

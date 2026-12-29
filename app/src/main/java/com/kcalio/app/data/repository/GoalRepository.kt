@@ -24,7 +24,7 @@ interface GoalRepository {
 }
 
 class RoomGoalRepository(
-    private val database: UserDatabase,
+    internal val database: UserDatabase,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
 ) : GoalRepository {
 

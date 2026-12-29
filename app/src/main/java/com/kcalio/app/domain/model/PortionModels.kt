@@ -54,7 +54,7 @@ data class FoodPortion(
 object PortionUnitNormalizer {
 
     private val whitespaceRegex = Regex("\\s+")
-    private val leadingCountRegex = Regex("^\\d+(?:\\.\\d+|/\\d+)?\\s+(.+)$")
+    private val leadingCountRegex = Regex("^\\d+(?:\\.\\d+)?(?:\\s*/\\s*\\d+(?:\\.\\d+)?)?\\s+([^/\\s].*)$")
     private val attachedWeightRegex = Regex("^\\d+(?:\\.\\d+)?\\s*(g|grams?|gm|gms|oz|ounces?)$", RegexOption.IGNORE_CASE)
     private val servingDecimalRegex = Regex("^(\\d+(?:\\.\\d+)?)(?:\\s+([a-zA-Z].*)|([a-zA-Z]+))$")
     private val servingFractionRegex = Regex("^(\\d+)\\s*/\\s*(\\d+)\\s+([a-zA-Z].*)$")

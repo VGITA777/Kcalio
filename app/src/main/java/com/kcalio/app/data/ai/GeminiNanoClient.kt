@@ -11,9 +11,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -43,7 +45,9 @@ class GeminiNanoClient(
 
     private val gatewayLock = Any()
     private val downloadLock = Any()
-    private val downloadScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    @Volatile
+    private var downloadScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     @Volatile
     private var cachedGateway: NanoPromptGateway? = null
@@ -119,6 +123,9 @@ class GeminiNanoClient(
                 activeDownloadJob?.isActive == true
             ) {
                 return
+            }
+            if (!downloadScope.isActive) {
+                downloadScope = CoroutineScope(SupervisorJob() + ioDispatcher)
             }
             val token = ++activeDownloadToken
             _availabilityState.value = NanoAvailabilityState.Downloading(null)
@@ -446,16 +453,16 @@ class GeminiNanoClient(
     }
 
     override fun close() {
-        val jobToCancel = synchronized(downloadLock) {
-            val current = activeDownloadJob
+        synchronized(downloadLock) {
+            val currentJob = activeDownloadJob
             activeDownloadJob = null
             activeDownloadToken++
             if (_availabilityState.value is NanoAvailabilityState.Downloading) {
                 _availabilityState.value = NanoAvailabilityState.Downloadable
             }
-            current
+            currentJob?.cancel()
+            downloadScope.cancel()
         }
-        jobToCancel?.cancel()
 
         val gatewayToClose = synchronized(gatewayLock) {
             val current = cachedGateway

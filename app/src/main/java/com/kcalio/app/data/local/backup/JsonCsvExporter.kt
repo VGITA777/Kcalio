@@ -302,8 +302,8 @@ class JsonCsvExporter(
         writeRfc4180Record(writer, DIARY_CSV_HEADER)
         for (row in rows) {
             writeRfc4180Record(
-                writer,
-                listOf(
+                writer = writer,
+                fields = listOf(
                     row.dateIso,
                     row.mealSlot,
                     row.foodName,
@@ -321,6 +321,7 @@ class JsonCsvExporter(
                     row.portionQuantity?.toString().orEmpty(),
                     row.portionUnit.orEmpty(),
                 ),
+                textFieldIndices = DIARY_TEXT_FIELD_INDICES,
             )
         }
     }
@@ -342,24 +343,41 @@ class JsonCsvExporter(
         }
     }
 
-    private fun writeRfc4180Record(writer: Writer, fields: List<String>) {
+    private fun writeRfc4180Record(
+        writer: Writer,
+        fields: List<String>,
+        textFieldIndices: Set<Int> = emptySet(),
+    ) {
         for (index in fields.indices) {
             if (index > 0) {
                 writer.write(",")
             }
-            writer.write(escapeRfc4180Field(fields[index]))
+            writer.write(
+                escapeRfc4180Field(
+                    value = fields[index],
+                    neutralizeFormulas = index in textFieldIndices,
+                ),
+            )
         }
         writer.write(CRLF)
     }
 
-    private fun escapeRfc4180Field(value: String): String {
-        val requiresQuoting = value.any { ch ->
+    private fun escapeRfc4180Field(
+        value: String,
+        neutralizeFormulas: Boolean = false,
+    ): String {
+        val safeValue = if (neutralizeFormulas) {
+            neutralizeSpreadsheetFormula(value)
+        } else {
+            value
+        }
+        val requiresQuoting = safeValue.any { ch ->
             ch == ',' || ch == '"' || ch == '\r' || ch == '\n'
         }
-        if (!requiresQuoting) return value
-        val sb = StringBuilder(value.length + 4)
+        if (!requiresQuoting) return safeValue
+        val sb = StringBuilder(safeValue.length + 4)
         sb.append('"')
-        for (ch in value) {
+        for (ch in safeValue) {
             if (ch == '"') {
                 sb.append("\"\"")
             } else {
@@ -370,10 +388,22 @@ class JsonCsvExporter(
         return sb.toString()
     }
 
+    private fun neutralizeSpreadsheetFormula(value: String): String {
+        if (value.isEmpty()) return value
+        val first = value[0]
+        val firstNonWhitespace = value.firstOrNull { !it.isWhitespace() }
+        val triggersFormula = first in FORMULA_TRIGGER_LEADING_CHARS ||
+            (firstNonWhitespace != null && firstNonWhitespace in FORMULA_PREFIX_CHARS)
+        return if (triggersFormula) "'$value" else value
+    }
+
     companion object {
         const val JSON_FORMAT_VERSION = 2
         private const val SQLITE_BIND_CHUNK_SIZE = 900
         private const val CRLF = "\r\n"
+        private val FORMULA_PREFIX_CHARS = charArrayOf('=', '+', '-', '@')
+        private val FORMULA_TRIGGER_LEADING_CHARS = charArrayOf('=', '+', '-', '@', '\t', '\r')
+        private val DIARY_TEXT_FIELD_INDICES = setOf(2, 11, 15)
 
         val DIARY_CSV_HEADER = listOf(
             "date_iso",

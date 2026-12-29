@@ -69,6 +69,31 @@ class UserPreferencesStore(
         }
     }
 
+    suspend fun restoreProfilePreferences(profile: UserProfilePreferences) {
+        dataStore.edit { prefs ->
+            if (profile.sex != null) {
+                prefs[KEY_SEX] = profile.sex.name
+            } else {
+                prefs.remove(KEY_SEX)
+            }
+            if (profile.ageYears != null) {
+                prefs[KEY_AGE_YEARS] = profile.ageYears
+            } else {
+                prefs.remove(KEY_AGE_YEARS)
+            }
+            if (profile.heightCm != null) {
+                prefs[KEY_HEIGHT_CM] = profile.heightCm
+            } else {
+                prefs.remove(KEY_HEIGHT_CM)
+            }
+            if (profile.activityLevel != null) {
+                prefs[KEY_ACTIVITY_LEVEL] = profile.activityLevel.name
+            } else {
+                prefs.remove(KEY_ACTIVITY_LEVEL)
+            }
+        }
+    }
+
     val aiPreferences: Flow<AiPreferences> = dataStore.data.map { prefs ->
         val preset = prefs[KEY_AI_MODEL_PRESET]?.let { raw ->
             runCatching { GeminiModelPreset.valueOf(raw) }.getOrNull()

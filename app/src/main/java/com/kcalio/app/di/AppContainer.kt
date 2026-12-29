@@ -314,6 +314,7 @@ class AppContainer(
             goalRepository = goalRepo,
             weightRepository = weightRepo,
             userPreferencesStore = prefsStore,
+            userDatabase = userDatabase,
         )
         val aiUsageRepository: AiUsageRepository = RoomAiUsageRepository(userDatabase)
         val estimateMealWithByokUseCase = EstimateMealWithByokUseCase(

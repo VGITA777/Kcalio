@@ -18,8 +18,13 @@ class AndroidNetworkMonitor(
 ) : NetworkMonitor, AutoCloseable {
 
     private val appContext = context.applicationContext
-    private val connectivityManager =
+    private val connectivityManager: ConnectivityManager? = try {
         appContext.getSystemService(ConnectivityManager::class.java)
+    } catch (_: SecurityException) {
+        null
+    } catch (_: RuntimeException) {
+        null
+    }
     private val closed = AtomicBoolean(false)
     private var registeredCallback: ConnectivityManager.NetworkCallback? = null
 
