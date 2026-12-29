@@ -83,6 +83,19 @@ val KcalioTypography = base.copy(
 )
 
 // Tabular numeral voices for live-changing nutrition numbers
+val DiaryMastheadDateStyle: TextStyle = TextStyle(
+    fontSize = 30.sp,
+    lineHeight = 36.sp,
+    letterSpacing = (-0.5).sp,
+).voice(R.font.fraunces, 600, *frauncesSoft)
+
+val HeroDiaryKcalStyle: TextStyle = TextStyle(
+    fontSize = 60.sp,
+    lineHeight = 64.sp,
+    letterSpacing = (-1.5).sp,
+    fontFeatureSettings = "tnum",
+).voice(R.font.fraunces, 700, *frauncesSoft)
+
 val HeroKcalNumeralStyle: TextStyle = TextStyle(
     fontSize = 52.sp,
     lineHeight = 58.sp,

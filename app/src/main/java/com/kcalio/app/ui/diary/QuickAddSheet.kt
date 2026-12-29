@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.InputTransformation
-import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -45,8 +43,10 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -159,22 +159,30 @@ internal fun QuickAddContent(
 
     var validationError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val resolvedPortionUnit = if (selectedUnitPreset == CUSTOM_QUICK_UNIT_SENTINEL) {
-        customUnitState.text.toString().trim()
-    } else {
-        selectedUnitPreset
+    // Keep as State holder so typing in customUnitState doesn't recompose the entire sheet.
+    val unitTriggerLabelState = remember(selectedUnitPreset, customUnitState) {
+        computedStateOf {
+            if (selectedUnitPreset == CUSTOM_QUICK_UNIT_SENTINEL) {
+                customUnitState.text.toString().trim().ifBlank { "Custom" }
+            } else {
+                selectedUnitPreset
+            }
+        }
     }
 
-    LaunchedEffect(portionQuantityState, selectedUnitPreset) {
-        snapshotFlow { portionQuantityState.text.toString() }.collect { qtyText ->
-            val autoGrams = computeQuickAddAutoGrams(
-                qtyRaw = qtyText,
-                unit = selectedUnitPreset,
-            )
-            if (autoGrams != null) {
-                val formatted = formatInputNumber(autoGrams)
-                if (gramsState.text.toString() != formatted) {
-                    gramsState.setTextAndPlaceCursorAtEnd(formatted)
+    // Only run auto-grams observation for weight presets ("g" / "oz") where conversion applies.
+    if (selectedUnitPreset == "g" || selectedUnitPreset == "oz") {
+        LaunchedEffect(portionQuantityState, selectedUnitPreset) {
+            snapshotFlow { portionQuantityState.text.toString() }.collect { qtyText ->
+                val autoGrams = computeQuickAddAutoGrams(
+                    qtyRaw = qtyText,
+                    unit = selectedUnitPreset,
+                )
+                if (autoGrams != null) {
+                    val formatted = formatInputNumber(autoGrams)
+                    if (gramsState.text.toString() != formatted) {
+                        gramsState.setTextAndPlaceCursorAtEnd(formatted)
+                    }
                 }
             }
         }
@@ -320,13 +328,8 @@ internal fun QuickAddContent(
                             modifier = Modifier.weight(1f),
                         )
 
-                        val unitLabel = if (selectedUnitPreset == CUSTOM_QUICK_UNIT_SENTINEL) {
-                            resolvedPortionUnit.ifBlank { "Custom" }
-                        } else {
-                            selectedUnitPreset
-                        }
-                        UnitFieldTrigger(
-                            selectedUnitLabel = unitLabel,
+                        QuickAddUnitTriggerSlot(
+                            labelProvider = { unitTriggerLabelState.value },
                             expanded = unitMenuExpanded,
                             onClick = { unitMenuExpanded = !unitMenuExpanded },
                             modifier = Modifier.weight(0.92f),
@@ -451,6 +454,11 @@ internal fun QuickAddContent(
                     }
                     Button(
                         onClick = {
+                            val resolvedPortionUnit = if (selectedUnitPreset == CUSTOM_QUICK_UNIT_SENTINEL) {
+                                customUnitState.text.toString().trim()
+                            } else {
+                                selectedUnitPreset
+                            }
                             val result = resolveQuickAddSubmission(
                                 foodNameRaw = foodNameState.text.toString(),
                                 kcalRaw = kcalState.text.toString(),
@@ -602,24 +610,19 @@ internal fun resolveQuickAddSubmission(
     )
 }
 
-private class QuickAddDecimalTransformation : InputTransformation {
-    override fun TextFieldBuffer.transformInput() {
-        val current = asCharSequence()
-        var separators = 0
-        val valid = current.length <= 9 && current.all { ch ->
-            when {
-                ch.isDigit() -> true
-                ch == '.' || ch == ',' -> {
-                    separators += 1
-                    separators <= 1
-                }
-                else -> false
-            }
-        }
-        if (!valid) {
-            revertAllChanges()
-        }
-    }
+@Composable
+private fun QuickAddUnitTriggerSlot(
+    labelProvider: () -> String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    UnitFieldTrigger(
+        selectedUnitLabel = labelProvider(),
+        expanded = expanded,
+        onClick = onClick,
+        modifier = modifier,
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

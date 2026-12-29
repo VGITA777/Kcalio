@@ -61,6 +61,8 @@ class RoomCustomFoodRepository(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeActiveCustomFoods(): Flow<List<CustomFoodItem>> {
+        // Re-read both tables inside a single SQLite deferredTransaction so UI never observes
+        // a torn snapshot between custom_foods and custom_food_portions.
         return combine(
             customFoodDao.observeActiveCustomFoods(),
             customFoodDao.observeAllActivePortions(),

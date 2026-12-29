@@ -12,13 +12,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -563,35 +560,28 @@ private fun PortionHeroNutritionCard(
                     }
                 }
 
+                // Uniform 2-line macro capsules share identical natural height; no IntrinsicSize.Min needed.
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PortionMacroCapsule(
                         label = stringResource(R.string.portion_macro_protein),
                         grams = scaledProtein,
                         role = macroColors.protein,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                        modifier = Modifier.weight(1f),
                     )
                     PortionMacroCapsule(
                         label = stringResource(R.string.portion_macro_carbs),
                         grams = scaledCarbs,
                         role = macroColors.carbs,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                        modifier = Modifier.weight(1f),
                     )
                     PortionMacroCapsule(
                         label = stringResource(R.string.portion_macro_fat),
                         grams = scaledFat,
                         role = macroColors.fat,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }

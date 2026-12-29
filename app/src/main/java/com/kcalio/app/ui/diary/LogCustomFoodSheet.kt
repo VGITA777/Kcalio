@@ -260,12 +260,14 @@ internal fun LogCustomFoodContent(
             ?: availablePortions.firstOrNull { PortionUnitNormalizer.isGramUnit(it.unitLabel) }
             ?: availablePortions.lastOrNull()
     }
-    val parsedQuantity by remember(quantityState) {
+    // Keep derived typing states as State holders (NOT `by` delegated here) so typing in
+    // quantity, search, or notes never recomposes the entire LogCustomFoodContent sheet.
+    val parsedQuantityState = remember(quantityState) {
         computedStateOf { parsePositiveDecimal(quantityState.text.toString()) }
     }
-    val computedGrams by remember(quantityState, activePortion) {
+    val computedGramsState = remember(quantityState, activePortion) {
         computedStateOf {
-            val qty = parsedQuantity
+            val qty = parsedQuantityState.value
             val portion = activePortion
             if (qty != null && portion != null) {
                 (qty * portion.gramsPerUnit).takeIf {
@@ -276,16 +278,25 @@ internal fun LogCustomFoodContent(
             }
         }
     }
-    val scaledKcal by remember(selectedFood, quantityState, activePortion) {
+    val scaledKcalState = remember(selectedFood, quantityState, activePortion) {
         computedStateOf {
             val food = selectedFood
-            val grams = computedGrams
+            val grams = computedGramsState.value
             if (food != null && grams != null) {
                 (food.kcalPer100g * (grams / 100.0)).roundToInt()
             } else {
                 null
             }
         }
+    }
+    val hasSearchText by remember(searchState) {
+        computedStateOf { searchState.text.isNotEmpty() }
+    }
+    val isSearchActive by remember(searchState) {
+        computedStateOf { searchState.text.isNotBlank() }
+    }
+    val hasNoteText by remember(notesState) {
+        computedStateOf { notesState.text.isNotEmpty() }
     }
 
     val fieldColors = TextFieldDefaults.tonalColors().copy(
@@ -367,7 +378,7 @@ internal fun LogCustomFoodContent(
                                 contentDescription = null,
                             )
                         },
-                        trailingIcon = if (searchState.text.isNotEmpty()) {
+                        trailingIcon = if (hasSearchText) {
                             {
                                 IconButton(
                                     onClick = {
@@ -476,7 +487,6 @@ internal fun LogCustomFoodContent(
                         }
                     }
                 } else {
-                    val isSearchActive = searchState.text.isNotBlank()
                     val visibleFoods = remember(filteredFoods, selectedFood?.id, showAllFoods, isSearchActive) {
                         selectVisibleCustomFoods(
                             foods = filteredFoods,
@@ -765,11 +775,12 @@ internal fun LogCustomFoodContent(
                             validationError = validationError,
                             onClearError = { validationError = null },
                             imeAction = if (showNoteField) ImeAction.Next else ImeAction.Done,
+                            fadeSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth(),
                         )
 
                         // Compact optional note toggle / input
-                        if (!showNoteField && notesState.text.isEmpty()) {
+                        if (!showNoteField && !hasNoteText) {
                             TextButton(
                                 onClick = { showNoteField = true },
                                 shapes = ButtonDefaults.shapes(),
@@ -786,7 +797,7 @@ internal fun LogCustomFoodContent(
                         }
 
                         AnimatedVisibility(
-                            visible = showNoteField || notesState.text.isNotEmpty(),
+                            visible = showNoteField || hasNoteText,
                             enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
                                 expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
                             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
@@ -851,8 +862,8 @@ internal fun LogCustomFoodContent(
                         }
                         Button(
                             onClick = {
-                                val qty = parsedQuantity
-                                val grams = computedGrams
+                                val qty = parsedQuantityState.value
+                                val grams = computedGramsState.value
                                 if (qty == null || grams == null || grams <= 0.0) {
                                     validationError = "Enter a valid portion greater than 0."
                                 } else {
@@ -875,15 +886,9 @@ internal fun LogCustomFoodContent(
                                 .weight(1.3f)
                                 .height(buttonHeight),
                         ) {
-                            Text(
-                                text = if (scaledKcal != null) {
-                                    "Log · ${formatWholeKcalCount(scaledKcal!!)} kcal"
-                                } else {
-                                    "Log food"
-                                },
+                            LogCustomFoodButtonLabel(
+                                scaledKcalProvider = { scaledKcalState.value },
                                 style = ButtonDefaults.textStyleFor(buttonHeight),
-                                maxLines = 1,
-                                softWrap = false,
                             )
                         }
                     }
@@ -893,6 +898,24 @@ internal fun LogCustomFoodContent(
             Spacer(modifier = Modifier.navigationBarsPadding().height(12.dp))
         }
     }
+}
+
+@Composable
+private fun LogCustomFoodButtonLabel(
+    scaledKcalProvider: () -> Int?,
+    style: androidx.compose.ui.text.TextStyle,
+) {
+    val scaledKcal = scaledKcalProvider()
+    Text(
+        text = if (scaledKcal != null) {
+            "Log · ${formatWholeKcalCount(scaledKcal)} kcal"
+        } else {
+            "Log food"
+        },
+        style = style,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 internal fun formatServingChipLabel(label: String, grams: Double): String {

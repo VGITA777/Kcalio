@@ -22,8 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.InputTransformation
-import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -313,14 +311,22 @@ internal fun CustomFoodSheetContent(
         var extraUnitError by rememberSaveable { mutableStateOf<String?>(null) }
         var validationError by rememberSaveable { mutableStateOf<String?>(null) }
 
-        val resolvedPrimaryUnit = if (primaryUnitPreset == CUSTOM_UNIT_SENTINEL) {
-            PortionUnitNormalizer.normalizeUnitLabel(primaryCustomUnitState.text.toString())
-        } else {
-            primaryUnitPreset
+        // Keep derived states as State holders so typing nutrition or serving values only
+        // invalidates the small preview/summary leaves instead of the entire 1400-line sheet.
+        val resolvedPrimaryUnitState = remember(primaryUnitPreset, primaryCustomUnitState) {
+            computedStateOf {
+                if (primaryUnitPreset == CUSTOM_UNIT_SENTINEL) {
+                    PortionUnitNormalizer.normalizeUnitLabel(primaryCustomUnitState.text.toString())
+                } else {
+                    primaryUnitPreset
+                }
+            }
         }
-        val primaryIsGram = PortionUnitNormalizer.isGramUnit(resolvedPrimaryUnit)
+        val primaryIsGram by remember(primaryUnitPreset, primaryCustomUnitState) {
+            computedStateOf { PortionUnitNormalizer.isGramUnit(resolvedPrimaryUnitState.value) }
+        }
 
-        val liveServingGrams by remember(primaryIsGram, defaultQtyState, gramsPerUnitState) {
+        val liveServingGramsState = remember(primaryIsGram, defaultQtyState, gramsPerUnitState) {
             computedStateOf {
                 val qty = parsePositiveDecimal(defaultQtyState.text.toString()) ?: return@computedStateOf null
                 val gpu = if (primaryIsGram) 1.0 else parsePositiveDecimal(gramsPerUnitState.text.toString())
@@ -329,7 +335,7 @@ internal fun CustomFoodSheetContent(
             }
         }
 
-        val liveNormalizedPer100g by remember(
+        val liveNormalizedPer100gState = remember(
             entryMode,
             kcalState,
             proteinState,
@@ -341,7 +347,7 @@ internal fun CustomFoodSheetContent(
         ) {
             computedStateOf {
                 if (entryMode != CustomFoodEntryMode.PER_SERVING) return@computedStateOf null
-                val servingGrams = liveServingGrams ?: return@computedStateOf null
+                val servingGrams = liveServingGramsState.value ?: return@computedStateOf null
                 if (servingGrams < 0.1) return@computedStateOf null
                 val kcal = parseNonNegativeDecimal(kcalState.text.toString()) ?: return@computedStateOf null
                 val protein = parseNonNegativeDecimal(proteinState.text.toString().ifBlank { "0" }) ?: 0.0
@@ -364,7 +370,7 @@ internal fun CustomFoodSheetContent(
 
         val switchEntryMode: (CustomFoodEntryMode) -> Unit = { targetMode ->
             if (entryMode != targetMode) {
-                val servingGrams = liveServingGrams
+                val servingGrams = liveServingGramsState.value
                 if (servingGrams != null && servingGrams >= 0.1) {
                     val factor = if (targetMode == CustomFoodEntryMode.PER_100G) {
                         100.0 / servingGrams
@@ -576,7 +582,7 @@ internal fun CustomFoodSheetContent(
                         )
                     }
 
-                    // Live per-100g normalization preview in Per serving mode
+                    // Live per-100g normalization preview in Per serving mode (isolated leaf scope)
                     AnimatedVisibility(
                         visible = entryMode == CustomFoodEntryMode.PER_SERVING,
                         enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
@@ -584,46 +590,9 @@ internal fun CustomFoodSheetContent(
                         exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                             shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
                     ) {
-                        val preview = liveNormalizedPer100g
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "Normalized per 100g",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (preview != null) {
-                                    Text(
-                                        text = "${preview.kcalPer100g.roundToInt()} kcal · " +
-                                            "P ${formatMacro(preview.proteinPer100g)}g · " +
-                                            "C ${formatMacro(preview.carbsPer100g)}g · " +
-                                            "F ${formatMacro(preview.fatPer100g)}g",
-                                        style = DataNumeralMediumStyle,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = "Calculated from ${formatInputNumber(preview.servingGrams)}g serving weight",
-                                        style = DataNumeralSmallStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                } else {
-                                    Text(
-                                        text = "Enter calories and serving weight below to preview per-100g values.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
+                        NormalizedPer100gPreviewCard(
+                            previewProvider = { liveNormalizedPer100gState.value },
+                        )
                     }
 
                     // Primary serving unit section
@@ -653,13 +622,14 @@ internal fun CustomFoodSheetContent(
                                 ),
                                 modifier = Modifier.weight(0.85f),
                             )
-                            val primaryTriggerLabel = if (primaryUnitPreset == CUSTOM_UNIT_SENTINEL) {
-                                resolvedPrimaryUnit.ifBlank { "Custom" }
-                            } else {
-                                primaryUnitPreset
-                            }
-                            UnitFieldTrigger(
-                                selectedUnitLabel = primaryTriggerLabel,
+                            CustomFoodUnitTriggerSlot(
+                                labelProvider = {
+                                    if (primaryUnitPreset == CUSTOM_UNIT_SENTINEL) {
+                                        resolvedPrimaryUnitState.value.ifBlank { "Custom" }
+                                    } else {
+                                        primaryUnitPreset
+                                    }
+                                },
                                 expanded = primaryUnitMenuExpanded,
                                 onClick = { primaryUnitMenuExpanded = !primaryUnitMenuExpanded },
                                 modifier = Modifier.weight(1.15f),
@@ -730,10 +700,12 @@ internal fun CustomFoodSheetContent(
                             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                                 shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
                         ) {
-                            val displayUnit = resolvedPrimaryUnit.ifBlank { "unit" }
                             TextField(
                                 state = gramsPerUnitState,
-                                label = { Text("Grams per $displayUnit", maxLines = 1) },
+                                label = {
+                                    val displayUnit = resolvedPrimaryUnitState.value.ifBlank { "unit" }
+                                    Text("Grams per $displayUnit", maxLines = 1)
+                                },
                                 inputTransformation = SharedInputTransformations.Decimal9,
                                 lineLimits = TextFieldLineLimits.SingleLine,
                                 shape = TextFieldDefaults.roundedShape,
@@ -746,20 +718,12 @@ internal fun CustomFoodSheetContent(
                             )
                         }
 
-                        if (liveServingGrams != null) {
-                            val gramsText = "${formatInputNumber(liveServingGrams!!)}g"
-                            val summaryText = if (primaryIsGram) {
-                                "Universal gram reference ($gramsText)"
-                            } else {
-                                val qty = parsePositiveDecimal(defaultQtyState.text.toString()) ?: 1.0
-                                "Default serving: ${PortionFormatter.formatQuantityWithUnit(qty, resolvedPrimaryUnit)} · $gramsText"
-                            }
-                            Text(
-                                text = summaryText,
-                                style = DataNumeralSmallStyle,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        LiveServingSummaryLine(
+                            servingGramsProvider = { liveServingGramsState.value },
+                            primaryIsGram = primaryIsGram,
+                            defaultQtyProvider = { parsePositiveDecimal(defaultQtyState.text.toString()) ?: 1.0 },
+                            resolvedUnitProvider = { resolvedPrimaryUnitState.value },
+                        )
                     }
 
                     // Additional units section
@@ -992,7 +956,7 @@ internal fun CustomFoodSheetContent(
                                                     rawUnitLabel = rawUnit,
                                                     rawDefaultQty = extraQtyState.text.toString(),
                                                     rawGramsPerUnit = extraGramsPerUnitState.text.toString(),
-                                                    primaryUnitLabel = resolvedPrimaryUnit,
+                                                    primaryUnitLabel = resolvedPrimaryUnitState.value,
                                                     existingAdditional = additionalPortions,
                                                 )
                                                 when (result) {
@@ -1327,24 +1291,87 @@ private fun convertFieldDecimal(field: TextFieldState, factor: Double) {
     }
 }
 
-private class CustomFoodDecimalTransformation : InputTransformation {
-    override fun TextFieldBuffer.transformInput() {
-        val current = asCharSequence()
-        var separators = 0
-        val valid = current.length <= 9 && current.all { ch ->
-            when {
-                ch.isDigit() -> true
-                ch == '.' || ch == ',' -> {
-                    separators += 1
-                    separators <= 1
-                }
-                else -> false
+@Composable
+private fun NormalizedPer100gPreviewCard(
+    previewProvider: () -> NormalizedPer100gPreview?,
+) {
+    val preview = previewProvider()
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Normalized per 100g",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (preview != null) {
+                Text(
+                    text = "${preview.kcalPer100g.roundToInt()} kcal · " +
+                        "P ${formatMacro(preview.proteinPer100g)}g · " +
+                        "C ${formatMacro(preview.carbsPer100g)}g · " +
+                        "F ${formatMacro(preview.fatPer100g)}g",
+                    style = DataNumeralMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Calculated from ${formatInputNumber(preview.servingGrams)}g serving weight",
+                    style = DataNumeralSmallStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = "Enter calories and serving weight below to preview per-100g values.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        if (!valid) {
-            revertAllChanges()
-        }
     }
+}
+
+@Composable
+private fun LiveServingSummaryLine(
+    servingGramsProvider: () -> Double?,
+    primaryIsGram: Boolean,
+    defaultQtyProvider: () -> Double,
+    resolvedUnitProvider: () -> String,
+) {
+    val servingGrams = servingGramsProvider() ?: return
+    val gramsText = "${formatInputNumber(servingGrams)}g"
+    val summaryText = if (primaryIsGram) {
+        "Universal gram reference ($gramsText)"
+    } else {
+        val qty = defaultQtyProvider()
+        "Default serving: ${PortionFormatter.formatQuantityWithUnit(qty, resolvedUnitProvider())} · $gramsText"
+    }
+    Text(
+        text = summaryText,
+        style = DataNumeralSmallStyle,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun CustomFoodUnitTriggerSlot(
+    labelProvider: () -> String,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    UnitFieldTrigger(
+        selectedUnitLabel = labelProvider(),
+        expanded = expanded,
+        onClick = onClick,
+        modifier = modifier,
+    )
 }
 
 internal fun formatInputNumber(value: Double): String {

@@ -24,6 +24,16 @@
     <string name="diary_expand_all">Expand all</string>
     <string name="diary_remove_entry">Remove</string>
     <string name="diary_tap_to_log">Tap to log</string>
+    <string name="diary_empty_breakfast">Start your morning</string>
+    <string name="diary_empty_lunch">Log midday fuel</string>
+    <string name="diary_empty_dinner">Plan or log dinner</string>
+    <string name="diary_empty_snacks">Add a bite or drink</string>
+    <string name="diary_meals_heading">Meals</string>
+    <string name="diary_hero_kicker_on_track">Daily energy</string>
+    <string name="diary_hero_kicker_reached">Goal reached</string>
+    <string name="diary_hero_kicker_over">Over daily goal</string>
+    <string name="diary_hero_kicker_no_goal">Today\'s intake</string>
+    <string name="diary_hero_no_goal_prompt">Set a daily target to track progress</string>
     <string name="food_catalog">Food catalog</string>
     <string name="undo">Undo</string>
     <string name="loading_diary">Preparing your nutrition diary…</string>

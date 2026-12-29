@@ -17,8 +17,10 @@ import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.PortionUnitNormalizer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 
@@ -95,7 +97,8 @@ class RoomDiaryRepository(
     override fun observeLoggedDaySummaries(): Flow<Map<String, LoggedDaySummary>> {
         return foodLogDao.observeLoggedDaySummaries().map { rows ->
             val map = LinkedHashMap<String, LoggedDaySummary>(rows.size)
-            rows.forEach { row ->
+            for (i in rows.indices) {
+                val row = rows[i]
                 map[row.dateIso] = LoggedDaySummary(
                     dateIso = row.dateIso,
                     totalKcal = row.totalKcal,
@@ -103,7 +106,7 @@ class RoomDiaryRepository(
                 )
             }
             map
-        }
+        }.flowOn(Dispatchers.Default)
     }
 
     override suspend fun logQuickAdd(

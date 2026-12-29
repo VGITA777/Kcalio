@@ -30,13 +30,16 @@ import com.kcalio.app.domain.model.legacyServingToPortions
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -109,8 +112,9 @@ class DiaryViewModel(
 
     private data class DateSnapshot(
         val dateIso: String,
-        val logs: List<FoodLogEntry>,
+        val parsedDate: LocalDate,
         val summary: DailyNutritionSummary,
+        val mealSlotSections: List<MealSlotSection>,
         val activeGoal: ActiveGoal?,
         val selectedDateWeight: WeightLogEntry?,
         val latestWeightAsOfDate: WeightLogEntry?,
@@ -124,35 +128,73 @@ class DiaryViewModel(
         val sevenDayAvgFlow = weightRepository?.observeSevenDayRollingAverage(dateIso) ?: flowOf(null)
 
         combine(
-            diaryRepository.observeLogsForDate(dateIso),
-            goalRepository.observeActiveGoal(dateIso),
-            selectedWeightFlow,
-            latestWeightFlow,
-            sevenDayAvgFlow,
+            diaryRepository.observeLogsForDate(dateIso).distinctUntilChanged(),
+            goalRepository.observeActiveGoal(dateIso).distinctUntilChanged(),
+            selectedWeightFlow.distinctUntilChanged(),
+            latestWeightFlow.distinctUntilChanged(),
+            sevenDayAvgFlow.distinctUntilChanged(),
         ) { logs, activeGoal, selectedWeight, latestWeight, rollingAverage ->
+            var totalKcal = 0.0
+            var totalProtein = 0.0
+            var totalCarbs = 0.0
+            var totalFat = 0.0
+            val groupedBySlot = HashMap<MealSlot, MutableList<FoodLogEntry>>(4)
+            for (i in logs.indices) {
+                val entry = logs[i]
+                totalKcal += entry.kcal
+                totalProtein += entry.proteinG
+                totalCarbs += entry.carbsG
+                totalFat += entry.fatG
+                groupedBySlot.getOrPut(entry.mealSlot) { ArrayList() }.add(entry)
+            }
             val summary = DailyNutritionSummary(
                 dateIso = dateIso,
-                totalKcal = logs.sumOf { it.kcal },
-                totalProteinG = logs.sumOf { it.proteinG },
-                totalCarbsG = logs.sumOf { it.carbsG },
-                totalFatG = logs.sumOf { it.fatG },
+                totalKcal = totalKcal,
+                totalProteinG = totalProtein,
+                totalCarbsG = totalCarbs,
+                totalFatG = totalFat,
                 entryCount = logs.size,
             )
+            // Compute mealSlotSections here so snackbar/search/preference emissions preserve
+            // identical MealSlotSection + List instances (===) for Strong Skipping in LazyColumn.
+            val sections = MealSlot.entries.map { slot ->
+                val slotEntries = groupedBySlot[slot] ?: emptyList()
+                var slotKcal = 0.0
+                var slotP = 0.0
+                var slotC = 0.0
+                var slotF = 0.0
+                for (i in slotEntries.indices) {
+                    val e = slotEntries[i]
+                    slotKcal += e.kcal
+                    slotP += e.proteinG
+                    slotC += e.carbsG
+                    slotF += e.fatG
+                }
+                MealSlotSection(
+                    mealSlot = slot,
+                    entries = slotEntries,
+                    totalKcal = slotKcal,
+                    totalProteinG = slotP,
+                    totalCarbsG = slotC,
+                    totalFatG = slotF,
+                )
+            }
             DateSnapshot(
                 dateIso = dateIso,
-                logs = logs,
+                parsedDate = LocalDate.parse(dateIso),
                 summary = summary,
+                mealSlotSections = sections,
                 activeGoal = activeGoal,
                 selectedDateWeight = selectedWeight,
                 latestWeightAsOfDate = latestWeight,
                 sevenDayWeightAverage = rollingAverage,
             )
         }
-    }
+    }.flowOn(Dispatchers.Default).distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val customFoodsFlow = combine(
-        customFoodRepository.observeActiveCustomFoods(),
+        customFoodRepository.observeActiveCustomFoods().distinctUntilChanged(),
         customFoodSearchQuery,
     ) { activeFoods, query ->
         activeFoods to query
@@ -163,7 +205,7 @@ class DiaryViewModel(
             customFoodRepository.searchCustomFoods(query)
         }
         Triple(activeFoods, query, filtered)
-    }
+    }.distinctUntilChanged()
 
     private data class GlobalPreferencesSnapshot(
         val isAiEnabled: Boolean,
@@ -176,12 +218,16 @@ class DiaryViewModel(
     private val globalPreferencesFlow = combine(
         userPreferencesStore?.aiPreferences
             ?.map { it.routingMode != AiRoutingMode.DISABLED }
+            ?.distinctUntilChanged()
             ?: flowOf(true),
-        goalRepository.observeActiveGoal(initialDate.toString()),
-        userPreferencesStore?.profilePreferences ?: flowOf(UserProfilePreferences()),
-        weightRepository?.observeLatestWeightAsOf(initialDate.toString())?.map { it?.weightKg }
+        goalRepository.observeActiveGoal(initialDate.toString()).distinctUntilChanged(),
+        userPreferencesStore?.profilePreferences?.distinctUntilChanged()
+            ?: flowOf(UserProfilePreferences()),
+        weightRepository?.observeLatestWeightAsOf(initialDate.toString())
+            ?.map { it?.weightKg }
+            ?.distinctUntilChanged()
             ?: flowOf(null),
-        diaryRepository.observeLoggedDaySummaries(),
+        diaryRepository.observeLoggedDaySummaries().distinctUntilChanged(),
     ) { aiEnabled, todayGoal, profilePrefs, latestTodayWeightKg, loggedDays ->
         GlobalPreferencesSnapshot(
             isAiEnabled = aiEnabled,
@@ -190,7 +236,7 @@ class DiaryViewModel(
             latestWeightAsOfTodayKg = latestTodayWeightKg,
             loggedDaySummaries = loggedDays,
         )
-    }
+    }.distinctUntilChanged()
 
     val uiState: StateFlow<DiaryUiState> = combine(
         dateDataFlow,
@@ -199,29 +245,15 @@ class DiaryViewModel(
         isCopyingYesterdayFlow,
         globalPreferencesFlow,
     ) { snapshot, (activeFoods, query, searchResults), currentSnackbar, copyingYesterday, globalPrefs ->
-        val dateIso = snapshot.dateIso
-        val parsedDate = LocalDate.parse(dateIso)
         val today = todayProvider()
-        val groupedBySlot = snapshot.logs.groupBy { it.mealSlot }
-        val sections = MealSlot.entries.map { slot ->
-            val slotEntries = groupedBySlot[slot].orEmpty()
-            MealSlotSection(
-                mealSlot = slot,
-                entries = slotEntries,
-                totalKcal = slotEntries.sumOf { it.kcal },
-                totalProteinG = slotEntries.sumOf { it.proteinG },
-                totalCarbsG = slotEntries.sumOf { it.carbsG },
-                totalFatG = slotEntries.sumOf { it.fatG },
-            )
-        }
         DiaryUiState(
-            selectedDateIso = dateIso,
-            selectedDate = parsedDate,
+            selectedDateIso = snapshot.dateIso,
+            selectedDate = snapshot.parsedDate,
             todayIso = today.toString(),
-            isToday = parsedDate == today,
+            isToday = snapshot.parsedDate == today,
             summary = snapshot.summary,
             activeGoal = snapshot.activeGoal,
-            mealSlotSections = sections,
+            mealSlotSections = snapshot.mealSlotSections,
             customFoods = activeFoods,
             customFoodSearchQuery = query,
             customFoodSearchResults = searchResults,

@@ -27,6 +27,7 @@ import com.kcalio.app.ui.catalog.CatalogSearchScreen
 import com.kcalio.app.ui.catalog.CatalogViewModel
 import com.kcalio.app.ui.diary.DiaryScreen
 import com.kcalio.app.ui.diary.DiaryViewModel
+import com.kcalio.app.ui.diary.ProvideDiaryRowResources
 import com.kcalio.app.ui.settings.SettingsScreen
 import com.kcalio.app.ui.settings.SettingsViewModel
 
@@ -155,6 +156,23 @@ private fun DiaryRoute(
         )
     }
     val diaryViewModel: DiaryViewModel = viewModel(factory = factory)
+    ProvideDiaryRowResources {
+        DiaryRouteContent(
+            diaryViewModel = diaryViewModel,
+            onOpenCatalog = onOpenCatalog,
+            onOpenAiEstimator = onOpenAiEstimator,
+            onOpenSettings = onOpenSettings,
+        )
+    }
+}
+
+@Composable
+private fun DiaryRouteContent(
+    diaryViewModel: DiaryViewModel,
+    onOpenCatalog: (dateIso: String, mealSlot: MealSlot?) -> Unit,
+    onOpenAiEstimator: (dateIso: String, mealSlot: MealSlot?) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     val uiState by diaryViewModel.uiState.collectAsStateWithLifecycle()
 
     DiaryScreen(
