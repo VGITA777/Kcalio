@@ -139,4 +139,23 @@ class HeroWavyProgressRingTest {
         )
         assertEquals(0.25f, clamped, 1e-5f)
     }
+
+    @Test
+    fun getOrCreateHeroUnitPolygons_cachesByVertexCountAndClampsMinimum() {
+        val first = getOrCreateHeroUnitPolygons(18)
+        val second = getOrCreateHeroUnitPolygons(18)
+        assertTrue(
+            "Repeated mounts with identical vertex count must reuse cached unit polygons",
+            first === second,
+        )
+        assertTrue(first.wavyPolygon.cubics.isNotEmpty())
+        assertTrue(first.trackPolygon.cubics.isNotEmpty())
+
+        val belowMin = getOrCreateHeroUnitPolygons(2)
+        val atMin = getOrCreateHeroUnitPolygons(5)
+        assertTrue(
+            "Vertex counts below minimum must share the clamped cache entry",
+            belowMin === atMin,
+        )
+    }
 }

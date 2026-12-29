@@ -22,6 +22,7 @@ import com.kcalio.app.domain.model.GoalCalculationResult
 import com.kcalio.app.domain.model.GoalValidationError
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.PortionFormatter
 import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.model.WeightLogEntry
@@ -47,6 +48,23 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
+
+data class DiaryEntryDisplay(
+    val kcalLabel: String,
+    val portionLabel: String?,
+)
+
+internal fun formatMealSlotMetaLabel(
+    entryCount: Int,
+    proteinG: Double,
+    carbsG: Double,
+    fatG: Double,
+): String {
+    val countLabel = if (entryCount == 1) "1 item" else "$entryCount items"
+    val nbsp = '\u00A0'
+    return "$countLabel · P${nbsp}${proteinG.roundToInt()}g · C${nbsp}${carbsG.roundToInt()}g · F${nbsp}${fatG.roundToInt()}g"
+}
 
 data class MealSlotSection(
     val mealSlot: MealSlot,
@@ -55,6 +73,14 @@ data class MealSlotSection(
     val totalProteinG: Double,
     val totalCarbsG: Double,
     val totalFatG: Double,
+    val slotKcalLabel: String = "${totalKcal.roundToInt()} kcal",
+    val metaLabel: String = formatMealSlotMetaLabel(
+        entryCount = entries.size,
+        proteinG = totalProteinG,
+        carbsG = totalCarbsG,
+        fatG = totalFatG,
+    ),
+    val entryDisplays: List<DiaryEntryDisplay> = emptyList(),
 )
 
 data class DiarySnackbarEvent(
@@ -163,12 +189,27 @@ class DiaryViewModel(
                 var slotP = 0.0
                 var slotC = 0.0
                 var slotF = 0.0
+                val entryDisplays = if (slotEntries.isEmpty()) {
+                    emptyList()
+                } else {
+                    ArrayList<DiaryEntryDisplay>(slotEntries.size)
+                }
                 for (i in slotEntries.indices) {
                     val e = slotEntries[i]
                     slotKcal += e.kcal
                     slotP += e.proteinG
                     slotC += e.carbsG
                     slotF += e.fatG
+                    (entryDisplays as ArrayList<DiaryEntryDisplay>).add(
+                        DiaryEntryDisplay(
+                            kcalLabel = "${e.kcal.roundToInt()} kcal",
+                            portionLabel = PortionFormatter.formatDiaryPortion(
+                                grams = e.grams,
+                                portionQuantity = e.portionQuantity,
+                                portionUnit = e.portionUnit,
+                            ),
+                        ),
+                    )
                 }
                 MealSlotSection(
                     mealSlot = slot,
@@ -177,6 +218,14 @@ class DiaryViewModel(
                     totalProteinG = slotP,
                     totalCarbsG = slotC,
                     totalFatG = slotF,
+                    slotKcalLabel = "${slotKcal.roundToInt()} kcal",
+                    metaLabel = formatMealSlotMetaLabel(
+                        entryCount = slotEntries.size,
+                        proteinG = slotP,
+                        carbsG = slotC,
+                        fatG = slotF,
+                    ),
+                    entryDisplays = entryDisplays,
                 )
             }
             DateSnapshot(

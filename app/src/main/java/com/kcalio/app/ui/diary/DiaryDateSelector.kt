@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -65,6 +67,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle as ComposeTextStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -131,6 +134,8 @@ fun DiaryWeekStrip(
     loggedDaySummaries: Map<String, LoggedDaySummary>,
     onSelectDate: (LocalDate) -> Unit,
     onOpenHistory: () -> Unit = {},
+    prevWeekPainter: Painter? = null,
+    nextWeekPainter: Painter? = null,
     modifier: Modifier = Modifier,
 ) {
     val locale = Locale.getDefault()
@@ -141,10 +146,43 @@ fun DiaryWeekStrip(
     val weekStart = weekDates.first()
     val prevWeekLabel = stringResource(R.string.previous_week)
     val nextWeekLabel = stringResource(R.string.next_week)
-    val prevWeekPainter = painterResource(R.drawable.ic_chevron_left)
-    val nextWeekPainter = painterResource(R.drawable.ic_chevron_right)
+    val resolvedPrevWeekPainter = prevWeekPainter ?: painterResource(R.drawable.ic_chevron_left)
+    val resolvedNextWeekPainter = nextWeekPainter ?: painterResource(R.drawable.ic_chevron_right)
     val currentSelectedDate by rememberUpdatedState(selectedDate)
     val currentOnSelectDate by rememberUpdatedState(onSelectDate)
+
+    // Avoid allocating AnimatedContent/Transition on initial mount (every Back return to Diary).
+    // Once the user steps or swipes to another week, upgrade to AnimatedContent for smooth slide transitions.
+    val initialWeekStart = remember { weekStart }
+    var hasChangedWeek by remember { mutableStateOf(false) }
+    if (weekStart != initialWeekStart && !hasChangedWeek) {
+        hasChangedWeek = true
+    }
+
+    val colorScheme = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val weekCellResources = remember(
+        colorScheme.primary,
+        colorScheme.onPrimary,
+        colorScheme.surfaceContainerLow,
+        colorScheme.onSurface,
+        colorScheme.onSurfaceVariant,
+        colorScheme.tertiary,
+        typography.labelSmall,
+    ) {
+        WeekDayCellResources(
+            primaryColor = colorScheme.primary,
+            todayContainerColor = colorScheme.surfaceContainerLow,
+            selectedIndicatorColor = colorScheme.onPrimary,
+            unselectedIndicatorColor = colorScheme.tertiary,
+            weekdaySelectedStyle = typography.labelSmall.copy(color = colorScheme.onPrimary),
+            weekdayDefaultStyle = typography.labelSmall.copy(color = colorScheme.onSurfaceVariant),
+            daySelectedStyle = DataNumeralTitleStyle.copy(color = colorScheme.onPrimary),
+            dayTodayStyle = DataNumeralTitleStyle.copy(color = colorScheme.primary),
+            dayLoggedStyle = DataNumeralMediumStyle.copy(color = colorScheme.onSurface),
+            dayDefaultStyle = DataNumeralMediumStyle.copy(color = colorScheme.onSurfaceVariant),
+        )
+    }
 
     val spatialSpec = MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()
     val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -196,47 +234,50 @@ fun DiaryWeekStrip(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = prevWeekPainter,
+                painter = resolvedPrevWeekPainter,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
         }
 
-        AnimatedContent(
-            targetState = weekStart,
-            transitionSpec = {
-                val direction = if (targetState.isAfter(initialState)) 1 else -1
-                (fadeIn(effectsSpec) + slideInHorizontally(spatialSpec) { it / 4 * direction })
-                    .togetherWith(
-                        fadeOut(effectsSpec) + slideOutHorizontally(spatialSpec) { -it / 4 * direction },
-                    )
-            },
-            label = "diary_week_strip",
-            modifier = Modifier.weight(1f),
-        ) { currentWeekStart ->
-            val days = remember(currentWeekStart) {
-                (0L..6L).map { currentWeekStart.plusDays(it) }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                days.forEach { day ->
-                    val dayIso = day.toString()
-                    val logSummary = loggedDaySummaries[dayIso]
-                    val isSelected = day == selectedDate
-                    val isToday = day == todayDate
-                    WeekDayCell(
-                        date = day,
-                        isSelected = isSelected,
-                        isToday = isToday,
-                        logSummary = logSummary,
-                        locale = locale,
-                        onClick = { onSelectDate(day) },
-                        modifier = Modifier.weight(1f),
-                    )
+        if (!hasChangedWeek) {
+            WeekDayStripRow(
+                days = weekDates,
+                selectedDate = selectedDate,
+                todayDate = todayDate,
+                loggedDaySummaries = loggedDaySummaries,
+                locale = locale,
+                resources = weekCellResources,
+                onSelectDate = onSelectDate,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            AnimatedContent(
+                targetState = weekStart,
+                transitionSpec = {
+                    val direction = if (targetState.isAfter(initialState)) 1 else -1
+                    (fadeIn(effectsSpec) + slideInHorizontally(spatialSpec) { it / 4 * direction })
+                        .togetherWith(
+                            fadeOut(effectsSpec) + slideOutHorizontally(spatialSpec) { -it / 4 * direction },
+                        )
+                },
+                label = "diary_week_strip",
+                modifier = Modifier.weight(1f),
+            ) { currentWeekStart ->
+                val days = remember(currentWeekStart) {
+                    (0L..6L).map { currentWeekStart.plusDays(it) }
                 }
+                WeekDayStripRow(
+                    days = days,
+                    selectedDate = selectedDate,
+                    todayDate = todayDate,
+                    loggedDaySummaries = loggedDaySummaries,
+                    locale = locale,
+                    resources = weekCellResources,
+                    onSelectDate = onSelectDate,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -253,10 +294,44 @@ fun DiaryWeekStrip(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painter = nextWeekPainter,
+                painter = resolvedNextWeekPainter,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WeekDayStripRow(
+    days: List<LocalDate>,
+    selectedDate: LocalDate,
+    todayDate: LocalDate,
+    loggedDaySummaries: Map<String, LoggedDaySummary>,
+    locale: Locale,
+    resources: WeekDayCellResources,
+    onSelectDate: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        days.forEach { day ->
+            val dayIso = day.toString()
+            val logSummary = loggedDaySummaries[dayIso]
+            val isSelected = day == selectedDate
+            val isToday = day == todayDate
+            WeekDayCell(
+                date = day,
+                isSelected = isSelected,
+                isToday = isToday,
+                logSummary = logSummary,
+                locale = locale,
+                resources = resources,
+                onClick = { onSelectDate(day) },
+                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -266,6 +341,19 @@ private val WeekDayCellShape = RoundedCornerShape(20.dp)
 private val CalendarMonthCellShape = RoundedCornerShape(14.dp)
 private const val INITIAL_RECENT_DAYS_COUNT = 5
 
+private class WeekDayCellResources(
+    val primaryColor: Color,
+    val todayContainerColor: Color,
+    val selectedIndicatorColor: Color,
+    val unselectedIndicatorColor: Color,
+    val weekdaySelectedStyle: ComposeTextStyle,
+    val weekdayDefaultStyle: ComposeTextStyle,
+    val daySelectedStyle: ComposeTextStyle,
+    val dayTodayStyle: ComposeTextStyle,
+    val dayLoggedStyle: ComposeTextStyle,
+    val dayDefaultStyle: ComposeTextStyle,
+)
+
 @Composable
 private fun WeekDayCell(
     date: LocalDate,
@@ -273,48 +361,37 @@ private fun WeekDayCell(
     isToday: Boolean,
     logSummary: LoggedDaySummary?,
     locale: Locale,
+    resources: WeekDayCellResources,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val hasLogs = logSummary != null && logSummary.entryCount > 0
-    val primaryColor = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        isSelected -> primaryColor
-        isToday -> MaterialTheme.colorScheme.surfaceContainerLow
+        isSelected -> resources.primaryColor
+        isToday -> resources.todayContainerColor
         else -> Color.Transparent
     }
-    val dayNumberColor = when {
-        isSelected -> MaterialTheme.colorScheme.onPrimary
-        isToday -> primaryColor
-        hasLogs -> MaterialTheme.colorScheme.onSurface
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val dayNumberStyle = when {
+        isSelected -> resources.daySelectedStyle
+        isToday -> resources.dayTodayStyle
+        hasLogs -> resources.dayLoggedStyle
+        else -> resources.dayDefaultStyle
     }
-    val weekdayColor = if (isSelected) {
-        MaterialTheme.colorScheme.onPrimary
+    val weekdayStyle = if (isSelected) {
+        resources.weekdaySelectedStyle
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        resources.weekdayDefaultStyle
     }
     val indicatorColor = if (isSelected) {
-        MaterialTheme.colorScheme.onPrimary
+        resources.selectedIndicatorColor
     } else {
-        MaterialTheme.colorScheme.tertiary
+        resources.unselectedIndicatorColor
     }
 
-    val weekdayInitial = remember(date.dayOfWeek, locale) {
-        date.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
-    }
-    val accessibleLabel = remember(date, isToday, logSummary?.totalKcal, logSummary?.entryCount) {
-        buildString {
-            append(date.format(AccessibleDateFormatter))
-            if (isToday) append(", Today")
-            if (logSummary != null && logSummary.entryCount > 0) {
-                append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
-            }
-        }
-    }
+    val weekdayInitial = date.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
 
-    // Lightweight Column + clip/background/border/clickable avoids Surface's per-cell
-    // contentColorFor, surfaceColorAtElevation, and CompositionLocalProvider overhead.
+    // Lightweight Column + BasicText + hoisted styles avoids 14 Material3 Text CompositionLocal
+    // reads and 7 eager DateTimeFormatter.format() calls on every Back return to Diary.
     Column(
         modifier = modifier
             .heightIn(min = 58.dp)
@@ -328,7 +405,7 @@ private fun WeekDayCell(
             )
             .then(
                 if (isToday && !isSelected) {
-                    Modifier.border(1.5.dp, primaryColor, WeekDayCellShape)
+                    Modifier.border(1.5.dp, resources.primaryColor, WeekDayCellShape)
                 } else {
                     Modifier
                 },
@@ -336,26 +413,26 @@ private fun WeekDayCell(
             .clickable(role = Role.Tab, onClick = onClick)
             .semantics {
                 selected = isSelected
-                contentDescription = accessibleLabel
+                contentDescription = buildString {
+                    append(date.format(AccessibleDateFormatter))
+                    if (isToday) append(", Today")
+                    if (logSummary != null && logSummary.entryCount > 0) {
+                        append(", ${logSummary.totalKcal.roundToInt()} kcal logged")
+                    }
+                }
             }
             .padding(vertical = 7.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
-        Text(
+        BasicText(
             text = weekdayInitial,
-            style = MaterialTheme.typography.labelSmall,
-            color = weekdayColor,
+            style = weekdayStyle,
             maxLines = 1,
         )
-        Text(
+        BasicText(
             text = date.dayOfMonth.toString(),
-            style = if (isSelected || isToday) {
-                DataNumeralTitleStyle
-            } else {
-                DataNumeralMediumStyle
-            },
-            color = dayNumberColor,
+            style = dayNumberStyle,
             maxLines = 1,
         )
         if (hasLogs) {

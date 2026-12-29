@@ -1,6 +1,7 @@
 package com.kcalio.app.ui.diary
 
-import android.provider.Settings
+import android.animation.ValueAnimator
+import android.os.Looper
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.computedStateOf
@@ -26,7 +27,6 @@ import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -38,6 +38,7 @@ import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.circle
 import androidx.graphics.shapes.star
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -80,15 +81,9 @@ internal fun HeroWavyProgressRing(
     wavelength: Dp = 15.dp,
     waveSpeed: Dp = 10.dp,
 ) {
-    val context = LocalContext.current
-    val systemAnimationsEnabled = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) > 0f
-        }.getOrDefault(true)
+    // In-process API 26+ check avoids synchronous ContentResolver IPC on every Diary re-mount.
+    val systemAnimationsEnabled = remember {
+        runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
     }
 
     var isVisibleOnScreen by remember { mutableStateOf(true) }
@@ -186,6 +181,46 @@ internal fun advanceHeroWavePhase(
     val next = (currentPhase + deltaPhase) % 1f
     return if (next < 0f) next + 1f else next
 }
+
+internal data class HeroUnitPolygons(
+    val trackPolygon: RoundedPolygon,
+    val wavyPolygon: RoundedPolygon,
+)
+
+private val heroUnitPolygonCache = ConcurrentHashMap<Int, HeroUnitPolygons>()
+
+internal fun getOrCreateHeroUnitPolygons(numVertices: Int): HeroUnitPolygons {
+    val safeVertices = numVertices.coerceAtLeast(MIN_HERO_WAVE_VERTICES)
+    return heroUnitPolygonCache.computeIfAbsent(safeVertices) { count ->
+        HeroUnitPolygons(
+            trackPolygon = RoundedPolygon.circle(numVertices = count).normalized(),
+            wavyPolygon = RoundedPolygon.star(
+                numVerticesPerRadius = count,
+                innerRadius = 0.75f,
+                rounding = CornerRounding(radius = 0.35f, smoothing = 0.4f),
+                innerRounding = CornerRounding(radius = 0.5f),
+            ).normalized(),
+        )
+    }
+}
+
+private data class ScaledHeroGeometryKey(
+    val widthBits: Int,
+    val heightBits: Int,
+    val strokeBits: Int,
+    val wavelengthBits: Int,
+)
+
+private class CachedScaledHeroPaths(
+    val circumferencePx: Float,
+    val singleWavyPath: Path,
+    val doubleWavyPath: Path,
+    val fullTrackPath: Path,
+)
+
+// Main-thread-only geometry cache (at most 4 entries) so returning to Diary skips rebuilding
+// RoundedPolygon cubics and Path transforms on Frame 1 draw.
+private val scaledHeroPathsCache = HashMap<ScaledHeroGeometryKey, CachedScaledHeroPaths>(4)
 
 private const val MIN_HERO_WAVE_VERTICES = 5
 private const val MAX_FRAME_DELTA_NANOS = 100_000_000L // 100 ms clamp prevents jumps after stalls
@@ -287,8 +322,10 @@ private class HeroWavyProgressNode(
     private var cachedWavelengthPx: Float = -1f
     private var cachedWaveSpeedPx: Float = 0f
     private var cachedCircumferencePx: Float = 0f
-    private var cachedSingleWavyPathLen: Float = 0f
-    private var cachedTrackPathLen: Float = 0f
+    private var cachedSingleWavyPathLen: Float = -1f
+    private var cachedTrackPathLen: Float = -1f
+    private var progressMeasurePrepared: Boolean = false
+    private var trackMeasurePrepared: Boolean = false
 
     private var lastPartialProgress: Float = -1f
     private var lastPartialPhase: Float = -1f
@@ -369,6 +406,7 @@ private class HeroWavyProgressNode(
                         if (color != Color.Transparent && color != Color.Unspecified) {
                             if (progress < MIN_WAVY_PROGRESS) {
                                 // Smooth circular lead-in for very small percentages (<4%).
+                                ensureTrackMeasurePrepared()
                                 partialProgressPath.rewind()
                                 trackPathMeasure.getSegment(
                                     startDistance = 0f,
@@ -463,46 +501,85 @@ private class HeroWavyProgressNode(
         }
 
         strokeStyle = Stroke(width = strokePx, cap = StrokeCap.Round)
-        val radius = (size.minDimension / 2f - strokePx / 2f).coerceAtLeast(1f)
-        cachedCircumferencePx = (2.0 * PI * radius).toFloat()
-
-        val numVertices = computeHeroWaveVertexCount(
-            minDimensionPx = size.minDimension,
-            strokeWidthPx = strokePx,
-            wavelengthPx = wavelengthPx,
+        val isMainThread = Looper.myLooper() == Looper.getMainLooper()
+        val cacheKey = ScaledHeroGeometryKey(
+            widthBits = size.width.toRawBits(),
+            heightBits = size.height.toRawBits(),
+            strokeBits = strokePx.toRawBits(),
+            wavelengthBits = wavelengthPx.toRawBits(),
         )
+        val cachedScaled = if (isMainThread) scaledHeroPathsCache[cacheKey] else null
 
-        val trackPolygon = RoundedPolygon.circle(numVertices = numVertices).normalized()
-        val wavyPolygon = RoundedPolygon.star(
-            numVerticesPerRadius = numVertices,
-            innerRadius = 0.75f,
-            rounding = CornerRounding(radius = 0.35f, smoothing = 0.4f),
-            innerRounding = CornerRounding(radius = 0.5f),
-        ).normalized()
+        if (cachedScaled != null) {
+            cachedCircumferencePx = cachedScaled.circumferencePx
+            singleWavyPath.rewind()
+            singleWavyPath.addPath(cachedScaled.singleWavyPath)
+            doubleWavyPath.rewind()
+            doubleWavyPath.addPath(cachedScaled.doubleWavyPath)
+            fullTrackPath.rewind()
+            fullTrackPath.addPath(cachedScaled.fullTrackPath)
+        } else {
+            val radius = (size.minDimension / 2f - strokePx / 2f).coerceAtLeast(1f)
+            cachedCircumferencePx = (2.0 * PI * radius).toFloat()
 
-        val diameter = (size.minDimension - strokePx).coerceAtLeast(1f)
-        scaleMatrix.reset()
-        scaleMatrix.scale(x = diameter, y = diameter)
+            val numVertices = computeHeroWaveVertexCount(
+                minDimensionPx = size.minDimension,
+                strokeWidthPx = strokePx,
+                wavelengthPx = wavelengthPx,
+            )
 
-        wavyPolygon.writeCubicsToPath(singleWavyPath, repeatCount = 1, closePath = true)
-        scaleAndCenterPath(singleWavyPath, size)
+            val unitPolygons = getOrCreateHeroUnitPolygons(numVertices)
 
-        wavyPolygon.writeCubicsToPath(doubleWavyPath, repeatCount = 2, closePath = true)
-        scaleAndCenterPath(doubleWavyPath, size)
-        progressPathMeasure.setPath(path = doubleWavyPath, forceClosed = true)
-        cachedSingleWavyPathLen = progressPathMeasure.length / 2f
+            val diameter = (size.minDimension - strokePx).coerceAtLeast(1f)
+            scaleMatrix.reset()
+            scaleMatrix.scale(x = diameter, y = diameter)
 
-        trackPolygon.writeCubicsToPath(fullTrackPath, repeatCount = 1, closePath = true)
-        scaleAndCenterPath(fullTrackPath, size)
-        trackPathMeasure.setPath(path = fullTrackPath, forceClosed = true)
-        cachedTrackPathLen = trackPathMeasure.length
+            unitPolygons.wavyPolygon.writeCubicsToPath(singleWavyPath, repeatCount = 1, closePath = true)
+            scaleAndCenterPath(singleWavyPath, size)
+
+            unitPolygons.wavyPolygon.writeCubicsToPath(doubleWavyPath, repeatCount = 2, closePath = true)
+            scaleAndCenterPath(doubleWavyPath, size)
+
+            unitPolygons.trackPolygon.writeCubicsToPath(fullTrackPath, repeatCount = 1, closePath = true)
+            scaleAndCenterPath(fullTrackPath, size)
+
+            if (isMainThread) {
+                if (scaledHeroPathsCache.size >= 4) {
+                    scaledHeroPathsCache.clear()
+                }
+                scaledHeroPathsCache[cacheKey] = CachedScaledHeroPaths(
+                    circumferencePx = cachedCircumferencePx,
+                    singleWavyPath = Path().apply { addPath(singleWavyPath) },
+                    doubleWavyPath = Path().apply { addPath(doubleWavyPath) },
+                    fullTrackPath = Path().apply { addPath(fullTrackPath) },
+                )
+            }
+        }
 
         cachedSize = size
         cachedStrokePx = strokePx
         cachedWavelengthPx = wavelengthPx
+        cachedSingleWavyPathLen = -1f
+        cachedTrackPathLen = -1f
+        progressMeasurePrepared = false
+        trackMeasurePrepared = false
         lastPartialProgress = -1f
         lastPartialPhase = -1f
         lastTrackProgress = -1f
+    }
+
+    private fun ensureProgressMeasurePrepared() {
+        if (progressMeasurePrepared) return
+        progressPathMeasure.setPath(path = doubleWavyPath, forceClosed = true)
+        cachedSingleWavyPathLen = progressPathMeasure.length / 2f
+        progressMeasurePrepared = true
+    }
+
+    private fun ensureTrackMeasurePrepared() {
+        if (trackMeasurePrepared) return
+        trackPathMeasure.setPath(path = fullTrackPath, forceClosed = true)
+        cachedTrackPathLen = trackPathMeasure.length
+        trackMeasurePrepared = true
     }
 
     private fun scaleAndCenterPath(path: Path, size: Size) {
@@ -513,6 +590,7 @@ private class HeroWavyProgressNode(
 
     private fun updatePartialWaveIfNeeded(progress: Float, phase: Float) {
         if (lastPartialProgress == progress && lastPartialPhase == phase) return
+        ensureProgressMeasurePrepared()
         partialProgressPath.rewind()
         val u = if (phase <= 0f) 0f else (1f - phase).fastCoerceIn(0f, 1f)
         val startDist = u * cachedSingleWavyPathLen
@@ -528,6 +606,7 @@ private class HeroWavyProgressNode(
 
     private fun updatePartialTrackIfNeeded(progress: Float, gapPx: Float) {
         if (lastTrackProgress == progress && lastGapPx == gapPx) return
+        ensureTrackMeasurePrepared()
         partialTrackPath.rewind()
         val pStop = progress * cachedTrackPathLen
         val trackGap = minOf(pStop, gapPx)
