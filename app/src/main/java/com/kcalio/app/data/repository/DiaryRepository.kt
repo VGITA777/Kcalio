@@ -5,6 +5,8 @@ import com.kcalio.app.data.local.catalog.CatalogDatabase
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.dao.DailySummaryRow
 import com.kcalio.app.data.local.user.dao.FoodLogWithSourceRow
+import com.kcalio.app.data.local.user.dao.MealSlotTotalRow
+import com.kcalio.app.data.local.user.dao.TopFoodRow
 import com.kcalio.app.data.local.user.entity.FoodLogCatalogSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogCustomSourceEntity
 import com.kcalio.app.data.local.user.entity.FoodLogEntity
@@ -16,7 +18,9 @@ import com.kcalio.app.domain.model.FoodLogEntry
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.MealSlotPeriodTotal
 import com.kcalio.app.domain.model.PortionUnitNormalizer
+import com.kcalio.app.domain.model.TopLoggedFoodItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -30,6 +34,24 @@ interface DiaryRepository {
     fun observeDailySummary(dateIso: String): Flow<DailyNutritionSummary>
 
     fun observeLoggedDaySummaries(): Flow<Map<String, LoggedDaySummary>> = flowOf(emptyMap())
+
+    fun observeDailySummariesInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<DailyNutritionSummary>> = flowOf(emptyList())
+
+    fun observeMealSlotTotalsInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<MealSlotPeriodTotal>> = flowOf(emptyList())
+
+    fun observeTopFoodsInRange(
+        startDateIso: String,
+        endDateIso: String,
+        limit: Int = 5,
+    ): Flow<List<TopLoggedFoodItem>> = flowOf(emptyList())
+
+    fun observeLoggedDatesUpTo(endDateIso: String): Flow<List<String>> = flowOf(emptyList())
 
     suspend fun logQuickAdd(
         date: LocalDate,
@@ -107,6 +129,55 @@ class RoomDiaryRepository(
             }
             map
         }.flowOn(Dispatchers.Default)
+    }
+
+    override fun observeDailySummariesInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<DailyNutritionSummary>> {
+        val canonicalStart = ValidationGuards.requireCanonicalDateIso(startDateIso, "startDateIso")
+        val canonicalEnd = ValidationGuards.requireCanonicalDateIso(endDateIso, "endDateIso")
+        require(canonicalStart <= canonicalEnd) {
+            "startDateIso ($canonicalStart) must be <= endDateIso ($canonicalEnd)"
+        }
+        return foodLogDao.observeDailySummariesInRange(canonicalStart, canonicalEnd)
+            .map { rows -> rows.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
+    }
+
+    override fun observeMealSlotTotalsInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<MealSlotPeriodTotal>> {
+        val canonicalStart = ValidationGuards.requireCanonicalDateIso(startDateIso, "startDateIso")
+        val canonicalEnd = ValidationGuards.requireCanonicalDateIso(endDateIso, "endDateIso")
+        require(canonicalStart <= canonicalEnd) {
+            "startDateIso ($canonicalStart) must be <= endDateIso ($canonicalEnd)"
+        }
+        return foodLogDao.observeMealSlotTotalsInRange(canonicalStart, canonicalEnd)
+            .map { rows -> rows.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
+    }
+
+    override fun observeTopFoodsInRange(
+        startDateIso: String,
+        endDateIso: String,
+        limit: Int,
+    ): Flow<List<TopLoggedFoodItem>> {
+        val canonicalStart = ValidationGuards.requireCanonicalDateIso(startDateIso, "startDateIso")
+        val canonicalEnd = ValidationGuards.requireCanonicalDateIso(endDateIso, "endDateIso")
+        require(canonicalStart <= canonicalEnd) {
+            "startDateIso ($canonicalStart) must be <= endDateIso ($canonicalEnd)"
+        }
+        require(limit >= 1) { "limit must be >= 1, got $limit" }
+        return foodLogDao.observeTopFoodsInRange(canonicalStart, canonicalEnd, limit)
+            .map { rows -> rows.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
+    }
+
+    override fun observeLoggedDatesUpTo(endDateIso: String): Flow<List<String>> {
+        val canonicalEnd = ValidationGuards.requireCanonicalDateIso(endDateIso, "endDateIso")
+        return foodLogDao.observeLoggedDatesUpTo(canonicalEnd)
     }
 
     override suspend fun logQuickAdd(
@@ -474,5 +545,18 @@ class RoomDiaryRepository(
         totalCarbsG = totalCarbsG,
         totalFatG = totalFatG,
         entryCount = entryCount,
+    )
+
+    private fun MealSlotTotalRow.toDomain(): MealSlotPeriodTotal = MealSlotPeriodTotal(
+        mealSlot = MealSlot.valueOf(mealSlot),
+        totalKcal = totalKcal,
+        entryCount = entryCount,
+    )
+
+    private fun TopFoodRow.toDomain(): TopLoggedFoodItem = TopLoggedFoodItem(
+        foodName = foodName,
+        logCount = logCount,
+        totalKcal = totalKcal,
+        avgKcal = if (logCount > 0) totalKcal / logCount else 0.0,
     )
 }

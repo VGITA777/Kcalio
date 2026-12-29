@@ -5,7 +5,10 @@ import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.entity.WeightLogEntity
 import com.kcalio.app.domain.model.WeightLogEntry
 import com.kcalio.app.domain.model.WeightRollingAverage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 
@@ -17,6 +20,11 @@ interface WeightRepository {
     fun observeLatestWeightAsOf(dateIso: String): Flow<WeightLogEntry?>
 
     fun observeSevenDayRollingAverage(dateIso: String): Flow<WeightRollingAverage>
+
+    fun observeWeightsInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<WeightLogEntry>> = flowOf(emptyList())
 
     suspend fun upsertWeight(date: LocalDate, weightKg: Double)
 
@@ -62,6 +70,23 @@ class RoomWeightRepository(
                 entries = entries,
             )
         }
+    }
+
+    override fun observeWeightsInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<WeightLogEntry>> {
+        val canonicalStart = ValidationGuards.requireCanonicalDateIso(startDateIso, "startDateIso")
+        val canonicalEnd = ValidationGuards.requireCanonicalDateIso(endDateIso, "endDateIso")
+        require(canonicalStart <= canonicalEnd) {
+            "startDateIso ($canonicalStart) must be <= endDateIso ($canonicalEnd)"
+        }
+        return weightDao.observeWeightsInRange(
+            startDateIso = canonicalStart,
+            endDateIso = canonicalEnd,
+        )
+            .map { entities -> entities.map { it.toDomain() }.sortedBy { it.dateIso } }
+            .flowOn(Dispatchers.Default)
     }
 
     override suspend fun upsertWeight(date: LocalDate, weightKg: Double) {

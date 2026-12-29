@@ -81,6 +81,24 @@ data class RecentFoodTimestampRow(
     val lastLogId: Long,
 )
 
+data class MealSlotTotalRow(
+    @ColumnInfo(name = "meal_slot")
+    val mealSlot: String,
+    @ColumnInfo(name = "total_kcal")
+    val totalKcal: Double,
+    @ColumnInfo(name = "entry_count")
+    val entryCount: Int,
+)
+
+data class TopFoodRow(
+    @ColumnInfo(name = "food_name")
+    val foodName: String,
+    @ColumnInfo(name = "log_count")
+    val logCount: Int,
+    @ColumnInfo(name = "total_kcal")
+    val totalKcal: Double,
+)
+
 @Dao
 interface FoodLogDao {
 
@@ -232,6 +250,75 @@ interface FoodLogDao {
         """
     )
     fun observeLoggedDaySummaries(): Flow<List<LoggedDaySummaryRow>>
+
+    @Query(
+        """
+        SELECT
+            date_iso,
+            COALESCE(SUM(kcal), 0.0) AS total_kcal,
+            COALESCE(SUM(protein_g), 0.0) AS total_protein_g,
+            COALESCE(SUM(carbs_g), 0.0) AS total_carbs_g,
+            COALESCE(SUM(fat_g), 0.0) AS total_fat_g,
+            COUNT(*) AS entry_count
+        FROM food_logs
+        WHERE deleted_at IS NULL
+          AND date_iso BETWEEN :startDateIso AND :endDateIso
+        GROUP BY date_iso
+        ORDER BY date_iso ASC
+        """
+    )
+    fun observeDailySummariesInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<DailySummaryRow>>
+
+    @Query(
+        """
+        SELECT
+            meal_slot,
+            COALESCE(SUM(kcal), 0.0) AS total_kcal,
+            COUNT(*) AS entry_count
+        FROM food_logs
+        WHERE deleted_at IS NULL
+          AND date_iso BETWEEN :startDateIso AND :endDateIso
+        GROUP BY meal_slot
+        """
+    )
+    fun observeMealSlotTotalsInRange(
+        startDateIso: String,
+        endDateIso: String,
+    ): Flow<List<MealSlotTotalRow>>
+
+    @Query(
+        """
+        SELECT
+            MIN(food_name) AS food_name,
+            COUNT(*) AS log_count,
+            COALESCE(SUM(kcal), 0.0) AS total_kcal
+        FROM food_logs
+        WHERE deleted_at IS NULL
+          AND date_iso BETWEEN :startDateIso AND :endDateIso
+        GROUP BY food_name COLLATE NOCASE
+        ORDER BY log_count DESC, total_kcal DESC, food_name COLLATE NOCASE ASC
+        LIMIT :limit
+        """
+    )
+    fun observeTopFoodsInRange(
+        startDateIso: String,
+        endDateIso: String,
+        limit: Int = 5,
+    ): Flow<List<TopFoodRow>>
+
+    @Query(
+        """
+        SELECT DISTINCT date_iso
+        FROM food_logs
+        WHERE deleted_at IS NULL
+          AND date_iso <= :endDateIso
+        ORDER BY date_iso DESC
+        """
+    )
+    fun observeLoggedDatesUpTo(endDateIso: String): Flow<List<String>>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLog(entity: FoodLogEntity): Long

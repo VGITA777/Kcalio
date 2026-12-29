@@ -7,11 +7,16 @@ import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.GoalPlan
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 interface GoalRepository {
     fun observeActiveGoal(dateIso: String): Flow<ActiveGoal?>
+
+    fun observeGoalsUpTo(endDateIso: String): Flow<List<ActiveGoal>> = flowOf(emptyList())
 
     suspend fun getActiveGoal(dateIso: String): ActiveGoal?
 
@@ -28,6 +33,13 @@ class RoomGoalRepository(
     override fun observeActiveGoal(dateIso: String): Flow<ActiveGoal?> {
         val canonicalDate = ValidationGuards.requireCanonicalDateIso(dateIso)
         return goalDao.observeActiveGoal(canonicalDate).map { row -> row?.toDomain() }
+    }
+
+    override fun observeGoalsUpTo(endDateIso: String): Flow<List<ActiveGoal>> {
+        val canonicalEnd = ValidationGuards.requireCanonicalDateIso(endDateIso, "endDateIso")
+        return goalDao.observeGoalsUpTo(canonicalEnd)
+            .map { rows -> rows.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
     }
 
     override suspend fun getActiveGoal(dateIso: String): ActiveGoal? {
