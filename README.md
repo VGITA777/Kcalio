@@ -6,6 +6,7 @@
 
 No accounts. No subscriptions. No ads. Your nutrition data stays on your device.
 
+[![Latest Release](https://img.shields.io/github/v/release/VGITA777/Kcalio?label=Release&logo=github)](https://github.com/VGITA777/Kcalio/releases)
 [![Android 11+](https://img.shields.io/badge/Android-11%2B-3DDC84?logo=android&logoColor=white)](https://github.com/VGITA777/Kcalio)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://github.com/VGITA777/Kcalio)
 [![Offline First](https://img.shields.io/badge/Storage-100%25%20Local-2E6F40)](PRIVACY_POLICY.md)
@@ -39,6 +40,14 @@ Most calorie trackers lock basic tools behind subscriptions, require an account,
 Kcalio has **no developer backend, no sign-up, and no ads**. Everything is stored locally on your device, and any optional Gemini API key is encrypted at rest using Android Keystore + Tink.
 
 Read the full [Privacy Policy](PRIVACY_POLICY.md) for complete details.
+
+---
+
+## Download
+
+Get the latest signed Android APK (along with its SHA-256 checksum) from [GitHub Releases](https://github.com/VGITA777/Kcalio/releases).
+
+**Requirements:** Android 11+ (API 30+).
 
 ---
 
