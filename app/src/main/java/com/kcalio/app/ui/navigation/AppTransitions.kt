@@ -1,8 +1,6 @@
 package com.kcalio.app.ui.navigation
 
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -17,40 +15,42 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.navigationevent.NavigationEvent
 
 /**
- * Material 3 Expressive screen transitions driven strictly by [MotionScheme]
- * (spatial specs for motion/scale, effects specs for opacity; zero `tween()` calls).
+ * Material 3 screen transitions driven strictly by [MotionScheme] spatial specs
+ * (zero `tween()` calls).
+ *
+ * Transitions keep full opacity (`alpha = 1f`) on both full-screen scenes so Skia
+ * executes pure RenderNode matrix transforms without allocating 1080x2400 offscreen
+ * `saveLayer` render targets during navigation. Sliding popped destinations across
+ * the full viewport width also guarantees an exiting screen never lingers invisibly
+ * above the revealed screen's touch targets during rapid back-and-forth navigation.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal object AppTransitions {
 
     /**
      * Hierarchical forward navigation (e.g., Diary -> Catalog, Diary -> Settings,
-     * AiEstimator -> Settings): subtle Shared-Axis X travel with receding depth scale
-     * and high-alpha exit so the root surface never flashes through.
+     * AiEstimator -> Settings): opaque horizontal slide-in over a subtle parallax
+     * receding slide + depth scale on the previous screen.
      */
     fun forwardHierarchy(
         motionScheme: MotionScheme,
         layoutDirection: LayoutDirection,
     ): ContentTransform {
         val dir = horizontalDirectionSign(layoutDirection)
-        val spatialOffset = motionScheme.defaultSpatialSpec<IntOffset>()
-        val spatialScale = motionScheme.defaultSpatialSpec<Float>()
-        val fastEffects = motionScheme.fastEffectsSpec<Float>()
+        val spatialOffset = motionScheme.fastSpatialSpec<IntOffset>()
+        val spatialScale = motionScheme.fastSpatialSpec<Float>()
 
         val enter = slideInHorizontally(
             animationSpec = spatialOffset,
-            initialOffsetX = { fullWidth -> dir * (fullWidth / 4) },
-        ) + fadeIn(animationSpec = fastEffects)
+            initialOffsetX = { fullWidth -> dir * fullWidth },
+        )
 
         val exit = slideOutHorizontally(
             animationSpec = spatialOffset,
-            targetOffsetX = { fullWidth -> -dir * (fullWidth / 8) },
+            targetOffsetX = { fullWidth -> -dir * (fullWidth / 5) },
         ) + scaleOut(
-            targetScale = 0.97f,
+            targetScale = 0.96f,
             animationSpec = spatialScale,
-        ) + fadeOut(
-            animationSpec = fastEffects,
-            targetAlpha = 0.85f,
         )
 
         return (enter togetherWith exit).apply {
@@ -59,33 +59,29 @@ internal object AppTransitions {
     }
 
     /**
-     * Hierarchical back pop: exact reverse of [forwardHierarchy], keeping the popped
-     * screen layered on top as it glides out to reveal the previous destination.
+     * Hierarchical back pop: exact reverse of [forwardHierarchy], sliding the popped
+     * screen completely off-screen while the underlying destination glides back to rest.
      */
     fun popHierarchy(
         motionScheme: MotionScheme,
         layoutDirection: LayoutDirection,
     ): ContentTransform {
         val dir = horizontalDirectionSign(layoutDirection)
-        val spatialOffset = motionScheme.defaultSpatialSpec<IntOffset>()
-        val spatialScale = motionScheme.defaultSpatialSpec<Float>()
-        val fastEffects = motionScheme.fastEffectsSpec<Float>()
+        val spatialOffset = motionScheme.fastSpatialSpec<IntOffset>()
+        val spatialScale = motionScheme.fastSpatialSpec<Float>()
 
         val enter = slideInHorizontally(
             animationSpec = spatialOffset,
-            initialOffsetX = { fullWidth -> -dir * (fullWidth / 8) },
+            initialOffsetX = { fullWidth -> -dir * (fullWidth / 5) },
         ) + scaleIn(
-            initialScale = 0.97f,
+            initialScale = 0.96f,
             animationSpec = spatialScale,
-        ) + fadeIn(
-            animationSpec = fastEffects,
-            initialAlpha = 0.85f,
         )
 
         val exit = slideOutHorizontally(
             animationSpec = spatialOffset,
-            targetOffsetX = { fullWidth -> dir * (fullWidth / 3) },
-        ) + fadeOut(animationSpec = fastEffects)
+            targetOffsetX = { fullWidth -> dir * fullWidth },
+        )
 
         return (enter togetherWith exit).apply {
             targetContentZIndex = -1f
@@ -94,7 +90,8 @@ internal object AppTransitions {
 
     /**
      * Interactive Android predictive back transition that respects the gesture's
-     * starting edge ([NavigationEvent.EDGE_LEFT] vs [NavigationEvent.EDGE_RIGHT]).
+     * starting edge ([NavigationEvent.EDGE_LEFT] vs [NavigationEvent.EDGE_RIGHT])
+     * using transform-only layers (zero offscreen alpha `saveLayer` during drags).
      */
     fun predictivePop(
         motionScheme: MotionScheme,
@@ -104,17 +101,13 @@ internal object AppTransitions {
         val exitDir = predictiveBackExitDirection(swipeEdge, layoutDirection)
         val spatialOffset = motionScheme.defaultSpatialSpec<IntOffset>()
         val spatialScale = motionScheme.defaultSpatialSpec<Float>()
-        val defaultEffects = motionScheme.defaultEffectsSpec<Float>()
 
         val enter = scaleIn(
             initialScale = 0.95f,
             animationSpec = spatialScale,
         ) + slideInHorizontally(
             animationSpec = spatialOffset,
-            initialOffsetX = { fullWidth -> -exitDir * (fullWidth / 12) },
-        ) + fadeIn(
-            animationSpec = defaultEffects,
-            initialAlpha = 0.82f,
+            initialOffsetX = { fullWidth -> -exitDir * (fullWidth / 10) },
         )
 
         val exit = scaleOut(
@@ -122,8 +115,8 @@ internal object AppTransitions {
             animationSpec = spatialScale,
         ) + slideOutHorizontally(
             animationSpec = spatialOffset,
-            targetOffsetX = { fullWidth -> exitDir * (fullWidth / 5) },
-        ) + fadeOut(animationSpec = defaultEffects)
+            targetOffsetX = { fullWidth -> exitDir * fullWidth },
+        )
 
         return (enter togetherWith exit).apply {
             targetContentZIndex = -1f
@@ -131,25 +124,21 @@ internal object AppTransitions {
     }
 
     /**
-     * Vertical Shared-Axis Y enter for focused creation flows opened from the bottom FAB
+     * Opaque vertical slide-up enter for focused creation flows opened from the bottom FAB
      * (such as [Route.AiEstimator]).
      */
     fun modalForward(motionScheme: MotionScheme): ContentTransform {
-        val spatialOffset = motionScheme.defaultSpatialSpec<IntOffset>()
-        val spatialScale = motionScheme.defaultSpatialSpec<Float>()
-        val fastEffects = motionScheme.fastEffectsSpec<Float>()
+        val spatialOffset = motionScheme.fastSpatialSpec<IntOffset>()
+        val spatialScale = motionScheme.fastSpatialSpec<Float>()
 
         val enter = slideInVertically(
             animationSpec = spatialOffset,
-            initialOffsetY = { fullHeight -> fullHeight / 6 },
-        ) + fadeIn(animationSpec = fastEffects)
+            initialOffsetY = { fullHeight -> fullHeight },
+        )
 
         val exit = scaleOut(
-            targetScale = 0.97f,
+            targetScale = 0.96f,
             animationSpec = spatialScale,
-        ) + fadeOut(
-            animationSpec = fastEffects,
-            targetAlpha = 0.85f,
         )
 
         return (enter togetherWith exit).apply {
@@ -158,25 +147,21 @@ internal object AppTransitions {
     }
 
     /**
-     * Vertical Shared-Axis Y dismiss matching [modalForward].
+     * Opaque vertical slide-down dismiss matching [modalForward].
      */
     fun modalPop(motionScheme: MotionScheme): ContentTransform {
-        val spatialOffset = motionScheme.defaultSpatialSpec<IntOffset>()
-        val spatialScale = motionScheme.defaultSpatialSpec<Float>()
-        val fastEffects = motionScheme.fastEffectsSpec<Float>()
+        val spatialOffset = motionScheme.fastSpatialSpec<IntOffset>()
+        val spatialScale = motionScheme.fastSpatialSpec<Float>()
 
         val enter = scaleIn(
-            initialScale = 0.97f,
+            initialScale = 0.96f,
             animationSpec = spatialScale,
-        ) + fadeIn(
-            animationSpec = fastEffects,
-            initialAlpha = 0.85f,
         )
 
         val exit = slideOutVertically(
             animationSpec = spatialOffset,
-            targetOffsetY = { fullHeight -> fullHeight / 5 },
-        ) + fadeOut(animationSpec = fastEffects)
+            targetOffsetY = { fullHeight -> fullHeight },
+        )
 
         return (enter togetherWith exit).apply {
             targetContentZIndex = -1f

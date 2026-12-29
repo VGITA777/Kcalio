@@ -2,14 +2,14 @@ package com.kcalio.app.ui.navigation
 
 import android.content.Context
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -25,11 +25,15 @@ import com.kcalio.app.ui.ai.AiEstimatorScreen
 import com.kcalio.app.ui.ai.AiEstimatorViewModel
 import com.kcalio.app.ui.catalog.CatalogSearchScreen
 import com.kcalio.app.ui.catalog.CatalogViewModel
+import com.kcalio.app.ui.catalog.ProvideCatalogRowResources
 import com.kcalio.app.ui.diary.DiaryScreen
 import com.kcalio.app.ui.diary.DiaryViewModel
 import com.kcalio.app.ui.diary.ProvideDiaryRowResources
 import com.kcalio.app.ui.settings.SettingsScreen
 import com.kcalio.app.ui.settings.SettingsViewModel
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val NavMotionScheme: MotionScheme = MotionScheme.standard()
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -40,101 +44,106 @@ fun AppNavDisplay(
     networkMonitor: NetworkMonitor = dependencies.networkMonitor,
     consumePendingRestoreMessage: () -> String? = { null },
 ) {
-    val motionScheme = MaterialTheme.motionScheme
     val layoutDirection = LocalLayoutDirection.current
 
-    key(databaseGeneration) {
-        val backStack = if (databaseGeneration > 0L) {
-            rememberNavBackStack(Route.Diary, Route.Settings)
-        } else {
-            rememberNavBackStack(Route.Diary)
-        }
-        val appContext = LocalContext.current.applicationContext
-        val viewModelStoreProvider = rememberViewModelStoreProvider(
-            key = "kcalio_nav_gen_$databaseGeneration",
-        )
-
-        NavDisplay(
-            backStack = backStack,
-            onBack = { backStack.popSafely() },
-            entryDecorators = listOf(
-                rememberSaveableStateHolderNavEntryDecorator(),
-                rememberViewModelStoreNavEntryDecorator(viewModelStoreProvider),
-            ),
-            transitionSpec = {
-                AppTransitions.forwardHierarchy(motionScheme, layoutDirection)
-            },
-            popTransitionSpec = {
-                AppTransitions.popHierarchy(motionScheme, layoutDirection)
-            },
-            predictivePopTransitionSpec = { swipeEdge ->
-                AppTransitions.predictivePop(motionScheme, layoutDirection, swipeEdge)
-            },
-            entryProvider = entryProvider {
-                entry<Route.Diary> {
-                    DiaryRoute(
-                        dependencies = dependencies,
-                        onOpenCatalog = { dateIso, mealSlot ->
-                            backStack.pushDistinct(
-                                Route.Catalog(
-                                    targetDateIso = dateIso,
-                                    initialMealSlotName = mealSlot?.name,
-                                ),
-                            )
-                        },
-                        onOpenAiEstimator = { dateIso, mealSlot ->
-                            backStack.pushDistinct(
-                                Route.AiEstimator(
-                                    targetDateIso = dateIso,
-                                    initialMealSlotName = mealSlot?.name,
-                                ),
-                            )
-                        },
-                        onOpenSettings = {
-                            backStack.pushDistinct(Route.Settings)
-                        },
-                    )
+    // Hoist shared screen row resources above NavDisplay so painters, MaterialShapes,
+    // TextStyles, and SpanStyles survive across Diary <-> Catalog <-> Settings hops.
+    ProvideDiaryRowResources {
+        ProvideCatalogRowResources {
+            key(databaseGeneration) {
+                val backStack = if (databaseGeneration > 0L) {
+                    rememberNavBackStack(Route.Diary, Route.Settings)
+                } else {
+                    rememberNavBackStack(Route.Diary)
                 }
+                val appContext = LocalContext.current.applicationContext
+                val viewModelStoreProvider = rememberViewModelStoreProvider(
+                    key = "kcalio_nav_gen_$databaseGeneration",
+                )
 
-                entry<Route.Catalog> { route ->
-                    CatalogRoute(
-                        route = route,
-                        dependencies = dependencies,
-                        onNavigateBack = { backStack.popSafely(route) },
-                    )
-                }
-
-                entry<Route.AiEstimator>(
-                    metadata = NavDisplay.transitionSpec {
-                        AppTransitions.modalForward(motionScheme)
-                    } + NavDisplay.popTransitionSpec {
-                        AppTransitions.modalPop(motionScheme)
-                    } + NavDisplay.predictivePopTransitionSpec { swipeEdge ->
-                        AppTransitions.predictivePop(motionScheme, layoutDirection, swipeEdge)
+                NavDisplay(
+                    backStack = backStack,
+                    onBack = { backStack.popSafely() },
+                    entryDecorators = listOf(
+                        rememberSaveableStateHolderNavEntryDecorator(),
+                        rememberViewModelStoreNavEntryDecorator(viewModelStoreProvider),
+                    ),
+                    transitionSpec = {
+                        AppTransitions.forwardHierarchy(NavMotionScheme, layoutDirection)
                     },
-                ) { route ->
-                    AiEstimatorRoute(
-                        route = route,
-                        dependencies = dependencies,
-                        appContext = appContext,
-                        geminiNanoClient = geminiNanoClient,
-                        networkMonitor = networkMonitor,
-                        onNavigateBack = { backStack.popSafely(route) },
-                        onOpenSettings = { backStack.pushDistinct(Route.Settings) },
-                    )
-                }
+                    popTransitionSpec = {
+                        AppTransitions.popHierarchy(NavMotionScheme, layoutDirection)
+                    },
+                    predictivePopTransitionSpec = { swipeEdge ->
+                        AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
+                    },
+                    entryProvider = entryProvider {
+                        entry<Route.Diary> {
+                            DiaryRoute(
+                                dependencies = dependencies,
+                                onOpenCatalog = { dateIso, mealSlot ->
+                                    backStack.pushDistinct(
+                                        Route.Catalog(
+                                            targetDateIso = dateIso,
+                                            initialMealSlotName = mealSlot?.name,
+                                        ),
+                                    )
+                                },
+                                onOpenAiEstimator = { dateIso, mealSlot ->
+                                    backStack.pushDistinct(
+                                        Route.AiEstimator(
+                                            targetDateIso = dateIso,
+                                            initialMealSlotName = mealSlot?.name,
+                                        ),
+                                    )
+                                },
+                                onOpenSettings = {
+                                    backStack.pushDistinct(Route.Settings)
+                                },
+                            )
+                        }
 
-                entry<Route.Settings> {
-                    SettingsRoute(
-                        databaseGeneration = databaseGeneration,
-                        dependencies = dependencies,
-                        geminiNanoClient = geminiNanoClient,
-                        consumePendingRestoreMessage = consumePendingRestoreMessage,
-                        onNavigateBack = { backStack.popSafely(Route.Settings) },
-                    )
-                }
-            },
-        )
+                        entry<Route.Catalog> { route ->
+                            CatalogRoute(
+                                route = route,
+                                dependencies = dependencies,
+                                onNavigateBack = { backStack.popSafely(route) },
+                            )
+                        }
+
+                        entry<Route.AiEstimator>(
+                            metadata = NavDisplay.transitionSpec {
+                                AppTransitions.modalForward(NavMotionScheme)
+                            } + NavDisplay.popTransitionSpec {
+                                AppTransitions.modalPop(NavMotionScheme)
+                            } + NavDisplay.predictivePopTransitionSpec { swipeEdge ->
+                                AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
+                            },
+                        ) { route ->
+                            AiEstimatorRoute(
+                                route = route,
+                                dependencies = dependencies,
+                                appContext = appContext,
+                                geminiNanoClient = geminiNanoClient,
+                                networkMonitor = networkMonitor,
+                                onNavigateBack = { backStack.popSafely(route) },
+                                onOpenSettings = { backStack.pushDistinct(Route.Settings) },
+                            )
+                        }
+
+                        entry<Route.Settings> {
+                            SettingsRoute(
+                                databaseGeneration = databaseGeneration,
+                                dependencies = dependencies,
+                                geminiNanoClient = geminiNanoClient,
+                                consumePendingRestoreMessage = consumePendingRestoreMessage,
+                                onNavigateBack = { backStack.popSafely(Route.Settings) },
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -156,14 +165,12 @@ private fun DiaryRoute(
         )
     }
     val diaryViewModel: DiaryViewModel = viewModel(factory = factory)
-    ProvideDiaryRowResources {
-        DiaryRouteContent(
-            diaryViewModel = diaryViewModel,
-            onOpenCatalog = onOpenCatalog,
-            onOpenAiEstimator = onOpenAiEstimator,
-            onOpenSettings = onOpenSettings,
-        )
-    }
+    DiaryRouteContent(
+        diaryViewModel = diaryViewModel,
+        onOpenCatalog = onOpenCatalog,
+        onOpenAiEstimator = onOpenAiEstimator,
+        onOpenSettings = onOpenSettings,
+    )
 }
 
 @Composable
@@ -173,7 +180,7 @@ private fun DiaryRouteContent(
     onOpenAiEstimator: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val uiState by diaryViewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by diaryViewModel.uiState.collectAsState()
 
     DiaryScreen(
         uiState = uiState,
@@ -228,7 +235,7 @@ private fun CatalogRoute(
         )
     }
     val catalogViewModel: CatalogViewModel = viewModel(factory = factory)
-    val uiState by catalogViewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by catalogViewModel.uiState.collectAsState()
 
     CatalogSearchScreen(
         uiState = uiState,
@@ -289,7 +296,7 @@ private fun AiEstimatorRoute(
         )
     }
     val aiEstimatorViewModel: AiEstimatorViewModel = viewModel(factory = factory)
-    val uiState by aiEstimatorViewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by aiEstimatorViewModel.uiState.collectAsState()
 
     AiEstimatorScreen(
         uiState = uiState,
@@ -348,7 +355,7 @@ private fun SettingsRoute(
         )
     }
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
-    val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by settingsViewModel.uiState.collectAsState()
 
     SettingsScreen(
         uiState = uiState,

@@ -48,6 +48,27 @@ class AppTransitionsTest {
     }
 
     @Test
+    fun standardMotionSchemeTransitions_preserveZIndexOrderingForRapidNavigation() {
+        val scheme = MotionScheme.standard()
+
+        val forward = AppTransitions.forwardHierarchy(scheme, LayoutDirection.Ltr)
+        val pop = AppTransitions.popHierarchy(scheme, LayoutDirection.Ltr)
+        val forwardRtl = AppTransitions.forwardHierarchy(scheme, LayoutDirection.Rtl)
+        val popRtl = AppTransitions.popHierarchy(scheme, LayoutDirection.Rtl)
+        val predictive = AppTransitions.predictivePop(scheme, LayoutDirection.Ltr, NavigationEvent.EDGE_LEFT)
+        val modalIn = AppTransitions.modalForward(scheme)
+        val modalOut = AppTransitions.modalPop(scheme)
+
+        assertEquals(1f, forward.targetContentZIndex, 0.001f)
+        assertEquals(-1f, pop.targetContentZIndex, 0.001f)
+        assertEquals(1f, forwardRtl.targetContentZIndex, 0.001f)
+        assertEquals(-1f, popRtl.targetContentZIndex, 0.001f)
+        assertEquals(-1f, predictive.targetContentZIndex, 0.001f)
+        assertEquals(1f, modalIn.targetContentZIndex, 0.001f)
+        assertEquals(-1f, modalOut.targetContentZIndex, 0.001f)
+    }
+
+    @Test
     fun backStackGuards_preventDuplicatePushesAndAccidentalRootOrStalePops() {
         val stack = mutableListOf<Route>(Route.Diary)
 
