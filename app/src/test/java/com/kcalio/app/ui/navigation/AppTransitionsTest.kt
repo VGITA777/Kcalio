@@ -99,6 +99,31 @@ class AppTransitionsTest {
     }
 
     @Test
+    fun privacyPolicyRoute_pushesDistinctFromSettingsAndPopsCleanlyBackToSettings() {
+        val state = createNavigationState()
+        val navigator = AppNavigator(state)
+
+        assertTrue(navigator.pushDistinct(Route.Settings))
+        assertTrue(navigator.pushDistinct(Route.PrivacyPolicy))
+        assertFalse(navigator.pushDistinct(Route.PrivacyPolicy))
+        assertEquals(Route.PrivacyPolicy, navigator.currentTopRoute)
+        assertFalse(navigator.isTopLevelRoute)
+
+        // Stale pop for Settings must not dismiss PrivacyPolicy
+        assertFalse(navigator.popSafely(Route.Settings))
+        assertEquals(Route.PrivacyPolicy, navigator.currentTopRoute)
+
+        // Pop PrivacyPolicy -> returns to Settings
+        assertTrue(navigator.popSafely(Route.PrivacyPolicy))
+        assertEquals(Route.Settings, navigator.currentTopRoute)
+
+        // Pop Settings -> returns to Diary root
+        assertTrue(navigator.popSafely(Route.Settings))
+        assertEquals(Route.Diary, navigator.currentTopRoute)
+        assertTrue(navigator.isTopLevelRoute)
+    }
+
+    @Test
     fun topLevelSwitch_constructsFlatCrossfadeForExpressiveAndStandardSchemes() {
         val expressiveSwitch = AppTransitions.topLevelSwitch(MotionScheme.expressive())
         val standardSwitch = AppTransitions.topLevelSwitch(MotionScheme.standard())

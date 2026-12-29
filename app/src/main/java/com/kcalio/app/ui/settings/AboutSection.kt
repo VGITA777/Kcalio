@@ -48,6 +48,7 @@ import com.kcalio.app.ui.theme.KcalioTheme
 internal fun AboutSection(
     opensInBrowserLabel: String,
     onOpenGithubRepo: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier,
     appVersionName: String = BuildConfig.VERSION_NAME,
     showHeader: Boolean = true,
@@ -148,6 +149,29 @@ internal fun AboutSection(
                 }
             }
         }
+
+        SettingsSegmentedRow(
+            title = stringResource(R.string.settings_about_privacy_policy_title),
+            supportingText = stringResource(R.string.settings_about_privacy_policy_summary),
+            onClick = onOpenPrivacyPolicy,
+            index = 0,
+            count = 1,
+            leadingContent = {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_privacy_tip),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            },
+        )
     }
 }
 
@@ -159,6 +183,7 @@ private fun AboutSectionLightSagePreview() {
             AboutSection(
                 opensInBrowserLabel = "Opens in browser",
                 onOpenGithubRepo = {},
+                onOpenPrivacyPolicy = {},
                 appVersionName = "1.0",
                 modifier = Modifier.padding(16.dp),
             )
@@ -174,6 +199,7 @@ private fun AboutSectionDarkSagePreview() {
             AboutSection(
                 opensInBrowserLabel = "Opens in browser",
                 onOpenGithubRepo = {},
+                onOpenPrivacyPolicy = {},
                 appVersionName = "1.0",
                 modifier = Modifier.padding(16.dp),
             )
@@ -189,6 +215,7 @@ private fun AboutSectionLightTerracottaPreview() {
             AboutSection(
                 opensInBrowserLabel = "Opens in browser",
                 onOpenGithubRepo = {},
+                onOpenPrivacyPolicy = {},
                 appVersionName = "1.0",
                 modifier = Modifier.padding(16.dp),
             )
@@ -204,6 +231,7 @@ private fun AboutSectionLargeFontPreview() {
             AboutSection(
                 opensInBrowserLabel = "Opens in browser",
                 onOpenGithubRepo = {},
+                onOpenPrivacyPolicy = {},
                 appVersionName = "1.0",
                 modifier = Modifier.padding(16.dp),
             )

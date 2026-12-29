@@ -218,6 +218,7 @@ fun SettingsScreen(
     onDismissGoalFeedback: () -> Unit = {},
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     onSelectColorPalette: (AppColorPalette) -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
     onOpenExternalUrl: ((String) -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
 ) {
@@ -438,6 +439,7 @@ fun SettingsScreen(
                         AboutSection(
                             opensInBrowserLabel = opensInBrowserLabel,
                             onOpenGithubRepo = onOpenGithubRepo,
+                            onOpenPrivacyPolicy = onOpenPrivacyPolicy,
                         )
 
                         Spacer(modifier = Modifier.height(16.dp))
@@ -593,6 +595,7 @@ fun SettingsScreen(
                             AboutSection(
                                 opensInBrowserLabel = opensInBrowserLabel,
                                 onOpenGithubRepo = onOpenGithubRepo,
+                                onOpenPrivacyPolicy = onOpenPrivacyPolicy,
                                 modifier = sectionModifier,
                             )
 
@@ -2089,6 +2092,7 @@ private fun SettingsScreenLightLowerPreview() {
                 AboutSection(
                     opensInBrowserLabel = "Opens in browser",
                     onOpenGithubRepo = {},
+                    onOpenPrivacyPolicy = {},
                     appVersionName = "1.0",
                 )
             }

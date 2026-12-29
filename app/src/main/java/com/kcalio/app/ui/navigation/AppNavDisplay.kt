@@ -37,6 +37,7 @@ import com.kcalio.app.ui.catalog.ProvideCatalogRowResources
 import com.kcalio.app.ui.diary.DiaryScreen
 import com.kcalio.app.ui.diary.DiaryViewModel
 import com.kcalio.app.ui.diary.ProvideDiaryRowResources
+import com.kcalio.app.ui.settings.PrivacyPolicyScreen
 import com.kcalio.app.ui.settings.SettingsCategory
 import com.kcalio.app.ui.settings.SettingsScreen
 import com.kcalio.app.ui.settings.SettingsViewModel
@@ -277,6 +278,15 @@ fun AppNavDisplay(
                                     consumePendingRestoreMessage = consumePendingRestoreMessage,
                                     initialCategory = initialSettingsCategory,
                                     onNavigateBack = { navigator.popSafely(Route.Settings) },
+                                    onOpenPrivacyPolicy = {
+                                        navigator.pushDistinct(Route.PrivacyPolicy)
+                                    },
+                                )
+                            }
+
+                            entry<Route.PrivacyPolicy> {
+                                PrivacyPolicyScreen(
+                                    onNavigateBack = { navigator.popSafely(Route.PrivacyPolicy) },
                                 )
                             }
                         },
@@ -590,6 +600,7 @@ private fun SettingsRoute(
     consumePendingRestoreMessage: () -> String?,
     initialCategory: SettingsCategory?,
     onNavigateBack: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
 ) {
     val initialStatusMessage = remember(databaseGeneration) {
         consumePendingRestoreMessage()
@@ -637,6 +648,7 @@ private fun SettingsRoute(
         onDismissGoalFeedback = settingsViewModel::dismissGoalFeedback,
         onSelectThemeMode = settingsViewModel::setThemeMode,
         onSelectColorPalette = settingsViewModel::setColorPalette,
+        onOpenPrivacyPolicy = onOpenPrivacyPolicy,
         initialCategory = initialCategory,
     )
 }

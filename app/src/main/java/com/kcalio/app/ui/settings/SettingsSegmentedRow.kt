@@ -167,6 +167,7 @@ internal fun SettingsExternalLinkRow(
     opensInBrowserLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    supportingLabel: String? = null,
 ) {
     val shape = SettingsSegmentedSingleShape
     Row(
@@ -208,6 +209,13 @@ internal fun SettingsExternalLinkRow(
                 style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.onSurface,
             )
+            if (!supportingLabel.isNullOrBlank()) {
+                Text(
+                    text = supportingLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 text = urlLabel,
                 style = DataNumeralSmallStyle,
