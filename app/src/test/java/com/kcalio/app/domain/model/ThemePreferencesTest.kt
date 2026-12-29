@@ -14,7 +14,8 @@ import com.kcalio.app.ui.theme.resolveKcalioColorScheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -137,7 +138,7 @@ class ThemePreferencesTest {
                 store.getThemePreferences(),
             )
         } finally {
-            prefsScope.cancel()
+            prefsScope.coroutineContext.job.cancelAndJoin()
         }
     }
 }

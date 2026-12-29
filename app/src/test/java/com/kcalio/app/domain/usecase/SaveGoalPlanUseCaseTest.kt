@@ -25,9 +25,10 @@ import com.kcalio.app.domain.model.WeightRollingAverage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -114,7 +115,7 @@ class SaveGoalPlanUseCaseTest {
                 prefsStore.getProfilePreferences(),
             )
         } finally {
-            dataStoreScope.cancel()
+            dataStoreScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -193,7 +194,7 @@ class SaveGoalPlanUseCaseTest {
                 prefsStore.getProfilePreferences(),
             )
         } finally {
-            dataStoreScope.cancel()
+            dataStoreScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -241,7 +242,7 @@ class SaveGoalPlanUseCaseTest {
             assertNull(weightRepo.getLatestWeightAsOf("2026-09-01"))
             assertEquals(UserProfilePreferences(), prefsStore.getProfilePreferences())
         } finally {
-            dataStoreScope.cancel()
+            dataStoreScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -311,7 +312,7 @@ class SaveGoalPlanUseCaseTest {
             assertEquals(63.0, weightRepo.getLatestWeightAsOf("2026-08-10")!!.weightKg, 1e-9)
             assertEquals(ActivityLevel.MODERATE, prefsStore.getProfilePreferences().activityLevel)
         } finally {
-            dataStoreScope.cancel()
+            dataStoreScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -431,7 +432,7 @@ class SaveGoalPlanUseCaseTest {
             assertEquals(UserProfilePreferences(), prefsStore.getProfilePreferences())
             assertNull(RoomWeightRepository(db).getLatestWeightAsOf("2026-09-06"))
         } finally {
-            dataStoreScope.cancel()
+            dataStoreScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }
@@ -522,7 +523,7 @@ class SaveGoalPlanUseCaseTest {
                 toggleablePrefsStore.getProfilePreferences(),
             )
         } finally {
-            dataStoreScope.cancel()
+            dataStoreScope.coroutineContext.job.cancelAndJoin()
             db.close()
         }
     }

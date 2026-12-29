@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -15,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.Locales
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.text.intl.LocaleList as ComposeLocaleList
 import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -81,15 +85,13 @@ class LocalizationAndPluralsInstrumentedTest {
     @Test
     fun diaryWeekStripRendersLocalizedDates() = withPinnedLocale(Locale.US) {
         val sampleDate = LocalDate.of(2026, 12, 28)
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                DiaryWeekStrip(
-                    selectedDate = sampleDate,
-                    todayDate = sampleDate,
-                    loggedDaySummaries = emptyMap(),
-                    onSelectDate = {},
-                )
-            }
+        setLocalizedContent {
+            DiaryWeekStrip(
+                selectedDate = sampleDate,
+                todayDate = sampleDate,
+                loggedDaySummaries = emptyMap(),
+                onSelectDate = {},
+            )
         }
 
         composeRule.onAllNodesWithContentDescription(
@@ -105,15 +107,13 @@ class LocalizationAndPluralsInstrumentedTest {
     @Test
     fun diaryDateHistoryContentRendersLocalizedDates() = withPinnedLocale(Locale.US) {
         val sampleDate = LocalDate.of(2026, 12, 28)
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                DiaryDateHistoryContent(
-                    selectedDate = sampleDate,
-                    todayDate = sampleDate,
-                    loggedDaySummaries = emptyMap(),
-                    onSelectDate = {},
-                )
-            }
+        setLocalizedContent {
+            DiaryDateHistoryContent(
+                selectedDate = sampleDate,
+                todayDate = sampleDate,
+                loggedDaySummaries = emptyMap(),
+                onSelectDate = {},
+            )
         }
 
         composeRule.onNodeWithText("December 2026").assertIsDisplayed()
@@ -127,18 +127,16 @@ class LocalizationAndPluralsInstrumentedTest {
     fun weightLogSheetRendersLocalizedDateAndSavesSelectedWeight() = withPinnedLocale(Locale.US) {
         val sampleDate = LocalDate.of(2026, 12, 28)
         var savedWeight: Double? = null
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                WeightLogContent(
-                    selectedDate = sampleDate,
-                    selectedDateWeight = null,
-                    latestWeightAsOfDate = null,
-                    sevenDayWeightAverage = null,
-                    onDismiss = {},
-                    onSave = { savedWeight = it },
-                    onDelete = {},
-                )
-            }
+        setLocalizedContent {
+            WeightLogContent(
+                selectedDate = sampleDate,
+                selectedDateWeight = null,
+                latestWeightAsOfDate = null,
+                sevenDayWeightAverage = null,
+                onDismiss = {},
+                onSave = { savedWeight = it },
+                onDelete = {},
+            )
         }
 
         composeRule.onNodeWithText("Mon, Dec 28").assertIsDisplayed()
@@ -163,27 +161,25 @@ class LocalizationAndPluralsInstrumentedTest {
             carbsPer100g = 28.0,
             fatPer100g = 0.3,
         )
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                var isFav by remember { mutableStateOf(false) }
-                CatalogPortionContent(
-                    item = sampleFood.copy(isFavorite = isFav),
-                    targetDate = sampleDate,
-                    initialMealSlot = MealSlot.LUNCH,
-                    showDismissAction = true,
-                    pinFooterBar = true,
-                    onToggleFavorite = { clicked ->
-                        val next = !clicked.isFavorite
-                        isFav = next
-                        toggledFavorite = next
-                    },
-                    onEditCustomFood = null,
-                    onSoftDeleteCustomFood = null,
-                    onHardDeleteCustomFood = null,
-                    onLogFood = { item, _, _, _, _, _ -> loggedItem = item },
-                    onDismiss = {},
-                )
-            }
+        setLocalizedContent {
+            var isFav by remember { mutableStateOf(false) }
+            CatalogPortionContent(
+                item = sampleFood.copy(isFavorite = isFav),
+                targetDate = sampleDate,
+                initialMealSlot = MealSlot.LUNCH,
+                showDismissAction = true,
+                pinFooterBar = true,
+                onToggleFavorite = { clicked ->
+                    val next = !clicked.isFavorite
+                    isFav = next
+                    toggledFavorite = next
+                },
+                onEditCustomFood = null,
+                onSoftDeleteCustomFood = null,
+                onHardDeleteCustomFood = null,
+                onLogFood = { item, _, _, _, _, _ -> loggedItem = item },
+                onDismiss = {},
+            )
         }
 
         composeRule.onNodeWithText("Mon, Dec 28").assertIsDisplayed()
@@ -235,40 +231,38 @@ class LocalizationAndPluralsInstrumentedTest {
             goalDirection = null,
         )
 
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                val palette = rememberChartPalette()
-                val statsResources = rememberStatisticsScreenResources(chartPalette = palette)
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    DateRangeStepper(
-                        startDateIso = "2026-12-22",
-                        endDateIso = "2026-12-28",
-                        canStepForward = false,
-                        windowOffset = 0,
-                        onPreviousWindow = {},
-                        onNextWindow = {},
-                        onResetToCurrentWindow = {},
-                        resources = statsResources,
-                    )
-                    CalorieBarChart(
-                        buckets = singleBucket,
-                        palette = palette,
-                        onOpenDiaryDate = {},
-                    )
-                    MacroStackedBarChart(
-                        buckets = singleBucket,
-                        palette = palette,
-                    )
-                    MealDistributionChart(
-                        mealBreakdown = mealItems,
-                        palette = palette,
-                    )
-                    WeightTrendChart(
-                        weightTrend = weightSummary,
-                        palette = palette,
-                        onLogWeight = {},
-                    )
-                }
+        setLocalizedContent {
+            val palette = rememberChartPalette()
+            val statsResources = rememberStatisticsScreenResources(chartPalette = palette)
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                DateRangeStepper(
+                    startDateIso = "2026-12-22",
+                    endDateIso = "2026-12-28",
+                    canStepForward = false,
+                    windowOffset = 0,
+                    onPreviousWindow = {},
+                    onNextWindow = {},
+                    onResetToCurrentWindow = {},
+                    resources = statsResources,
+                )
+                CalorieBarChart(
+                    buckets = singleBucket,
+                    palette = palette,
+                    onOpenDiaryDate = {},
+                )
+                MacroStackedBarChart(
+                    buckets = singleBucket,
+                    palette = palette,
+                )
+                MealDistributionChart(
+                    mealBreakdown = mealItems,
+                    palette = palette,
+                )
+                WeightTrendChart(
+                    weightTrend = weightSummary,
+                    palette = palette,
+                    onLogWeight = {},
+                )
             }
         }
 
@@ -307,14 +301,12 @@ class LocalizationAndPluralsInstrumentedTest {
             ),
         )
 
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                CalorieBarChart(
-                    buckets = weeklyBuckets,
-                    palette = rememberChartPalette(),
-                    onOpenDiaryDate = {},
-                )
-            }
+        setLocalizedContent {
+            CalorieBarChart(
+                buckets = weeklyBuckets,
+                palette = rememberChartPalette(),
+                onOpenDiaryDate = {},
+            )
         }
 
         composeRule.onNodeWithContentDescription(
@@ -348,17 +340,15 @@ class LocalizationAndPluralsInstrumentedTest {
             activityLevel = ActivityLevel.MODERATE,
         )
 
-        composeRule.setContent {
-            KcalioTheme(dynamicColor = false) {
-                GoalCalculatorContent(
-                    activeGoal = aggressiveGoal,
-                    profilePreferences = profile,
-                    latestWeightKg = 75.0,
-                    todayDate = today,
-                    onDismiss = {},
-                    onSave = { savedInput = it },
-                )
-            }
+        setLocalizedContent {
+            GoalCalculatorContent(
+                activeGoal = aggressiveGoal,
+                profilePreferences = profile,
+                latestWeightKg = 75.0,
+                todayDate = today,
+                onDismiss = {},
+                onSave = { savedInput = it },
+            )
         }
 
         // Rapid weight loss (5 kg in 4 weeks = 1.25 kg/wk) triggers suggested weeks CTA
@@ -406,37 +396,35 @@ class LocalizationAndPluralsInstrumentedTest {
             exif.saveAttributes()
 
             val sampleDate = LocalDate.of(2026, 12, 28)
-            composeRule.setContent {
-                KcalioTheme(dynamicColor = false) {
-                    AiEstimatorScreen(
-                        uiState = AiEstimatorUiState(
-                            targetDate = sampleDate,
-                            mealSlot = MealSlot.LUNCH,
-                            attachedImageUri = Uri.fromFile(jpegFile).toString(),
-                        ),
-                        onNavigateBack = {},
-                        onOpenSettings = {},
-                        onPromptTextChange = {},
-                        onSelectMealSlot = {},
-                        onPhotoPicked = {},
-                        onPrepareCameraCapture = {},
-                        onCameraCaptureResult = {},
-                        onRemoveAttachedImage = {},
-                        onEstimateMeal = {},
-                        onOpenReviewSheet = {},
-                        onDismissReviewSheet = {},
-                        onToggleItemIncluded = { _, _ -> },
-                        onUpdateItemName = { _, _ -> },
-                        onUpdateItemGrams = { _, _ -> },
-                        onUpdateItemNutrition = { _, _, _, _, _ -> },
-                        onUpdateItemAssumptions = { _, _ -> },
-                        onUpdateItemConfidence = { _, _ -> },
-                        onToggleSaveToMyFoods = { _, _ -> },
-                        onConfirmAndLog = {},
-                        onConsumeConfirmedNavigationEvent = {},
-                        onConfirmedLogged = {},
-                    )
-                }
+            setLocalizedContent {
+                AiEstimatorScreen(
+                    uiState = AiEstimatorUiState(
+                        targetDate = sampleDate,
+                        mealSlot = MealSlot.LUNCH,
+                        attachedImageUri = Uri.fromFile(jpegFile).toString(),
+                    ),
+                    onNavigateBack = {},
+                    onOpenSettings = {},
+                    onPromptTextChange = {},
+                    onSelectMealSlot = {},
+                    onPhotoPicked = {},
+                    onPrepareCameraCapture = {},
+                    onCameraCaptureResult = {},
+                    onRemoveAttachedImage = {},
+                    onEstimateMeal = {},
+                    onOpenReviewSheet = {},
+                    onDismissReviewSheet = {},
+                    onToggleItemIncluded = { _, _ -> },
+                    onUpdateItemName = { _, _ -> },
+                    onUpdateItemGrams = { _, _ -> },
+                    onUpdateItemNutrition = { _, _, _, _, _ -> },
+                    onUpdateItemAssumptions = { _, _ -> },
+                    onUpdateItemConfidence = { _, _ -> },
+                    onToggleSaveToMyFoods = { _, _ -> },
+                    onConfirmAndLog = {},
+                    onConsumeConfirmedNavigationEvent = {},
+                    onConfirmedLogged = {},
+                )
             }
 
             composeRule.onNodeWithText("Mon, Dec 28 · Lunch").assertIsDisplayed()
@@ -473,30 +461,28 @@ class LocalizationAndPluralsInstrumentedTest {
             ),
         )
 
-        composeRule.setContent {
+        setLocalizedContent {
             var items by remember { mutableStateOf(initialItems) }
-            KcalioTheme(dynamicColor = false) {
-                AiReviewConfirmSheetContent(
-                    targetDate = sampleDate,
-                    selectedMealSlot = MealSlot.DINNER,
-                    items = items,
-                    isConfirming = false,
-                    confirmError = null,
-                    onSelectMealSlot = {},
-                    onToggleIncluded = { id, included ->
-                        toggledEvent = id to included
-                        items = items.map { if (it.localId == id) it.copy(included = included) else it }
-                    },
-                    onUpdateName = { _, _ -> },
-                    onUpdateGrams = { _, _ -> },
-                    onUpdateNutrition = { _, _, _, _, _ -> },
-                    onUpdateAssumptions = { _, _ -> },
-                    onUpdateConfidence = { _, _ -> },
-                    onToggleSaveToMyFoods = { _, _ -> },
-                    onConfirm = { confirmedCount += 1 },
-                    onDismiss = {},
-                )
-            }
+            AiReviewConfirmSheetContent(
+                targetDate = sampleDate,
+                selectedMealSlot = MealSlot.DINNER,
+                items = items,
+                isConfirming = false,
+                confirmError = null,
+                onSelectMealSlot = {},
+                onToggleIncluded = { id, included ->
+                    toggledEvent = id to included
+                    items = items.map { if (it.localId == id) it.copy(included = included) else it }
+                },
+                onUpdateName = { _, _ -> },
+                onUpdateGrams = { _, _ -> },
+                onUpdateNutrition = { _, _, _, _, _ -> },
+                onUpdateAssumptions = { _, _ -> },
+                onUpdateConfidence = { _, _ -> },
+                onToggleSaveToMyFoods = { _, _ -> },
+                onConfirm = { confirmedCount += 1 },
+                onDismiss = {},
+            )
         }
 
         composeRule.onNodeWithText("Mon, Dec 28").assertIsDisplayed()
@@ -520,13 +506,29 @@ class LocalizationAndPluralsInstrumentedTest {
         assertEquals(1, confirmedCount)
     }
 
-    private fun withPinnedLocale(locale: Locale, block: () -> Unit) {
+    private fun withPinnedLocale(locale: Locale, block: PinnedLocaleScope.() -> Unit) {
         val original = Locale.getDefault()
         Locale.setDefault(locale)
         try {
-            block()
+            PinnedLocaleScope(locale).block()
         } finally {
             Locale.setDefault(original)
+        }
+    }
+
+    private inner class PinnedLocaleScope(private val locale: Locale) {
+        fun setLocalizedContent(content: @Composable () -> Unit) {
+            composeRule.setContent {
+                DeviceConfigurationOverride(
+                    DeviceConfigurationOverride.Locales(
+                        ComposeLocaleList(locale.toLanguageTag()),
+                    ),
+                ) {
+                    KcalioTheme(dynamicColor = false) {
+                        content()
+                    }
+                }
+            }
         }
     }
 }
