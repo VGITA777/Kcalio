@@ -73,4 +73,25 @@
 
     <string name="goal_mode_badge_timeframe">Timeframe plan</string>
     <string name="goal_mode_badge_manual">Manual target</string>
+
+    <string name="goal_formula_section_heading">How your goal is calculated</string>
+    <string name="goal_formula_badge_mifflin">Mifflin-St Jeor</string>
+    <string name="goal_formula_badge_manual_preset">Macro split</string>
+    <string name="goal_formula_badge_manual_custom">Custom macros</string>
+    <string name="goal_formula_toggle_title">Goal computation formula</string>
+    <string name="goal_formula_toggle_summary_timeframe">Mifflin-St Jeor BMR, TDEE &amp; macro equations</string>
+    <string name="goal_formula_toggle_summary_manual">Daily calorie target &amp; macro split equations</string>
+    <string name="goal_formula_step_bmr_title">Basal metabolic rate</string>
+    <string name="goal_formula_step_tdee_title">Maintenance calories</string>
+    <string name="goal_formula_step_target_title">Daily calorie target</string>
+    <string name="goal_formula_step_macros_title">Daily macro targets</string>
+    <string name="goal_formula_step_manual_target_title">Daily calorie budget</string>
+    <string name="goal_formula_step_manual_macros_title">Macro gram targets</string>
+    <string name="goal_formula_step_legend_title">Variables &amp; constants</string>
+    <string name="goal_formula_case_male">if male</string>
+    <string name="goal_formula_case_female">if female</string>
+    <string name="goal_formula_manual_budget_note">User-specified daily calorie intake target</string>
+    <string name="goal_formula_custom_macros_note">Custom gram overrides (total macro energy)</string>
+    <string name="goal_formula_guardrails_note">Safety checks warn below 1,500 kcal (male) or 1,200 kcal (female), or above 1.0 kg/wk loss.</string>
+    <string name="goal_formula_energy_densities_note">Energy densities: 4 kcal/g protein, 4 kcal/g carbs, 9 kcal/g fat.</string>
 </resources>

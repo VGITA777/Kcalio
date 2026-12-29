@@ -151,6 +151,11 @@ private val ActivityLevelDescriptors = arrayOf(
     ),
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
+private val GoalSheetEnabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+private val TimeframePresetWeeks = intArrayOf(4, 8, 12, 16, 24)
+private val ManualPresetKcals = intArrayOf(1500, 1800, 2000, 2200, 2500)
+
 internal enum class ManualMacroMode {
     BALANCED,
     HIGH_PROTEIN,
@@ -172,7 +177,7 @@ fun GoalCalculatorSheet(
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
-        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        enabledValues = GoalSheetEnabledValues,
     )
 
     ModalBottomSheet(
@@ -204,8 +209,6 @@ internal fun GoalCalculatorContent(
     onSave: (GoalCalculationInput) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val calculator = remember { CalculateGoalPlanUseCase() }
-
     var selectedMode by rememberSaveable {
         mutableStateOf(activeGoal?.goalMode ?: GoalMode.TIMEFRAME_PLAN)
     }
@@ -265,29 +268,12 @@ internal fun GoalCalculatorContent(
         initialText = activeGoal?.fatTargetG?.toString().orEmpty(),
     )
 
-    val liveEvaluation by remember(
-        calculator,
-        selectedMode,
-        timeframeDirection,
-        manualDirection,
-        selectedSex,
-        selectedActivity,
-        timeframeCustomMacros,
-        manualMacroMode,
-        todayDate,
-        ageField,
-        weightField,
-        heightField,
-        weightChangeField,
-        weeksField,
-        manualKcalField,
-        proteinField,
-        carbsField,
-        fatField,
-    ) {
+    // Only key on external parameter `todayDate`; computedStateOf tracks all local MutableStates
+    // and remembered TextFieldState.text reads automatically without recreating on every toggle.
+    val liveEvaluation by remember(todayDate) {
         computedStateOf {
             evaluateGoalDraft(
-                calculator = calculator,
+                calculator = SharedGoalCalculator,
                 mode = selectedMode,
                 timeframeDirection = timeframeDirection,
                 manualDirection = manualDirection,
@@ -309,8 +295,22 @@ internal fun GoalCalculatorContent(
         }
     }
 
-    val activePlan = (liveEvaluation as? GoalDraftEvaluation.Calculated)?.plan
-    val activeInput = (liveEvaluation as? GoalDraftEvaluation.Calculated)?.input
+    // Read computedStateOf once per recomposition (computedStateOf recomputes on every read).
+    val evaluation = liveEvaluation
+    val calculated = evaluation as? GoalDraftEvaluation.Calculated
+    val activePlan = calculated?.plan
+    val activeInput = calculated?.input
+    val formulaSnapshot = buildGoalFormulaSnapshot(
+        mode = selectedMode,
+        timeframeDirection = timeframeDirection,
+        manualDirection = manualDirection,
+        sex = selectedSex,
+        activityLevel = selectedActivity,
+        timeframeCustomMacros = timeframeCustomMacros,
+        manualMacroMode = manualMacroMode,
+        activeInput = activeInput,
+        activePlan = activePlan,
+    )
 
     Column(
         modifier = modifier
@@ -380,7 +380,7 @@ internal fun GoalCalculatorContent(
 
             // Live calculated target card
             LiveGoalPreviewCard(
-                evaluation = liveEvaluation,
+                evaluation = evaluation,
                 mode = selectedMode,
             )
 
@@ -452,6 +452,8 @@ internal fun GoalCalculatorContent(
                     fatField = fatField,
                 )
             }
+
+            GoalFormulaSection(snapshot = formulaSnapshot)
 
             val buttonHeight = ButtonDefaults.MediumContainerHeight
             Row(
@@ -546,29 +548,27 @@ private fun LiveGoalPreviewCard(
                         GoalDeltaBadge(plan = plan)
                     }
 
-                    val detailsLines = buildList {
-                        val rate = plan.weeklyRateKg
-                        val finishIso = plan.projectedFinishDateIso
-                        if (rate != null && finishIso != null) {
-                            val verb = if (plan.goalDirection == GoalDirection.LOSE) "Lose" else "Gain"
-                            val formattedDate = formatFinishDate(finishIso)
-                            add("$verb ${formatRate(rate)} kg/wk · Target finish $formattedDate")
-                        }
-                        val bmr = plan.bmr
-                        val tdee = plan.tdee
-                        if (bmr != null && tdee != null) {
-                            add(
-                                "BMR ${formatWholeKcal(bmr.roundToInt())} · " +
-                                    "Maintenance ${formatWholeKcal(tdee.roundToInt())} kcal",
-                            )
-                        }
-                    }
-
-                    if (detailsLines.isNotEmpty()) {
+                    val rate = plan.weeklyRateKg
+                    val finishIso = plan.projectedFinishDateIso
+                    val hasRateLine = rate != null && finishIso != null
+                    val bmr = plan.bmr
+                    val tdee = plan.tdee
+                    val hasBmrLine = bmr != null && tdee != null
+                    if (hasRateLine || hasBmrLine) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            detailsLines.forEach { line ->
+                            if (hasRateLine) {
+                                val verb = if (plan.goalDirection == GoalDirection.LOSE) "Lose" else "Gain"
+                                val formattedDate = formatFinishDate(finishIso)
                                 Text(
-                                    text = line,
+                                    text = "$verb ${formatRate(rate)} kg/wk · Target finish $formattedDate",
+                                    style = DataNumeralSmallStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (hasBmrLine) {
+                                Text(
+                                    text = "BMR ${formatWholeKcal(bmr.roundToInt())} · " +
+                                        "Maintenance ${formatWholeKcal(tdee.roundToInt())} kcal",
                                     style = DataNumeralSmallStyle,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -756,14 +756,16 @@ private fun SafetyWarningsBanner(
     onApplySuggestedWeeks: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val suggestedWeeks = warnings
-        .mapNotNull { warning ->
-            when (warning) {
-                is GoalSafetyWarning.LowCalorieTarget -> warning.suggestedTimeframeWeeks
-                is GoalSafetyWarning.RapidWeightLossRate -> warning.suggestedTimeframeWeeks
-            }
+    var suggestedWeeks: Int? = null
+    for (i in warnings.indices) {
+        val candidate = when (val warning = warnings[i]) {
+            is GoalSafetyWarning.LowCalorieTarget -> warning.suggestedTimeframeWeeks
+            is GoalSafetyWarning.RapidWeightLossRate -> warning.suggestedTimeframeWeeks
         }
-        .maxOrNull()
+        if (candidate != null && (suggestedWeeks == null || candidate > suggestedWeeks)) {
+            suggestedWeeks = candidate
+        }
+    }
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -776,8 +778,8 @@ private fun SafetyWarningsBanner(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            warnings.forEach { warning ->
-                val text = when (warning) {
+            for (i in warnings.indices) {
+                val text = when (val warning = warnings[i]) {
                     is GoalSafetyWarning.LowCalorieTarget -> stringResource(
                         R.string.goal_warning_low_kcal,
                         warning.kcalTarget,
@@ -868,7 +870,7 @@ private fun TimeframeInputsSection(
             )
         }
 
-        // Target weight change + timeframe weeks (connected 2-field row)
+        // Target weight change + timeframe weeks (isolated scope so keystrokes don't recompose siblings)
         AnimatedVisibility(
             visible = direction != GoalDirection.MAINTAIN,
             enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
@@ -876,113 +878,13 @@ private fun TimeframeInputsSection(
             exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                 shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
         ) {
-            val weightChangeText = weightChangeField.text.toString()
-            val weightChangeError = weightChangeText.isNotBlank() &&
-                !isValidWeightChangeInput(weightChangeText)
-            val weeksText = weeksField.text.toString()
-            val weeksError = weeksText.isNotBlank() &&
-                !isValidTimeframeWeeksInput(weeksText)
-            val fieldColors = connectedMetricFieldColors()
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    TextField(
-                        state = weightChangeField,
-                        label = { Text(stringResource(R.string.goal_target_change_label)) },
-                        placeholder = { Text(stringResource(R.string.goal_target_change_placeholder)) },
-                        trailingIcon = {
-                            FieldUnitBadge(
-                                unit = stringResource(R.string.goal_unit_kg),
-                                isError = weightChangeError,
-                            )
-                        },
-                        textStyle = DataNumeralTitleStyle,
-                        isError = weightChangeError,
-                        inputTransformation = SharedInputTransformations.Decimal5,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        shape = ConnectedTopFieldShape,
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Decimal,
-                            imeAction = ImeAction.Next,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    AnimatedVisibility(
-                        visible = weightChangeError,
-                        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                            expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                            shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.goal_error_change_range),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-
-                    TextField(
-                        state = weeksField,
-                        label = { Text(stringResource(R.string.goal_timeframe_weeks_label)) },
-                        placeholder = { Text(stringResource(R.string.goal_timeframe_weeks_placeholder)) },
-                        trailingIcon = {
-                            FieldUnitBadge(
-                                unit = stringResource(R.string.goal_unit_weeks),
-                                isError = weeksError,
-                            )
-                        },
-                        textStyle = DataNumeralTitleStyle,
-                        isError = weeksError,
-                        inputTransformation = SharedInputTransformations.Digits3,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        shape = ConnectedBottomFieldShape,
-                        colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Next,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    AnimatedVisibility(
-                        visible = weeksError,
-                        enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                            expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                        exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                            shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.goal_error_weeks_range),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-
-                val chipHeight = ButtonDefaults.ExtraSmallContainerHeight
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(4, 8, 12, 16, 24).forEach { presetWeeks ->
-                        OutlinedButton(
-                            onClick = { weeksField.setTextAndPlaceCursorAtEnd(presetWeeks.toString()) },
-                            shape = ButtonDefaults.squareShape,
-                            contentPadding = ButtonDefaults.contentPaddingFor(chipHeight),
-                        ) {
-                            Text(
-                                text = "$presetWeeks wk",
-                                style = DataNumeralSmallStyle,
-                            )
-                        }
-                    }
-                }
-            }
+            TimeframeTargetFieldsBlock(
+                weightChangeField = weightChangeField,
+                weeksField = weeksField,
+            )
         }
 
-        // Body metrics (connected 3-field vertical stack for full-width legibility & crisp units)
+        // Body metrics (connected 3-field vertical stack; field validation reads isolated to child scope)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = stringResource(R.string.goal_body_metrics_heading),
@@ -1020,126 +922,11 @@ private fun TimeframeInputsSection(
                 }
             }
 
-            val ageText = ageField.text.toString()
-            val ageError = ageText.isNotBlank() && !isValidAgeInput(ageText)
-            val weightText = weightField.text.toString()
-            val weightError = weightText.isNotBlank() && !isValidWeightInput(weightText)
-            val heightText = heightField.text.toString()
-            val heightError = heightText.isNotBlank() && !isValidHeightInput(heightText)
-            val fieldColors = connectedMetricFieldColors()
-
-            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                TextField(
-                    state = ageField,
-                    label = { Text(stringResource(R.string.goal_age_label)) },
-                    placeholder = { Text("30") },
-                    trailingIcon = {
-                        FieldUnitBadge(
-                            unit = stringResource(R.string.goal_unit_years),
-                            isError = ageError,
-                        )
-                    },
-                    textStyle = DataNumeralTitleStyle,
-                    isError = ageError,
-                    inputTransformation = DigitsOnlyInputTransformation(maxLength = 3),
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    shape = ConnectedTopFieldShape,
-                    colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Next,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                AnimatedVisibility(
-                    visible = ageError,
-                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                ) {
-                    Text(
-                        text = stringResource(R.string.goal_error_age_range),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-
-                TextField(
-                    state = weightField,
-                    label = { Text(stringResource(R.string.goal_weight_label)) },
-                    placeholder = { Text("75.0") },
-                    trailingIcon = {
-                        FieldUnitBadge(
-                            unit = stringResource(R.string.goal_unit_kg),
-                            isError = weightError,
-                        )
-                    },
-                    textStyle = DataNumeralTitleStyle,
-                    isError = weightError,
-                    inputTransformation = SharedInputTransformations.Decimal6,
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    shape = ConnectedMiddleFieldShape,
-                    colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Next,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                AnimatedVisibility(
-                    visible = weightError,
-                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                ) {
-                    Text(
-                        text = stringResource(R.string.goal_error_weight_range),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-
-                TextField(
-                    state = heightField,
-                    label = { Text(stringResource(R.string.goal_height_label)) },
-                    placeholder = { Text("175") },
-                    trailingIcon = {
-                        FieldUnitBadge(
-                            unit = stringResource(R.string.goal_unit_cm),
-                            isError = heightError,
-                        )
-                    },
-                    textStyle = DataNumeralTitleStyle,
-                    isError = heightError,
-                    inputTransformation = SharedInputTransformations.Decimal6,
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    shape = ConnectedBottomFieldShape,
-                    colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                AnimatedVisibility(
-                    visible = heightError,
-                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                ) {
-                    Text(
-                        text = stringResource(R.string.goal_error_height_range),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-            }
+            BodyMetricsFieldsBlock(
+                ageField = ageField,
+                weightField = weightField,
+                heightField = heightField,
+            )
         }
 
         // Activity level segmented list
@@ -1210,6 +997,251 @@ private fun TimeframeInputsSection(
     ExperimentalLayoutApi::class,
 )
 @Composable
+private fun TimeframeTargetFieldsBlock(
+    weightChangeField: TextFieldState,
+    weeksField: TextFieldState,
+) {
+    val weightChangeText = weightChangeField.text.toString()
+    val weightChangeError = weightChangeText.isNotBlank() &&
+        !isValidWeightChangeInput(weightChangeText)
+    val weeksText = weeksField.text.toString()
+    val weeksError = weeksText.isNotBlank() &&
+        !isValidTimeframeWeeksInput(weeksText)
+    val fieldColors = connectedMetricFieldColors()
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            TextField(
+                state = weightChangeField,
+                label = { Text(stringResource(R.string.goal_target_change_label)) },
+                placeholder = { Text(stringResource(R.string.goal_target_change_placeholder)) },
+                trailingIcon = {
+                    FieldUnitBadge(
+                        unit = stringResource(R.string.goal_unit_kg),
+                        isError = weightChangeError,
+                    )
+                },
+                textStyle = DataNumeralTitleStyle,
+                isError = weightChangeError,
+                inputTransformation = SharedInputTransformations.Decimal5,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                shape = ConnectedTopFieldShape,
+                colors = fieldColors,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Next,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            AnimatedVisibility(
+                visible = weightChangeError,
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+            ) {
+                Text(
+                    text = stringResource(R.string.goal_error_change_range),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+
+            TextField(
+                state = weeksField,
+                label = { Text(stringResource(R.string.goal_timeframe_weeks_label)) },
+                placeholder = { Text(stringResource(R.string.goal_timeframe_weeks_placeholder)) },
+                trailingIcon = {
+                    FieldUnitBadge(
+                        unit = stringResource(R.string.goal_unit_weeks),
+                        isError = weeksError,
+                    )
+                },
+                textStyle = DataNumeralTitleStyle,
+                isError = weeksError,
+                inputTransformation = SharedInputTransformations.Digits3,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                shape = ConnectedBottomFieldShape,
+                colors = fieldColors,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            AnimatedVisibility(
+                visible = weeksError,
+                enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+            ) {
+                Text(
+                    text = stringResource(R.string.goal_error_weeks_range),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        val chipHeight = ButtonDefaults.ExtraSmallContainerHeight
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (i in TimeframePresetWeeks.indices) {
+                val presetWeeks = TimeframePresetWeeks[i]
+                OutlinedButton(
+                    onClick = { weeksField.setTextAndPlaceCursorAtEnd(presetWeeks.toString()) },
+                    shape = ButtonDefaults.squareShape,
+                    contentPadding = ButtonDefaults.contentPaddingFor(chipHeight),
+                ) {
+                    Text(
+                        text = "$presetWeeks wk",
+                        style = DataNumeralSmallStyle,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BodyMetricsFieldsBlock(
+    ageField: TextFieldState,
+    weightField: TextFieldState,
+    heightField: TextFieldState,
+) {
+    val ageText = ageField.text.toString()
+    val ageError = ageText.isNotBlank() && !isValidAgeInput(ageText)
+    val weightText = weightField.text.toString()
+    val weightError = weightText.isNotBlank() && !isValidWeightInput(weightText)
+    val heightText = heightField.text.toString()
+    val heightError = heightText.isNotBlank() && !isValidHeightInput(heightText)
+    val fieldColors = connectedMetricFieldColors()
+
+    Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+        TextField(
+            state = ageField,
+            label = { Text(stringResource(R.string.goal_age_label)) },
+            placeholder = { Text("30") },
+            trailingIcon = {
+                FieldUnitBadge(
+                    unit = stringResource(R.string.goal_unit_years),
+                    isError = ageError,
+                )
+            },
+            textStyle = DataNumeralTitleStyle,
+            isError = ageError,
+            inputTransformation = DigitsOnlyInputTransformation(maxLength = 3),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            shape = ConnectedTopFieldShape,
+            colors = fieldColors,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Next,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AnimatedVisibility(
+            visible = ageError,
+            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        ) {
+            Text(
+                text = stringResource(R.string.goal_error_age_range),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+
+        TextField(
+            state = weightField,
+            label = { Text(stringResource(R.string.goal_weight_label)) },
+            placeholder = { Text("75.0") },
+            trailingIcon = {
+                FieldUnitBadge(
+                    unit = stringResource(R.string.goal_unit_kg),
+                    isError = weightError,
+                )
+            },
+            textStyle = DataNumeralTitleStyle,
+            isError = weightError,
+            inputTransformation = SharedInputTransformations.Decimal6,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            shape = ConnectedMiddleFieldShape,
+            colors = fieldColors,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AnimatedVisibility(
+            visible = weightError,
+            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        ) {
+            Text(
+                text = stringResource(R.string.goal_error_weight_range),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+
+        TextField(
+            state = heightField,
+            label = { Text(stringResource(R.string.goal_height_label)) },
+            placeholder = { Text("175") },
+            trailingIcon = {
+                FieldUnitBadge(
+                    unit = stringResource(R.string.goal_unit_cm),
+                    isError = heightError,
+                )
+            },
+            textStyle = DataNumeralTitleStyle,
+            isError = heightError,
+            inputTransformation = SharedInputTransformations.Decimal6,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            shape = ConnectedBottomFieldShape,
+            colors = fieldColors,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AnimatedVisibility(
+            visible = heightError,
+            enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+        ) {
+            Text(
+                text = stringResource(R.string.goal_error_height_range),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@OptIn(
+    ExperimentalMaterial3ExpressiveApi::class,
+    ExperimentalLayoutApi::class,
+)
+@Composable
 private fun ManualInputsSection(
     manualKcalField: TextFieldState,
     direction: GoalDirection,
@@ -1244,7 +1276,8 @@ private fun ManualInputsSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                listOf(1500, 1800, 2000, 2200, 2500).forEach { presetKcal ->
+                for (i in ManualPresetKcals.indices) {
+                    val presetKcal = ManualPresetKcals[i]
                     OutlinedButton(
                         onClick = { manualKcalField.setTextAndPlaceCursorAtEnd(presetKcal.toString()) },
                         shape = ButtonDefaults.squareShape,
@@ -1680,21 +1713,18 @@ fun DailyGoalSection(
                     .semantics { heading() },
             )
             if (activeGoal != null) {
-                Box(
+                Text(
+                    text = if (activeGoal.goalMode == GoalMode.TIMEFRAME_PLAN) {
+                        stringResource(R.string.goal_mode_badge_timeframe)
+                    } else {
+                        stringResource(R.string.goal_mode_badge_manual)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier
                         .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = if (activeGoal.goalMode == GoalMode.TIMEFRAME_PLAN) {
-                            stringResource(R.string.goal_mode_badge_timeframe)
-                        } else {
-                            stringResource(R.string.goal_mode_badge_manual)
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                }
+                )
             }
         }
 
@@ -2174,7 +2204,7 @@ private fun GoalCalculatorWarningDarkPreview() {
     }
 }
 
-@Preview(name = "Goal Calculator Manual Dark", widthDp = 412, heightDp = 820, showBackground = true)
+@Preview(name = "Goal Calculator Manual Dark", widthDp = 412, heightDp = 1620, showBackground = true)
 @Composable
 private fun GoalCalculatorManualDarkPreview() {
     KcalioTheme(darkTheme = true, dynamicColor = false) {
