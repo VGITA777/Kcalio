@@ -98,6 +98,10 @@
     <string name="settings_model_ids_link_title">Find Gemini model IDs</string>
     <string name="settings_external_link_opens_browser">Opens in browser</string>
     <string name="settings_external_link_no_browser">No browser app available to open this link.</string>
+    <string name="settings_about_heading">About</string>
+    <string name="settings_about_version_format">v%1$s</string>
+    <string name="settings_about_tagline">Open-source nutrition diary</string>
+    <string name="settings_about_github_action">Open Kcalio on GitHub</string>
     <string name="settings_grounding_heading">Search grounding</string>
     <string name="settings_grounding_title">Google Search grounding</string>
     <string name="settings_grounding_summary">Help Gemini look up packaged or restaurant nutrition facts.</string>

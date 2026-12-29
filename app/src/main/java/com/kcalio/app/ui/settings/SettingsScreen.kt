@@ -5,8 +5,6 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,7 +127,6 @@ private val UsageTileTrailingShape = RoundedCornerShape(
     topEnd = 20.dp,
     bottomEnd = 20.dp,
 )
-private val GoogleAiStudioIconBadgeShape = RoundedCornerShape(10.dp)
 
 private data class RoutingModeDescriptor(
     val mode: AiRoutingMode,
@@ -223,6 +220,9 @@ fun SettingsScreen(
     }
     val onOpenModelIdsDocs = remember(openExternalUrl) {
         { openExternalUrl(GoogleAiStudioLinks.MODEL_IDS_URL) }
+    }
+    val onOpenGithubRepo = remember(openExternalUrl) {
+        { openExternalUrl(KcalioProjectLinks.GITHUB_REPO_URL) }
     }
 
     // Hoist all 5 ActivityResultLaunchers once at screen root so scrolling BackupRestoreSection
@@ -390,6 +390,11 @@ fun SettingsScreen(
                             hoistedLaunchers = vaultLaunchers,
                             modifier = Modifier.widthIn(max = 480.dp),
                         )
+                        AboutSection(
+                            opensInBrowserLabel = opensInBrowserLabel,
+                            onOpenGithubRepo = onOpenGithubRepo,
+                            modifier = Modifier.widthIn(max = 480.dp),
+                        )
                         Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
@@ -500,6 +505,14 @@ fun SettingsScreen(
                             onExportWeightCsv = onExportWeightCsv,
                             onDismissVaultMessage = onDismissVaultMessage,
                             hoistedLaunchers = vaultLaunchers,
+                            modifier = sectionModifier,
+                        )
+                    }
+
+                    item(key = "about", contentType = "about") {
+                        AboutSection(
+                            opensInBrowserLabel = opensInBrowserLabel,
+                            onOpenGithubRepo = onOpenGithubRepo,
                             modifier = sectionModifier,
                         )
                     }
@@ -872,7 +885,7 @@ private fun ApiKeySettingsSection(
             }
         }
 
-        GoogleAiStudioLinkRow(
+        SettingsExternalLinkRow(
             title = stringResource(R.string.settings_api_key_studio_link_title),
             urlLabel = GoogleAiStudioLinks.API_KEYS_DISPLAY_HOST,
             leadingIconRes = R.drawable.ic_key,
@@ -1044,7 +1057,7 @@ private fun ModelAndGroundingSection(
             )
         }
 
-        GoogleAiStudioLinkRow(
+        SettingsExternalLinkRow(
             title = stringResource(R.string.settings_model_ids_link_title),
             urlLabel = GoogleAiStudioLinks.MODEL_IDS_DISPLAY_HOST,
             leadingIconRes = R.drawable.ic_auto_awesome,
@@ -1146,71 +1159,6 @@ private fun CustomModelInputRow(
                 color = MaterialTheme.colorScheme.error,
             )
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun GoogleAiStudioLinkRow(
-    title: String,
-    urlLabel: String,
-    @DrawableRes leadingIconRes: Int,
-    opensInBrowserLabel: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = SettingsSegmentedSingleShape
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                shape = shape,
-            )
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(GoogleAiStudioIconBadgeShape)
-                .background(MaterialTheme.colorScheme.secondaryContainer),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                painter = painterResource(leadingIconRes),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmallEmphasized,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = urlLabel,
-                style = DataNumeralSmallStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Icon(
-            painter = painterResource(R.drawable.ic_open_in_new),
-            contentDescription = opensInBrowserLabel,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
     }
 }
 
@@ -1600,7 +1548,7 @@ private fun SettingsScreenDarkUsagePreview() {
     }
 }
 
-@Preview(name = "Settings Compact Light Lower", widthDp = 412, heightDp = 1050, showBackground = true)
+@Preview(name = "Settings Compact Light Lower", widthDp = 412, heightDp = 1220, showBackground = true)
 @Composable
 private fun SettingsScreenLightLowerPreview() {
     KcalioTheme(darkTheme = false, dynamicColor = false) {
@@ -1627,6 +1575,11 @@ private fun SettingsScreenLightLowerPreview() {
                     onExportDiaryCsv = {},
                     onExportWeightCsv = {},
                     onDismissVaultMessage = {},
+                )
+                AboutSection(
+                    opensInBrowserLabel = "Opens in browser",
+                    onOpenGithubRepo = {},
+                    appVersionName = "1.0",
                 )
             }
         }
