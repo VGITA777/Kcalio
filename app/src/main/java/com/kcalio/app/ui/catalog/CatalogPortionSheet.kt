@@ -247,11 +247,6 @@ internal fun CatalogPortionContent(
         computedStateOf { notesState.text.isNotEmpty() }
     }
 
-    val fieldColors = TextFieldDefaults.tonalColors().copy(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-    )
-
     val positiveErrorText = stringResource(R.string.portion_error_positive)
     val submitLog = {
         val qty = parsePositivePortionDecimal(quantityState.text.toString())
@@ -529,6 +524,10 @@ internal fun CatalogPortionContent(
                 exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
                     shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
             ) {
+                val fieldColors = TextFieldDefaults.tonalColors().copy(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                )
                 TextField(
                     state = notesState,
                     label = { Text(stringResource(R.string.portion_note_label)) },

@@ -357,9 +357,7 @@ class CatalogViewModel(
         uiMetaFlow,
     ) { payload, meta ->
         val syncedSelection = meta.selectedItem?.let { current ->
-            val matchedFromSearch = payload.items.firstOrNull {
-                it.sourceType == current.sourceType && it.id == current.id
-            }
+            val matchedFromSearch = payload.rowsByKey["${current.sourceType.name}_${current.id}"]?.item
             when (current.sourceType) {
                 FoodOriginType.CUSTOM -> {
                     val matchedCustom = payload.customFoods.firstOrNull { it.id == current.id }

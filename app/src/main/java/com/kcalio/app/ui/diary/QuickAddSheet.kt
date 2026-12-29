@@ -188,10 +188,14 @@ internal fun QuickAddContent(
         }
     }
 
-    val fieldColors = TextFieldDefaults.tonalColors().copy(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-    )
+    val baseFieldColors = TextFieldDefaults.tonalColors()
+    val lowestContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val fieldColors = remember(baseFieldColors, lowestContainerColor) {
+        baseFieldColors.copy(
+            focusedContainerColor = lowestContainerColor,
+            unfocusedContainerColor = lowestContainerColor,
+        )
+    }
 
     Column(
         modifier = modifier

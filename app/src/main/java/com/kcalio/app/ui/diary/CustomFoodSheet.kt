@@ -237,9 +237,12 @@ internal fun CustomFoodSheetContent(
             editingFood?.portions?.sortedBy { it.sortOrder }.orEmpty()
         }
         val existingPrimary = sortedExistingPortions.firstOrNull()
-        val initialPrimaryUnitNormalized = existingPrimary?.unitLabel
-            ?.let { PortionUnitNormalizer.normalizeUnitLabel(it) }
-            ?: if (editingFood == null) StandardPortionUnit.SERVING.singular else StandardPortionUnit.GRAM.singular
+        val isCreatingNew = editingFood == null
+        val initialPrimaryUnitNormalized = remember(existingPrimary?.unitLabel, isCreatingNew) {
+            existingPrimary?.unitLabel
+                ?.let { PortionUnitNormalizer.normalizeUnitLabel(it) }
+                ?: if (isCreatingNew) StandardPortionUnit.SERVING.singular else StandardPortionUnit.GRAM.singular
+        }
         val initialPrimaryIsPreset = initialPrimaryUnitNormalized in PRIMARY_UNIT_PRESETS
 
         var entryMode by rememberSaveable {
@@ -363,10 +366,14 @@ internal fun CustomFoodSheetContent(
             }
         }
 
-        val fieldColors = TextFieldDefaults.tonalColors().copy(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        )
+        val baseFieldColors = TextFieldDefaults.tonalColors()
+        val lowestContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+        val fieldColors = remember(baseFieldColors, lowestContainerColor) {
+            baseFieldColors.copy(
+                focusedContainerColor = lowestContainerColor,
+                unfocusedContainerColor = lowestContainerColor,
+            )
+        }
 
         val switchEntryMode: (CustomFoodEntryMode) -> Unit = { targetMode ->
             if (entryMode != targetMode) {
@@ -857,13 +864,17 @@ internal fun CustomFoodSheetContent(
                                             ),
                                             modifier = Modifier.weight(0.85f),
                                         )
-                                        val extraTriggerLabel = if (extraUnitPreset == CUSTOM_UNIT_SENTINEL) {
-                                            extraCustomUnitState.text.toString().trim().ifBlank { "Custom" }
-                                        } else {
-                                            extraUnitPreset
+                                        val extraTriggerLabelState = remember(extraUnitPreset, extraCustomUnitState) {
+                                            computedStateOf {
+                                                if (extraUnitPreset == CUSTOM_UNIT_SENTINEL) {
+                                                    extraCustomUnitState.text.toString().trim().ifBlank { "Custom" }
+                                                } else {
+                                                    extraUnitPreset
+                                                }
+                                            }
                                         }
-                                        UnitFieldTrigger(
-                                            selectedUnitLabel = extraTriggerLabel,
+                                        CustomFoodUnitTriggerSlot(
+                                            labelProvider = { extraTriggerLabelState.value },
                                             expanded = extraUnitMenuExpanded,
                                             onClick = { extraUnitMenuExpanded = !extraUnitMenuExpanded },
                                             unexpandedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -1365,13 +1376,24 @@ private fun CustomFoodUnitTriggerSlot(
     expanded: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    unexpandedContainerColor: androidx.compose.ui.graphics.Color? = null,
 ) {
-    UnitFieldTrigger(
-        selectedUnitLabel = labelProvider(),
-        expanded = expanded,
-        onClick = onClick,
-        modifier = modifier,
-    )
+    if (unexpandedContainerColor != null) {
+        UnitFieldTrigger(
+            selectedUnitLabel = labelProvider(),
+            expanded = expanded,
+            onClick = onClick,
+            unexpandedContainerColor = unexpandedContainerColor,
+            modifier = modifier,
+        )
+    } else {
+        UnitFieldTrigger(
+            selectedUnitLabel = labelProvider(),
+            expanded = expanded,
+            onClick = onClick,
+            modifier = modifier,
+        )
+    }
 }
 
 internal fun formatInputNumber(value: Double): String {

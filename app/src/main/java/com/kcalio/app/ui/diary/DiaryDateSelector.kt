@@ -153,10 +153,11 @@ fun DiaryWeekStrip(
 
     // Avoid allocating AnimatedContent/Transition on initial mount (every Back return to Diary).
     // Once the user steps or swipes to another week, upgrade to AnimatedContent for smooth slide transitions.
+    // Plain latch avoids MutableState snapshot overhead and Read->Write in Composition.
     val initialWeekStart = remember { weekStart }
-    var hasChangedWeek by remember { mutableStateOf(false) }
-    if (weekStart != initialWeekStart && !hasChangedWeek) {
-        hasChangedWeek = true
+    val weekTransitionLatch = remember { WeekTransitionLatch() }
+    if (weekStart != initialWeekStart) {
+        weekTransitionLatch.hasChanged = true
     }
 
     val colorScheme = MaterialTheme.colorScheme
@@ -236,12 +237,12 @@ fun DiaryWeekStrip(
             Icon(
                 painter = resolvedPrevWeekPainter,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
         }
 
-        if (!hasChangedWeek) {
+        if (!weekTransitionLatch.hasChanged) {
             WeekDayStripRow(
                 days = weekDates,
                 selectedDate = selectedDate,
@@ -296,7 +297,7 @@ fun DiaryWeekStrip(
             Icon(
                 painter = resolvedNextWeekPainter,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -336,6 +337,15 @@ private fun WeekDayStripRow(
         }
     }
 }
+
+private class WeekTransitionLatch(var hasChanged: Boolean = false)
+
+private class RecentHistoryDayItem(
+    val date: LocalDate,
+    val formattedDate: String,
+    val itemCountText: String,
+    val kcalLabel: String,
+)
 
 private val WeekDayCellShape = RoundedCornerShape(20.dp)
 private val CalendarMonthCellShape = RoundedCornerShape(14.dp)
@@ -498,7 +508,7 @@ internal fun DiaryDateHistoryContent(
     var displayedMonthIso by rememberSaveable(selectedDate.toString()) {
         mutableStateOf(YearMonth.from(selectedDate).toString())
     }
-    val displayedMonth = YearMonth.parse(displayedMonthIso)
+    val displayedMonth = remember(displayedMonthIso) { YearMonth.parse(displayedMonthIso) }
     val weekdayHeaders = remember(firstDayOfWeek, locale) {
         (0..6).map { offset ->
             firstDayOfWeek.plus(offset.toLong()).getDisplayName(TextStyle.NARROW, locale)
@@ -517,11 +527,24 @@ internal fun DiaryDateHistoryContent(
             .sortedByDescending { it.dateIso }
             .take(14)
     }
-    val visibleRecentDays = remember(recentLoggedDays, showAllRecentDays) {
-        if (showAllRecentDays || recentLoggedDays.size <= INITIAL_RECENT_DAYS_COUNT) {
+    val visibleRecentDays = remember(recentLoggedDays, showAllRecentDays, todayDate) {
+        val slice = if (showAllRecentDays || recentLoggedDays.size <= INITIAL_RECENT_DAYS_COUNT) {
             recentLoggedDays
         } else {
             recentLoggedDays.take(INITIAL_RECENT_DAYS_COUNT)
+        }
+        slice.map { summary ->
+            val day = LocalDate.parse(summary.dateIso)
+            RecentHistoryDayItem(
+                date = day,
+                formattedDate = formatRelativeHistoryDate(day, todayDate),
+                itemCountText = if (summary.entryCount == 1) {
+                    "1 item logged"
+                } else {
+                    "${summary.entryCount} items logged"
+                },
+                kcalLabel = "${formatInteger(summary.totalKcal.roundToInt())} kcal",
+            )
         }
     }
 
@@ -725,14 +748,9 @@ internal fun DiaryDateHistoryContent(
                 } else {
                     val lastVisibleIndex = visibleRecentDays.lastIndex
                     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                        visibleRecentDays.forEachIndexed { index, summary ->
-                            val day = LocalDate.parse(summary.dateIso)
+                        visibleRecentDays.forEachIndexed { index, item ->
+                            val day = item.date
                             val isSelected = day == selectedDate
-                            val itemCountText = if (summary.entryCount == 1) {
-                                "1 item logged"
-                            } else {
-                                "${summary.entryCount} items logged"
-                            }
                             val itemShape = when {
                                 lastVisibleIndex == 0 -> HistoryRowSingleShape
                                 index == 0 -> HistoryRowFirstShape
@@ -777,7 +795,7 @@ internal fun DiaryDateHistoryContent(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = formatRelativeHistoryDate(day, todayDate),
+                                        text = item.formattedDate,
                                         style = if (isSelected) {
                                             MaterialTheme.typography.bodyLargeEmphasized
                                         } else {
@@ -786,13 +804,13 @@ internal fun DiaryDateHistoryContent(
                                         color = titleColor,
                                     )
                                     Text(
-                                        text = itemCountText,
+                                        text = item.itemCountText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = supportingColor,
                                     )
                                 }
                                 Text(
-                                    text = "${formatInteger(summary.totalKcal.roundToInt())} kcal",
+                                    text = item.kcalLabel,
                                     style = DataNumeralTitleStyle,
                                     color = trailingColor,
                                 )
