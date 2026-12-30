@@ -13,6 +13,8 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-30
+
 ### Added
 - Added an in-app **Terms of use & disclaimer** screen under **Settings → About** (`TERMS_OF_USE.md`) covering health disclaimers, nutrition and AI accuracy limits, assumption of risk, local backups, and GPLv3 licensing, with cross-navigation to and from the **Privacy policy** screen.
 - Licensed Kcalio under the GNU General Public License v3.0 (`LICENSE`).
@@ -33,5 +35,6 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 - Local SQLite database backup and restore alongside key-free JSON and CSV exports.
 - In-app Privacy Policy viewer and automated signed APK release workflow.
 
-[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.0...HEAD
+[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/VGITA777/Kcalio/compare/v1.0...v1.0.1
 [1.0]: https://github.com/VGITA777/Kcalio/releases/tag/v1.0
