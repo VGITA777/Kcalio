@@ -1,4 +1,16 @@
+import java.io.File
 import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -108,6 +120,128 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_21)
+    }
+}
+
+@CacheableTask
+abstract class GenerateLegalMarkdownSourcesTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val privacyPolicyFile: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val termsOfUseFile: RegularFileProperty
+
+    @get:Input
+    abstract val targetPackage: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val privacyMarkdown = readAndValidate(
+            file = privacyPolicyFile.get().asFile,
+            label = "PRIVACY_POLICY.md",
+        )
+        val termsMarkdown = readAndValidate(
+            file = termsOfUseFile.get().asFile,
+            label = "TERMS_OF_USE.md",
+        )
+        val pkg = targetPackage.get()
+        val outFile = outputDir.get().asFile
+            .resolve(pkg.replace('.', File.separatorChar))
+            .resolve("LegalMarkdownSources.kt")
+        outFile.parentFile.mkdirs()
+
+        val generatedSource = buildString {
+            appendLine("// Generated from root PRIVACY_POLICY.md and TERMS_OF_USE.md. Do not edit.")
+            appendLine("package $pkg")
+            appendLine()
+            appendLine("internal object LegalMarkdownSources {")
+            appendMarkdownProperty("PRIVACY_POLICY_MARKDOWN", privacyMarkdown)
+            appendLine()
+            appendMarkdownProperty("TERMS_OF_USE_MARKDOWN", termsMarkdown)
+            appendLine("}")
+        }
+        outFile.writeText(generatedSource, Charsets.UTF_8)
+    }
+
+    private fun readAndValidate(file: File, label: String): String {
+        if (!file.isFile) {
+            throw GradleException("Missing required legal source file: ${file.absolutePath}")
+        }
+        val normalized = file.readText(Charsets.UTF_8)
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        if (normalized.isBlank()) {
+            throw GradleException("Legal source file $label is empty.")
+        }
+        if (!Regex("""(?m)^#\s+\S""").containsMatchIn(normalized)) {
+            throw GradleException("Legal source file $label must contain an H1 (# Title) heading.")
+        }
+        if (!normalized.contains("**Effective Date:**")) {
+            throw GradleException("Legal source file $label must declare **Effective Date:**.")
+        }
+        if (!normalized.contains("**Last Updated:**")) {
+            throw GradleException("Legal source file $label must declare **Last Updated:**.")
+        }
+        if (!Regex("""(?m)^##\s+\S""").containsMatchIn(normalized)) {
+            throw GradleException("Legal source file $label must contain at least one H2 (## ) section.")
+        }
+        val forbiddenLink = Regex("""\]\((http://|javascript:|data:)""", RegexOption.IGNORE_CASE)
+            .find(normalized)
+        if (forbiddenLink != null) {
+            throw GradleException(
+                "Legal source file $label contains a non-HTTPS link (${forbiddenLink.groupValues[1]}).",
+            )
+        }
+        return normalized
+    }
+
+    private fun StringBuilder.appendMarkdownProperty(name: String, content: String) {
+        val chunkSize = 4_000
+        appendLine("    val $name: String = buildString(${content.length}) {")
+        var offset = 0
+        while (offset < content.length) {
+            val end = minOf(offset + chunkSize, content.length)
+            val chunk = content.substring(offset, end)
+            append("        append(\"")
+            append(escapeKotlinString(chunk))
+            appendLine("\")")
+            offset = end
+        }
+        appendLine("    }")
+    }
+
+    private fun escapeKotlinString(text: String): String = buildString(text.length + 32) {
+        for (ch in text) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '$' -> append("\\$")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(ch)
+            }
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val taskName = "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}LegalMarkdownSources"
+        val generateTask = tasks.register<GenerateLegalMarkdownSourcesTask>(taskName) {
+            privacyPolicyFile.set(rootProject.layout.projectDirectory.file("PRIVACY_POLICY.md"))
+            termsOfUseFile.set(rootProject.layout.projectDirectory.file("TERMS_OF_USE.md"))
+            targetPackage.set("com.kcalio.app.ui.settings.legal")
+        }
+        variant.sources.kotlin?.addGeneratedSourceDirectory(
+            generateTask,
+            GenerateLegalMarkdownSourcesTask::outputDir,
+        )
     }
 }
 

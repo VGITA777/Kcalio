@@ -1,7 +1,11 @@
 package com.kcalio.app.ui.settings
 
+import com.kcalio.app.ui.settings.legal.LegalBlock
+import com.kcalio.app.ui.settings.legal.LegalDocuments
+import com.kcalio.app.ui.settings.legal.toPlainText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -9,83 +13,58 @@ import java.io.File
 class PrivacyPolicyContentParityTest {
 
     @Test
-    fun markdownSourceOfTruth_matchesMetadataHeadingsUrlsAndTechnicalTokens() {
-        val markdown = resolveProjectFile("PRIVACY_POLICY.md").readText()
+    fun parsedPrivacyPolicy_preservesAllMetadataHeadingsSubsectionsLinksAndTechnicalTokens() {
+        val markdown = resolveProjectFile("PRIVACY_POLICY.md").readText(Charsets.UTF_8)
+        val document = LegalDocuments.privacyPolicy
 
         // 1. Metadata parity
-        assertTrue(markdown.contains("**Effective Date:** ${PrivacyPolicyDocument.EFFECTIVE_DATE}"))
-        assertTrue(markdown.contains("**Last Updated:** ${PrivacyPolicyDocument.LAST_UPDATED}"))
-        assertTrue(markdown.contains("`${PrivacyPolicyDocument.PACKAGE_NAME}`"))
-        assertTrue(markdown.contains(PrivacyPolicyDocument.MAINTAINER_HANDLE))
+        assertNotNull(document.metadata.effectiveDate)
+        assertNotNull(document.metadata.lastUpdated)
+        assertEquals("com.kcalio.app", document.metadata.packageName)
+        assertTrue(markdown.contains("**Effective Date:** ${document.metadata.effectiveDate}"))
+        assertTrue(markdown.contains("**Last Updated:** ${document.metadata.lastUpdated}"))
 
-        // 2. Exact 13 section headings parity (order + case-insensitive text)
-        val headingRegex = Regex("""(?m)^##\s+(\d+)\.\s+(.+?)\s*$""")
-        val markdownHeadings = headingRegex.findAll(markdown).toList()
-        assertEquals(
-            "PRIVACY_POLICY.md section count must match PrivacyPolicySectionId.entries",
-            PrivacyPolicySectionId.entries.size,
-            markdownHeadings.size,
+        // 2. Hero preamble (At-a-glance pillars) present and non-empty
+        assertTrue(
+            "Expected hero preamble blocks parsed from PRIVACY_POLICY.md",
+            document.heroPreambleBlocks.isNotEmpty(),
         )
 
+        // 3. Exact section count, numbering, and heading parity with PRIVACY_POLICY.md
+        val headingRegex = Regex("""(?m)^##\s+(\d+)\.\s+(.+?)\s*$""")
+        val markdownHeadings = headingRegex.findAll(markdown).toList()
+        assertEquals(markdownHeadings.size, document.sections.size)
         markdownHeadings.forEachIndexed { index, match ->
             val mdNumber = match.groupValues[1].toInt()
             val mdTitle = match.groupValues[2].trim()
-            val section = PrivacyPolicySectionId.entries[index]
-            assertEquals(index + 1, mdNumber)
+            val section = document.sections[index]
+            assertEquals(mdNumber, section.number)
             assertEquals(String.format("%02d", mdNumber), section.numberLabel)
-            assertEquals(
-                "Section $mdNumber heading drifted from PRIVACY_POLICY.md",
-                mdTitle.lowercase(),
-                section.title.lowercase(),
-            )
+            assertEquals(mdTitle, section.title)
         }
 
-        // 3. Exact bidirectional HTTPS hyperlink parity between PRIVACY_POLICY.md and screen model
+        // 4. Exact bidirectional HTTPS hyperlink parity
         val markdownLinkRegex = Regex("""\]\((https://[^)\s]+)\)""")
         val markdownUrls = markdownLinkRegex.findAll(markdown)
             .map { it.groupValues[1] }
             .toSet()
         assertTrue("Expected external HTTPS links in PRIVACY_POLICY.md", markdownUrls.isNotEmpty())
-        assertEquals(
-            "Interactive URLs on PrivacyPolicyScreen must exactly match HTTPS links in PRIVACY_POLICY.md",
-            markdownUrls,
-            PrivacyPolicyDocument.allInteractiveUrls,
-        )
-        PrivacyPolicyDocument.allInteractiveUrls.forEach { url ->
+        assertEquals(markdownUrls, document.allExternalUrls)
+        document.allExternalUrls.forEach { url ->
             assertTrue("All interactive links must use HTTPS: $url", url.startsWith("https://"))
         }
 
-        // 4. Subsection structure parity (4.1-4.4, 7.1-7.3, and Library-Merged Manifest Entries)
-        val stringsXml = resolveProjectFile("app/src/main/res/values/strings.xml").readText()
-        val expectedSubsections = listOf(
-            "4.1" to "privacy_policy_ai_nano_heading",
-            "4.2" to "privacy_policy_ai_byok_heading",
-            "4.3" to "privacy_policy_ai_disabled_heading",
-            "4.4" to "privacy_policy_ai_review_heading",
-            "7.1" to "privacy_policy_security_key_heading",
-            "7.2" to "privacy_policy_security_backup_exclusion_heading",
-            "7.3" to "privacy_policy_security_manual_exports_heading",
-        )
-        expectedSubsections.forEach { (code, stringKey) ->
-            val mdSubsectionRegex = Regex("""(?m)^###\s+${Regex.escape(code)}\s+(.+?)\s*$""")
-            val mdSubMatch = mdSubsectionRegex.find(markdown)
-            assertTrue("Expected ### $code subsection in PRIVACY_POLICY.md", mdSubMatch != null)
-            val mdSubTitle = mdSubMatch!!.groupValues[1].replace("`", "").trim()
-            val xmlRegex = Regex("""<string name="${Regex.escape(stringKey)}">([^<]+)</string>""")
-            val xmlTitle = xmlRegex.find(stringsXml)?.groupValues?.get(1)
-                ?.replace("&amp;", "&")
-                ?.trim()
-            assertEquals(
-                "Subsection $code heading in strings.xml ($stringKey) drifted from PRIVACY_POLICY.md",
-                mdSubTitle.lowercase(),
-                xmlTitle?.lowercase(),
-            )
+        // 5. All ### subsections parsed cleanly
+        val subHeadingRegex = Regex("""(?m)^###\s+(.+?)\s*$""")
+        val expectedSubCount = subHeadingRegex.findAll(markdown).count()
+        val parsedSubCount = document.sections.sumOf { section ->
+            section.blocks.count { it is LegalBlock.SubsectionHeading }
         }
+        assertEquals(expectedSubCount, parsedSubCount)
 
-        // 5. All key technical identifiers and factual disclosures exist in both markdown and screen model
-        val renderedCorpus = buildRenderedCorpus()
+        // 6. All key technical identifiers exist in both markdown and parsed document corpus
+        val renderedCorpus = document.toPlainTextCorpus()
         val requiredTechnicalTokens = listOf(
-            // Storage files & DBs
             "user.db",
             "kcalio_preferences",
             "encrypted_api_key.pb",
@@ -95,13 +74,11 @@ class PrivacyPolicyContentParityTest {
             "catalog_asset_revision.txt",
             "com.google.mlkit.internal",
             "com.google.android.datatransport.events",
-            // Permissions & merged manifest entries
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
             "com.google.android.apps.aicore.service.BIND_SERVICE",
             "com.google.android.aicore",
             "com.kcalio.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-            // AI, security, photo & backup technical guarantees
             "com.google.mlkit:genai-prompt",
             "MlKitInitProvider",
             "checkStatus()",
@@ -126,22 +103,10 @@ class PrivacyPolicyContentParityTest {
         )
 
         requiredTechnicalTokens.forEach { token ->
+            assertTrue("Token '$token' expected in PRIVACY_POLICY.md", markdown.contains(token))
             assertTrue(
-                "Token '$token' expected in PRIVACY_POLICY.md",
-                markdown.contains(token),
-            )
-            assertTrue(
-                "Token '$token' missing from PrivacyPolicyDocument in-app screen content",
+                "Token '$token' missing from parsed PrivacyPolicy document",
                 renderedCorpus.contains(token),
-            )
-        }
-
-        // 6. Every listed "never requested" permission matches PRIVACY_POLICY.md Section 6
-        PrivacyPolicyDocument.neverRequestedPermissions.forEach { perm ->
-            val tokenToCheck = if (perm.contains("SMS")) "SMS/Call Log" else perm
-            assertTrue(
-                "Never-requested permission '$tokenToCheck' missing from PRIVACY_POLICY.md",
-                markdown.contains(tokenToCheck),
             )
         }
     }
@@ -150,30 +115,55 @@ class PrivacyPolicyContentParityTest {
     fun appManifestFilePathsAndLogging_matchPrivacyPolicyGuarantees() {
         val manifest = resolveProjectFile("app/src/main/AndroidManifest.xml").readText()
         val filePaths = resolveProjectFile("app/src/main/res/xml/file_paths.xml").readText()
+        val permissionsSection = LegalDocuments.privacyPolicy.sections.first {
+            it.title.contains("permissions", ignoreCase = true)
+        }
+        val declaredPermissionsTable = permissionsSection.blocks
+            .filterIsInstance<LegalBlock.Table>()
+            .first()
+        val documentedPermissions = declaredPermissionsTable.rows
+            .map { row -> row[0].toPlainText().trim() }
+            .toSet()
 
-        // Declared permissions in app manifest must match PrivacyPolicyDocument.declaredPermissions exactly
+        // Declared permissions in app manifest must match Section 6's table exactly
         val usesPermRegex = Regex("""<uses-permission\s+android:name="([^"]+)"""")
         val manifestPermissions = usesPermRegex.findAll(manifest)
             .map { it.groupValues[1] }
             .toSet()
-        val documentedPermissions = PrivacyPolicyDocument.declaredPermissions
-            .map { it.permissionName }
-            .toSet()
         assertEquals(
-            "App AndroidManifest.xml permissions drifted from PrivacyPolicyDocument.declaredPermissions",
+            "App AndroidManifest.xml permissions drifted from PRIVACY_POLICY.md Section 6",
             documentedPermissions,
             manifestPermissions,
         )
 
-        // None of the never-requested permissions may appear in AndroidManifest.xml
-        PrivacyPolicyDocument.neverRequestedPermissions
-            .filterNot { it.contains("SMS") }
-            .forEach { forbidden ->
-                assertFalse(
-                    "Forbidden permission '$forbidden' must not be declared in AndroidManifest.xml",
-                    manifest.contains("android.permission.$forbidden"),
-                )
-            }
+        // Forbidden permissions documented in Section 6 must never appear in AndroidManifest.xml
+        val neverRequestedPermissions = listOf(
+            "CAMERA",
+            "READ_EXTERNAL_STORAGE",
+            "WRITE_EXTERNAL_STORAGE",
+            "READ_MEDIA_IMAGES",
+            "MANAGE_EXTERNAL_STORAGE",
+            "ACCESS_FINE_LOCATION",
+            "ACCESS_COARSE_LOCATION",
+            "RECORD_AUDIO",
+            "READ_CONTACTS",
+            "QUERY_ALL_PACKAGES",
+            "USE_EXACT_ALARM",
+            "FOREGROUND_SERVICE",
+        )
+        val sectionText = permissionsSection.blocks.joinToString("\n") { block ->
+            if (block is LegalBlock.Paragraph) block.spans.toPlainText() else ""
+        }
+        neverRequestedPermissions.forEach { forbidden ->
+            assertTrue(
+                "Expected '$forbidden' in PRIVACY_POLICY.md Section 6 never-requested disclosure",
+                sectionText.contains(forbidden),
+            )
+            assertFalse(
+                "Forbidden permission '$forbidden' must not be declared in AndroidManifest.xml",
+                manifest.contains("android.permission.$forbidden"),
+            )
+        }
 
         // FileProvider must only expose cache-path ai_images/ (never wildcard root)
         assertTrue(filePaths.contains("""path="ai_images/""""))
@@ -185,10 +175,7 @@ class PrivacyPolicyContentParityTest {
         val logCallRegex = Regex("""(?m)^\s*import\s+android\.util\.Log\b|\bandroid\.util\.Log\.""")
         val offenders = mainSourceRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" }
-            .filter { file ->
-                // Ignore prose string literals in PrivacyPolicyContent.kt mentioning android.util.Log
-                file.name != "PrivacyPolicyContent.kt" && logCallRegex.containsMatchIn(file.readText())
-            }
+            .filter { file -> logCallRegex.containsMatchIn(file.readText()) }
             .map { it.relativeTo(mainSourceRoot).path }
             .toList()
         assertEquals(
@@ -198,90 +185,15 @@ class PrivacyPolicyContentParityTest {
         )
     }
 
-    private fun buildRenderedCorpus(): String = buildString {
-        appendLine(PrivacyPolicyDocument.EFFECTIVE_DATE)
-        appendLine(PrivacyPolicyDocument.LAST_UPDATED)
-        appendLine(PrivacyPolicyDocument.APP_NAME)
-        appendLine(PrivacyPolicyDocument.PACKAGE_NAME)
-        appendLine(PrivacyPolicyDocument.overviewIntro)
-        PrivacyPolicyDocument.corePillars.forEach {
-            appendLine(it.title)
-            appendLine(it.summary)
-        }
-        appendLine(PrivacyPolicyDocument.egressIntro)
-        PrivacyPolicyDocument.egressCircumstances.forEach {
-            appendLine(it.title)
-            appendLine(it.body)
-        }
-        appendLine(PrivacyPolicyDocument.localStorageIntro)
-        (PrivacyPolicyDocument.localStorageEntries + PrivacyPolicyDocument.nonPersonalLocalFiles).forEach {
-            appendLine(it.category)
-            appendLine(it.storageLocation)
-            it.fileTokens.forEach { token -> appendLine(token) }
-            appendLine(it.fieldsStored)
-            appendLine(it.purpose)
-        }
-        appendLine(PrivacyPolicyDocument.notCollectedIntro)
-        PrivacyPolicyDocument.notCollectedItems.forEach { appendLine(it) }
-        appendLine(PrivacyPolicyDocument.aiIntro)
-        PrivacyPolicyDocument.aiNanoPoints.forEach {
-            appendLine(it.title)
-            appendLine(it.body)
-        }
-        appendLine(PrivacyPolicyDocument.mlKitDiagnosticsHeading)
-        appendLine(PrivacyPolicyDocument.mlKitDiagnosticsIntro)
-        PrivacyPolicyDocument.mlKitDiagnosticFields.forEach { appendLine(it) }
-        appendLine(PrivacyPolicyDocument.mlKitDiagnosticsAssurance)
-        appendLine(PrivacyPolicyDocument.byokEndpointToken)
-        PrivacyPolicyDocument.aiByokPoints.forEach {
-            appendLine(it.title)
-            appendLine(it.body)
-        }
-        PrivacyPolicyDocument.aiDisabledPoints.forEach { appendLine(it) }
-        appendLine(PrivacyPolicyDocument.aiReviewNote)
-        PrivacyPolicyDocument.photoLifecycleItems.forEach {
-            appendLine(it.title)
-            appendLine(it.body)
-        }
-        appendLine(PrivacyPolicyDocument.permissionsIntro)
-        (PrivacyPolicyDocument.declaredPermissions + PrivacyPolicyDocument.mergedManifestEntries).forEach {
-            appendLine(it.permissionName)
-            appendLine(it.sourceLabel.orEmpty())
-            appendLine(it.purpose)
-        }
-        PrivacyPolicyDocument.neverRequestedPermissions.forEach { appendLine(it) }
-        PrivacyPolicyDocument.apiKeySecurityPoints.forEach { appendLine(it) }
-        PrivacyPolicyDocument.autoBackupPoints.forEach { appendLine(it) }
-        appendLine(PrivacyPolicyDocument.manualExportIntro)
-        PrivacyPolicyDocument.manualExportItems.forEach {
-            appendLine(it.title)
-            appendLine(it.body)
-        }
-        appendLine(PrivacyPolicyDocument.unencryptedExportWarning)
-        appendLine(PrivacyPolicyDocument.externalLinksIntro)
-        PrivacyPolicyDocument.retentionControls.forEach {
-            appendLine(it.title)
-            appendLine(it.body)
-        }
-        appendLine(PrivacyPolicyDocument.healthNoticeBody)
-        appendLine(PrivacyPolicyDocument.childrenPrivacyBody)
-        appendLine(PrivacyPolicyDocument.changesPolicyBody)
-        appendLine(PrivacyPolicyDocument.contactBody)
-    }
+    private fun resolveProjectFile(relativeFromRoot: String): File = listOf(
+        File(relativeFromRoot),
+        File("..", relativeFromRoot),
+    ).firstOrNull { it.isFile }
+        ?: error("Could not locate project file '$relativeFromRoot'")
 
-    private fun resolveProjectFile(relativeFromRoot: String): File {
-        return listOf(
-            File(relativeFromRoot),
-            File("..", relativeFromRoot),
-        ).firstOrNull { it.isFile }
-            ?: error("Could not locate project file '$relativeFromRoot'")
-    }
-
-    private fun resolveProjectDirectory(relativeFromRoot: String): File {
-        return listOf(
-            File(relativeFromRoot),
-            File("..", relativeFromRoot),
-        ).firstOrNull { it.isDirectory }
-            ?: error("Could not locate project directory '$relativeFromRoot'")
-    }
+    private fun resolveProjectDirectory(relativeFromRoot: String): File = listOf(
+        File(relativeFromRoot),
+        File("..", relativeFromRoot),
+    ).firstOrNull { it.isDirectory }
+        ?: error("Could not locate project directory '$relativeFromRoot'")
 }

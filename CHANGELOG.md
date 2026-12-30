@@ -14,10 +14,12 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 ## [Unreleased]
 
 ### Added
+- Added an in-app **Terms of use & disclaimer** screen under **Settings → About** (`TERMS_OF_USE.md`) covering health disclaimers, nutrition and AI accuracy limits, assumption of risk, local backups, and GPLv3 licensing, with cross-navigation to and from the **Privacy policy** screen.
 - Licensed Kcalio under the GNU General Public License v3.0 (`LICENSE`).
 - Added `CHANGELOG.md` and automated GitHub Release notes extraction from the matching changelog section.
 
 ### Changed
+- Unified the in-app **Privacy policy** and **Terms of use & disclaimer** screens on a shared Markdown-driven reader generated from `PRIVACY_POLICY.md` and `TERMS_OF_USE.md` at build time, with background warm-up when opening Settings and updated cross-references in `PRIVACY_POLICY.md` and `README.md`.
 - Linked `README.md` directly to GitHub Releases and added a GPLv3 license badge and section.
 
 ## [1.0] - 2026-12-30

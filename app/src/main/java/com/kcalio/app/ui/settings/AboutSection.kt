@@ -2,7 +2,6 @@ package com.kcalio.app.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +13,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
@@ -27,7 +27,6 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -50,6 +49,7 @@ internal fun AboutSection(
     onOpenGithubRepo: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenTermsOfUse: () -> Unit = {},
     appVersionName: String = BuildConfig.VERSION_NAME,
     showHeader: Boolean = true,
 ) {
@@ -89,26 +89,20 @@ internal fun AboutSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.extraLarge)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.extraLarge)
                 .padding(start = 16.dp, top = 14.dp, end = 12.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
+            Icon(
+                painter = painterResource(R.drawable.ic_launcher_monochrome),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .size(46.dp)
-                    .clip(emblemShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_launcher_monochrome),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(42.dp),
-                )
-            }
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest, emblemShape)
+                    .padding(2.dp),
+            )
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -150,28 +144,45 @@ internal fun AboutSection(
             }
         }
 
-        SettingsSegmentedRow(
-            title = stringResource(R.string.settings_about_privacy_policy_title),
-            supportingText = stringResource(R.string.settings_about_privacy_policy_summary),
-            onClick = onOpenPrivacyPolicy,
-            index = 0,
-            count = 1,
-            leadingContent = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            SettingsSegmentedRow(
+                title = stringResource(R.string.settings_about_privacy_policy_title),
+                supportingText = stringResource(R.string.settings_about_privacy_policy_summary),
+                onClick = onOpenPrivacyPolicy,
+                index = 0,
+                count = 2,
+                leadingContent = {
                     Icon(
                         painter = painterResource(R.drawable.ic_privacy_tip),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                            .padding(10.dp),
                     )
-                }
-            },
-        )
+                },
+            )
+
+            SettingsSegmentedRow(
+                title = stringResource(R.string.settings_about_terms_of_use_title),
+                supportingText = stringResource(R.string.settings_about_terms_of_use_summary),
+                onClick = onOpenTermsOfUse,
+                index = 1,
+                count = 2,
+                leadingContent = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_description),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(MaterialTheme.colorScheme.tertiaryContainer, CircleShape)
+                            .padding(10.dp),
+                    )
+                },
+            )
+        }
     }
 }
 

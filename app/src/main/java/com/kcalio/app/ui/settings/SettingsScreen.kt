@@ -116,11 +116,14 @@ import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.components.rememberWindowBreakpoints
+import com.kcalio.app.ui.settings.legal.LegalDocuments
 import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -219,6 +222,7 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit = {},
     onSelectColorPalette: (AppColorPalette) -> Unit = {},
     onOpenPrivacyPolicy: () -> Unit = {},
+    onOpenTermsOfUse: () -> Unit = {},
     onOpenExternalUrl: ((String) -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
 ) {
@@ -227,6 +231,14 @@ fun SettingsScreen(
     var showGoalCalculatorSheet by rememberSaveable { mutableStateOf(false) }
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var activeCategory by rememberSaveable(initialCategory) { mutableStateOf(initialCategory) }
+
+    // Pre-parse legal Markdown documents off the main thread while the user is in Settings so
+    // first navigation to Privacy Policy or Terms of Use incurs zero main-thread parsing cost.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Default) {
+            LegalDocuments.warmUp()
+        }
+    }
 
     // Hoist LocalUriHandler once at screen root instead of reading it inside LazyColumn items.
     val uriHandler = LocalUriHandler.current
@@ -440,6 +452,7 @@ fun SettingsScreen(
                             opensInBrowserLabel = opensInBrowserLabel,
                             onOpenGithubRepo = onOpenGithubRepo,
                             onOpenPrivacyPolicy = onOpenPrivacyPolicy,
+                            onOpenTermsOfUse = onOpenTermsOfUse,
                         )
 
                         Spacer(modifier = Modifier.height(16.dp))
@@ -596,6 +609,7 @@ fun SettingsScreen(
                                 opensInBrowserLabel = opensInBrowserLabel,
                                 onOpenGithubRepo = onOpenGithubRepo,
                                 onOpenPrivacyPolicy = onOpenPrivacyPolicy,
+                                onOpenTermsOfUse = onOpenTermsOfUse,
                                 modifier = sectionModifier,
                             )
 

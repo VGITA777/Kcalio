@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -41,6 +42,7 @@ import com.kcalio.app.ui.settings.PrivacyPolicyScreen
 import com.kcalio.app.ui.settings.SettingsCategory
 import com.kcalio.app.ui.settings.SettingsScreen
 import com.kcalio.app.ui.settings.SettingsViewModel
+import com.kcalio.app.ui.settings.TermsOfUseScreen
 import com.kcalio.app.ui.statistics.ProvideStatisticsScreenResources
 import com.kcalio.app.ui.statistics.StatisticsScreen
 import com.kcalio.app.ui.statistics.StatisticsViewModel
@@ -135,10 +137,10 @@ fun AppNavDisplay(
 
                 // Keep navigation state in sync when a user swipe or interrupted scroll settles on a tab.
                 LaunchedEffect(pagerState, navigator) {
-                    snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
+                    snapshotFlow { if (pagerState.isScrollInProgress) -1 else pagerState.settledPage }
                         .distinctUntilChanged()
-                        .collect { (isScrolling, settledPage) ->
-                            if (!isScrolling) {
+                        .collect { settledPage ->
+                            if (settledPage >= 0) {
                                 val settledRoute = TopLevelDestination.fromIndex(settledPage).route
                                 if (navigationState.topLevelRoute != settledRoute) {
                                     focusManager.clearFocus(force = true)
@@ -281,12 +283,27 @@ fun AppNavDisplay(
                                     onOpenPrivacyPolicy = {
                                         navigator.pushDistinct(Route.PrivacyPolicy)
                                     },
+                                    onOpenTermsOfUse = {
+                                        navigator.pushDistinct(Route.TermsOfUse)
+                                    },
                                 )
                             }
 
                             entry<Route.PrivacyPolicy> {
                                 PrivacyPolicyScreen(
                                     onNavigateBack = { navigator.popSafely(Route.PrivacyPolicy) },
+                                    onOpenTermsOfUse = {
+                                        navigator.pushDistinct(Route.TermsOfUse)
+                                    },
+                                )
+                            }
+
+                            entry<Route.TermsOfUse> {
+                                TermsOfUseScreen(
+                                    onNavigateBack = { navigator.popSafely(Route.TermsOfUse) },
+                                    onOpenPrivacyPolicy = {
+                                        navigator.pushDistinct(Route.PrivacyPolicy)
+                                    },
                                 )
                             }
                         },
@@ -384,15 +401,14 @@ private fun DiaryRouteContent(
     onOpenStatistics: (StatisticsFocusSection) -> Unit,
 ) {
     val uiState by diaryViewModel.uiState.collectAsState()
-    val currentOnConsumePendingDiaryDate by rememberUpdatedState(onConsumePendingDiaryDate)
 
     if (pendingDiaryDateIso != null) {
-        LaunchedEffect(pendingDiaryDateIso) {
+        SideEffect(pendingDiaryDateIso) {
             val targetDate = runCatching { LocalDate.parse(pendingDiaryDateIso) }.getOrNull()
             if (targetDate != null) {
                 diaryViewModel.selectDate(targetDate)
             }
-            currentOnConsumePendingDiaryDate()
+            onConsumePendingDiaryDate()
         }
     }
 
@@ -601,6 +617,7 @@ private fun SettingsRoute(
     initialCategory: SettingsCategory?,
     onNavigateBack: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
+    onOpenTermsOfUse: () -> Unit,
 ) {
     val initialStatusMessage = remember(databaseGeneration) {
         consumePendingRestoreMessage()
@@ -649,6 +666,7 @@ private fun SettingsRoute(
         onSelectThemeMode = settingsViewModel::setThemeMode,
         onSelectColorPalette = settingsViewModel::setColorPalette,
         onOpenPrivacyPolicy = onOpenPrivacyPolicy,
+        onOpenTermsOfUse = onOpenTermsOfUse,
         initialCategory = initialCategory,
     )
 }

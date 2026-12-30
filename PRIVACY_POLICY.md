@@ -1,13 +1,11 @@
 # Privacy Policy for Kcalio
 
 **Effective Date:** December 29, 2026  
-**Last Updated:** December 29, 2026  
+**Last Updated:** December 30, 2026  
 **Application:** Kcalio (`com.kcalio.app`)  
 **Source Repository:** [https://github.com/VGITA777/Kcalio](https://github.com/VGITA777/Kcalio)
 
 ---
-
-## 1. Overview
 
 Kcalio is an offline-first, open-source Android nutrition and calorie tracking application. Privacy is a core architectural principle of Kcalio:
 
@@ -16,12 +14,16 @@ Kcalio is an offline-first, open-source Android nutrition and calorie tracking a
 - **No ads, cross-app tracking, or developer analytics:** Kcalio contains no advertising SDKs, behavioral analytics, crash-reporting telemetry, or cross-app tracking operated by the developer. *(For technical diagnostics collected directly by Google's bundled ML Kit GenAI Prompt SDK, see Section 4.1.)*
 - **Local-first storage:** Your food diary, custom foods, body weight history, goals, body metrics, and settings are stored exclusively on your device.
 
+---
+
+## 1. Overview
+
 Data leaves your device **only** in the following circumstances:
 1. You explicitly choose to use the optional **Cloud BYOK (Bring Your Own Key)** AI meal estimation feature (or tap **Test connection** in Settings), which sends requests directly from your device to Google's Gemini API using your own API key;
 2. You explicitly tap **Download Gemini Nano** in Settings to download optional on-device **Gemini Nano** model weights via Android's AICore / Google Play services;
 3. Google's bundled **ML Kit GenAI Prompt SDK** (`com.google.mlkit:genai-prompt`) initializes locally on process start and, when AI routing mode includes on-device Gemini Nano (`Auto` or `On-device Nano only`), performs availability checks and may transmit limited technical SDK diagnostics (device/OS/hardware info, app package/version, per-installation ML Kit identifier, and SDK status/latency/error metrics — **never** meal prompts, photos, nutrition logs, or AI outputs) over HTTPS to Google (see Section 4.1);
 4. You manually export a backup or spreadsheet (`.sqlite`, `.json`, or `.csv`) to a storage location you select; or
-5. You explicitly tap an external link in Settings or in the in-app Privacy Policy screen to open a website in your browser.
+5. You explicitly tap an external link in Settings, in the in-app Privacy Policy screen, or in the in-app Terms of Use & Disclaimer screen to open a website in your browser.
 
 ---
 
@@ -152,14 +154,15 @@ Exported `.sqlite`, `.json`, and `.csv` files are written directly to the destin
 
 ## 8. External Links
 
-Settings and the in-app Privacy Policy screen provide optional links that open in your device's web browser only when you tap them:
+Settings, the in-app Privacy Policy screen, and the in-app Terms of Use & Disclaimer screen provide optional links that open in your device's web browser only when you tap them:
 
 - Google AI Studio API Keys (**Settings → AI meal estimator**): [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)
 - Google Gemini API Model Documentation (**Settings → AI meal estimator**): [https://ai.google.dev/gemini-api/docs/models](https://ai.google.dev/gemini-api/docs/models)
 - Kcalio GitHub Repository (**Settings → About**): [https://github.com/VGITA777/Kcalio](https://github.com/VGITA777/Kcalio)
 - Kcalio Privacy Policy online copy (in-app **Privacy policy** screen via **Settings → About → Privacy policy**): [https://github.com/VGITA777/Kcalio/blob/master/PRIVACY_POLICY.md](https://github.com/VGITA777/Kcalio/blob/master/PRIVACY_POLICY.md)
+- Kcalio Terms of Use & Health Disclaimer online copy (in-app **Terms of use & disclaimer** screen via **Settings → About → Terms of use & disclaimer**): [https://github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md](https://github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md)
 
-The in-app Privacy Policy screen also includes optional reference links to third-party Google documentation (Section 4) and the Kcalio GitHub Issue Tracker (Section 13). These external websites are operated by third parties (Google and GitHub) and are governed by their own privacy policies.
+The in-app Privacy Policy screen also includes optional reference links to third-party Google documentation (Section 4) and the Kcalio GitHub Issue Tracker (Section 13), and the in-app Terms of Use & Disclaimer screen also includes optional reference links to third-party Google terms and documentation, the GNU GPL v3.0 license on GitHub, and the Kcalio GitHub Repository and Issue Tracker. These external websites are operated by third parties (Google and GitHub) and are governed by their own privacy policies.
 
 ---
 
@@ -178,7 +181,7 @@ Because Kcalio stores your data locally on your device without any developer ser
 
 ## 10. Health & Nutrition Information Notice
 
-Kcalio processes self-entered nutrition, calorie, body metric, and body weight information solely to provide personal dietary tracking on your device. Kcalio is not a medical device and does not provide medical advice. Except for meal descriptions or downscaled meal photos you explicitly choose to send to Google's Gemini API via Cloud BYOK, your health, nutrition, body metric, and weight data is never transmitted off-device or shared with any third party (including Google ML Kit diagnostics).
+Kcalio processes self-entered nutrition, calorie, body metric, and body weight information solely to provide personal dietary tracking on your device. Kcalio is not a medical device and does not provide medical advice. For Kcalio's full medical disclaimer, nutrition and AI accuracy disclosures, and limitation of liability, see the [Terms of Use & Health Disclaimer](https://github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md). Except for meal descriptions or downscaled meal photos you explicitly choose to send to Google's Gemini API via Cloud BYOK, your health, nutrition, body metric, and weight data is never transmitted off-device or shared with any third party (including Google ML Kit diagnostics).
 
 ---
 

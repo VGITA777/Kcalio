@@ -11,6 +11,16 @@ object KcalioProjectLinks {
     const val PRIVACY_POLICY_DISPLAY_HOST: String =
         "github.com/VGITA777/Kcalio/blob/master/PRIVACY_POLICY.md"
 
+    const val TERMS_OF_USE_URL: String =
+        "https://github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md"
+    const val TERMS_OF_USE_DISPLAY_HOST: String =
+        "github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md"
+
+    const val LICENSE_URL: String =
+        "https://github.com/VGITA777/Kcalio/blob/master/LICENSE"
+    const val LICENSE_DISPLAY_HOST: String =
+        "github.com/VGITA777/Kcalio/blob/master/LICENSE"
+
     /**
      * Opens an external HTTPS link through [uriHandler] without throwing when no browser
      * application is installed or able to handle the intent.

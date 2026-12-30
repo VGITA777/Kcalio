@@ -40,7 +40,7 @@ Most calorie trackers lock basic tools behind subscriptions, require an account,
 
 Kcalio has **no developer backend, no sign-up, and no ads**. Everything is stored locally on your device, and any optional Gemini API key is encrypted at rest using Android Keystore + Tink.
 
-Read the full [Privacy Policy](PRIVACY_POLICY.md) for complete details.
+Read the full [Privacy Policy](PRIVACY_POLICY.md) and [Terms of Use & Health Disclaimer](TERMS_OF_USE.md) for complete details.
 
 ---
 

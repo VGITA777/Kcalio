@@ -1,0 +1,114 @@
+# Terms of Use & Health Disclaimer for Kcalio
+
+**Effective Date:** December 30, 2026  
+**Last Updated:** December 30, 2026  
+**Application:** Kcalio (`com.kcalio.app`)  
+**Source Repository:** [https://github.com/VGITA777/Kcalio](https://github.com/VGITA777/Kcalio)  
+**Software License:** [GNU General Public License v3.0 (GPLv3)](https://github.com/VGITA777/Kcalio/blob/master/LICENSE)
+
+---
+
+Kcalio is a free, open-source personal nutrition diary. Please understand these key boundaries before relying on calorie targets, catalog data, or AI estimates:
+
+- **Not medical advice:** Kcalio is not a medical device and never replaces a physician, registered dietitian, or clinical care.
+- **Estimates & AI require your review:** Catalog values, Mifflin-St Jeor formulas, and AI meal estimates are rough approximations—always verify before logging.
+- **Use at your own risk — no liability:** You assume full risk for dietary and health decisions. To the maximum extent permitted by law, the developer is not liable for health issues, data loss, or API fees.
+
+---
+
+## 1. Acceptance of These Terms
+
+By downloading, installing, or using **Kcalio** (`com.kcalio.app`), you agree to be bound by these Terms of Use & Health Disclaimer. If you do not agree to these terms, do not use Kcalio and uninstall it from your device.
+
+- **Personal offline-first tool:** Kcalio is a free, open-source Android nutrition and calorie tracking application maintained by **VGITA777**. It operates locally on your device with no user accounts, no subscriptions, and no developer-operated backend servers.
+- **Related documents:** Your privacy and local data handling are described in the [Privacy Policy](https://github.com/VGITA777/Kcalio/blob/master/PRIVACY_POLICY.md). Source code rights, redistribution, and modification freedoms are governed by the [GNU General Public License v3.0](https://github.com/VGITA777/Kcalio/blob/master/LICENSE).
+
+---
+
+## 2. Health, Medical & Nutrition Disclaimer
+
+**Kcalio is not a medical device and does not provide medical, clinical, diagnostic, therapeutic, or professional dietetic advice.** All calorie targets, macronutrient breakdowns, weight trends, food entries, and optional AI estimates in Kcalio are provided strictly for general personal informational and self-tracking purposes.
+
+- **Consult a qualified healthcare professional:** Always consult a licensed physician, registered dietitian, or other qualified healthcare provider before starting or changing any diet, calorie deficit or surplus, macronutrient target, weight-management plan, or exercise routine. This is especially important if you are under 18, pregnant or nursing, taking prescription medications, managing a medical condition (such as diabetes, kidney disease, cardiovascular disease, metabolic disorders, or severe food allergies), or have a history of disordered eating.
+- **General population equations & non-clinical alerts:** Kcalio's Goal Calculator applies standard population-level formulas (Mifflin-St Jeor BMR, TDEE activity multipliers, and a `7,700 kcal/kg` body-mass approximation) and displays general non-clinical threshold warnings (for example, targets below `1,200 kcal/day` for female or `1,500 kcal/day` for male, or weight-loss rates exceeding `1.0 kg/week`). These formulas and alerts are rough mathematical heuristics—they cannot evaluate your individual health status, clinical safety, or nutritional adequacy.
+- **Allergies, intolerances & ingredients:** Kcalio does **not** track allergens, ingredient lists, food safety, cross-contamination risks, or drug-nutrient interactions. Never rely on Kcalio to determine whether a food is safe for you to consume.
+- **Medical emergencies:** Never disregard professional medical advice or delay seeking medical attention because of any calculation, target, chart, or estimate displayed in Kcalio. If you experience a medical emergency, contact emergency services immediately.
+
+---
+
+## 3. Accuracy of Nutrition Data, Calculations & AI Estimates
+
+Nutrition values and estimates in Kcalio are approximations and may contain errors, omissions, or outdated figures.
+
+### 3.1 Offline Food Catalog & Custom Foods
+- Kcalio bundles a read-only offline food database (`catalog.db`) compiled from public reference datasets (USDA FoodData Central Foundation & SR Legacy) and curated Philippine food entries.
+- Reference nutrition values represent general averages and can differ substantially from the specific food you eat due to brand reformulations, regional recipes, preparation methods, moisture loss, or measurement inaccuracies.
+- Any custom foods, quick-add entries, or manual edits you create are solely your responsibility to verify against packaging labels or authoritative nutrition sources.
+
+### 3.2 Optional AI Meal Estimation (Cloud BYOK & On-Device Gemini Nano)
+- Optional AI meal estimation—whether powered by Google's Gemini API using your own API key (Cloud BYOK) or on-device Gemini Nano (`com.google.mlkit:genai-prompt`)—produces **rough automated estimates only**.
+- AI models can misidentify dishes, miss hidden ingredients (such as cooking oils, sauces, dressings, or sugars), misjudge portion weights from text or photos, or generate inaccurate calorie and macronutrient values.
+- Kcalio never logs AI outputs automatically: every result opens in an editable **Review & Confirm** sheet. You are solely responsible for reviewing, correcting, or discarding any AI estimate before logging or relying on it.
+
+### 3.3 Goal Formulas & Weight Trends
+- Calculated BMR, TDEE, daily calorie and macro targets, 7-day rolling weight averages, streaks, and projected finish dates are simplified mathematical projections based on self-entered data.
+- Individual metabolism, body composition, hydration, and health factors vary widely. Kcalio does not guarantee any weight loss, weight gain, body-composition change, or health outcome.
+
+---
+
+## 4. Assumption of Risk & Limitation of Liability
+
+- **Assumption of risk:** You expressly acknowledge and agree that your use of Kcalio—and any dietary, nutritional, calorie-restriction, weight-management, or health-related decision you make based on information, formulas, catalog data, or AI estimates in the app—is **entirely at your own risk**.
+- **Limitation of liability:** To the maximum extent permitted by applicable law, in no event shall the developer (**VGITA777**), copyright holders, or contributors to Kcalio be liable to you or any third party for any direct, indirect, incidental, special, consequential, exemplary, or punitive damages—including, without limitation, any **personal injury, illness, adverse health effect, nutritional deficiency, allergic reaction, eating-disorder harm, medical complication, loss of data, device failure, or third-party API billing charges**—arising out of or in any way connected with your access to, use of, inability to use, or reliance on Kcalio, even if advised of the possibility of such damages.
+- **Mandatory statutory rights:** Some jurisdictions do not allow the exclusion or limitation of certain warranties or liability (such as liability for death or personal injury resulting from gross negligence, willful misconduct, or non-waivable consumer rights). In such jurisdictions, the developer's liability is limited to the fullest extent permitted by applicable law.
+
+---
+
+## 5. Disclaimer of Warranties ("As Is")
+
+Consistent with Sections 15–17 of the [GNU General Public License v3.0](https://github.com/VGITA777/Kcalio/blob/master/LICENSE), Kcalio is provided **"AS IS"** and **"AS AVAILABLE"**, without warranty of any kind, whether express, implied, or statutory, including without limitation implied warranties of merchantability, fitness for a particular purpose, accuracy, reliability, uninterrupted availability, or non-infringement.
+
+The developer makes no guarantee that Kcalio will be free of bugs or calculation defects, remain compatible with every Android device or OS update, or continue working with third-party APIs or system services (such as Google Gemini API or Android AICore).
+
+---
+
+## 6. Third-Party Services, BYOK API Keys & External Links
+
+- **Cloud BYOK (Bring Your Own Key):** If you choose to supply your own Google Gemini API key, Kcalio sends meal estimation requests directly from your device over HTTPS to Google's Gemini Developer REST API (`generativelanguage.googleapis.com`). You are solely responsible for safeguarding your API key, complying with Google's [Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/terms) and [Google Privacy Policy](https://policies.google.com/privacy), and paying any usage fees, billing charges, or quota overages incurred on your Google AI Studio or Google Cloud account.
+- **On-device Gemini Nano & Android AICore:** Optional on-device AI inference depends on Android AICore and Google Play services (`com.google.mlkit:genai-prompt`), which are operated and updated by Google and your device manufacturer under their respective terms.
+- **External links:** Kcalio includes optional links to third-party websites (such as GitHub, Google AI Studio, and Google documentation). The developer does not control and is not responsible for the content, availability, policies, or practices of any external website.
+
+---
+
+## 7. Local Data, Backups & User Responsibility
+
+- **No developer cloud backup:** Kcalio stores your diary, custom foods, goals, and weight logs exclusively on your device (`user.db` and `kcalio_preferences`) and explicitly disables Android Cloud Auto Backup and Device-to-Device transfer (`android:allowBackup="false"`).
+- **Your responsibility to back up:** You are solely responsible for creating and maintaining your own backups through **Settings → Data & backup** (`.sqlite`, `.json`, or `.csv` exports). Uninstalling Kcalio, clearing app storage, losing or resetting your device, or restoring an older or invalid `.sqlite` snapshot will permanently erase or overwrite local data, and the developer cannot recover lost data.
+- **Unencrypted exports:** Manually exported `.sqlite`, `.json`, and `.csv` files are not encrypted by Kcalio. Protecting those files once saved to device storage or a third-party cloud service is solely your responsibility.
+
+---
+
+## 8. Eligibility & Acceptable Use
+
+- **Minimum age:** Kcalio is intended for personal, lawful use by individuals who are at least 13 years old (or the minimum age required in their jurisdiction, with parent or guardian permission where required by law).
+- **Acceptable use:** You agree not to use Kcalio's optional third-party AI integrations to submit unlawful, abusive, or policy-violating content, and not to misrepresent modified or third-party builds as official releases published by **VGITA777**.
+
+---
+
+## 9. Open-Source License (GNU GPL v3.0)
+
+Kcalio's source code is free software licensed under the [GNU General Public License v3.0 (GPLv3)](https://github.com/VGITA777/Kcalio/blob/master/LICENSE).
+
+Nothing in these Terms of Use & Health Disclaimer restricts the rights granted to you under the GPLv3 to run, study, copy, modify, or redistribute the software in accordance with that license. If any provision of these Terms conflicts with your source-code licensing freedoms under the GPLv3, the GPLv3 controls with respect to those software licensing rights.
+
+---
+
+## 10. Changes to These Terms & Contact
+
+These Terms of Use & Health Disclaimer may be updated from time to time to reflect changes in Kcalio's features, third-party dependencies, or legal requirements. Updates will be published in `TERMS_OF_USE.md` in the Kcalio repository (and synced to the in-app Terms of Use & Disclaimer screen in subsequent app releases) with a revised **Last Updated** date. Your continued use of Kcalio after changes are published indicates your acceptance of the updated terms.
+
+If you have questions about these Terms of Use & Health Disclaimer, please open an issue or reach out via the official open-source repository maintained by **VGITA777**:
+
+- **GitHub Repository:** [https://github.com/VGITA777/Kcalio](https://github.com/VGITA777/Kcalio)
+- **Issue Tracker:** [https://github.com/VGITA777/Kcalio/issues](https://github.com/VGITA777/Kcalio/issues)
+- **Online Copy:** [https://github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md](https://github.com/VGITA777/Kcalio/blob/master/TERMS_OF_USE.md)

@@ -55,6 +55,35 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun termsOfUseRoute_pushesDistinctAndCrossNavigatesWithPrivacyPolicySafely() {
+        val state = createNavigationState()
+        val navigator = AppNavigator(state)
+
+        assertTrue(navigator.pushDistinct(Route.Settings))
+        assertTrue(navigator.pushDistinct(Route.TermsOfUse))
+        assertFalse(navigator.pushDistinct(Route.TermsOfUse))
+        assertEquals(Route.TermsOfUse, navigator.currentTopRoute)
+        assertFalse(navigator.isTopLevelRoute)
+
+        assertFalse(navigator.popSafely(expectedTop = Route.Settings))
+        assertEquals(Route.TermsOfUse, navigator.currentTopRoute)
+
+        // Cross-navigate from Terms of Use to Privacy Policy and unwind cleanly
+        assertTrue(navigator.pushDistinct(Route.PrivacyPolicy))
+        assertEquals(Route.PrivacyPolicy, navigator.currentTopRoute)
+
+        assertTrue(navigator.popSafely(expectedTop = Route.PrivacyPolicy))
+        assertEquals(Route.TermsOfUse, navigator.currentTopRoute)
+
+        assertTrue(navigator.popSafely(expectedTop = Route.TermsOfUse))
+        assertEquals(Route.Settings, navigator.currentTopRoute)
+
+        assertTrue(navigator.popSafely(expectedTop = Route.Settings))
+        assertEquals(Route.Diary, navigator.currentTopRoute)
+        assertTrue(navigator.isTopLevelRoute)
+    }
+
+    @Test
     fun getTopLevelRoutesInUseAndPopSafelyGuards() {
         val state = createNavigationState()
         val navigator = AppNavigator(state)
