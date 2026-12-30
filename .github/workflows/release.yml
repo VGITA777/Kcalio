@@ -7,20 +7,32 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-and-release:
-    name: Build & Release Signed APK
+  build:
+    name: Build & Verify Release APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      should_publish: ${{ steps.version.outputs.should_publish }}
+      tag: ${{ steps.version.outputs.tag }}
+      release_state: ${{ steps.version.outputs.release_state }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      has_notes: ${{ steps.changelog.outputs.has_notes }}
+      notes_source: ${{ steps.changelog.outputs.notes_source }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Check app version and existing release
         id: version
@@ -127,7 +139,7 @@ jobs:
           fi
 
       - name: Validate signing secrets
-        if: steps.version.outputs.should_build == 'true'
+        if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -164,14 +176,14 @@ jobs:
 
       - name: Set up JDK 25
         if: steps.version.outputs.should_build == 'true'
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "25"
 
       - name: Set up Gradle
         if: steps.version.outputs.should_build == 'true'
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Run unit tests
         if: steps.version.outputs.should_build == 'true'
@@ -180,7 +192,7 @@ jobs:
           ./gradlew :app:testDebugUnitTest -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Decode release keystore
-        if: steps.version.outputs.should_build == 'true'
+        if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
@@ -192,7 +204,7 @@ jobs:
           fi
 
       - name: Build signed release APK
-        if: steps.version.outputs.should_build == 'true'
+        if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         env:
           RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -203,11 +215,11 @@ jobs:
           ./gradlew :app:assembleRelease -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Clean up keystore
-        if: always() && steps.version.outputs.should_build == 'true'
+        if: always() && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Verify signature and prepare release assets
-        if: steps.version.outputs.should_build == 'true'
+        if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
@@ -618,29 +630,86 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Publish GitHub Release
-        if: steps.version.outputs.should_publish == 'true'
+      - name: Stage publish bundle
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.version.outputs.should_publish == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_STATE: ${{ steps.version.outputs.release_state }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          VERSION_CODE: ${{ steps.version.outputs.version_code }}
           HAS_NOTES: ${{ steps.changelog.outputs.has_notes }}
           NOTES_FILE: ${{ steps.changelog.outputs.notes_file }}
-          NOTES_SOURCE: ${{ steps.changelog.outputs.notes_source }}
         run: |
-          APK_PATH="$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk"
-          SHA_PATH="$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk.sha256"
+          BUNDLE_DIR="$RUNNER_TEMP/publish-bundle"
+          rm -rf "$BUNDLE_DIR"
+          mkdir -p "$BUNDLE_DIR"
+          cp "$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk" "$BUNDLE_DIR/"
+          cp "$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk.sha256" "$BUNDLE_DIR/"
+          if [ "$HAS_NOTES" = "true" ] && [ -n "$NOTES_FILE" ] && [ -s "$NOTES_FILE" ]; then
+            cp "$NOTES_FILE" "$BUNDLE_DIR/release-notes.md"
+          fi
+
+      - name: Upload publish bundle artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.version.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-publish-bundle
+          path: ${{ runner.temp }}/publish-bundle/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload signed APK artifact (manual run)
+        if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kcalio-release-apk
+          path: ${{ runner.temp }}/release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: needs.build.outputs.should_publish == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download publish bundle artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-publish-bundle
+          path: ${{ runner.temp }}/publish-bundle
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_STATE: ${{ needs.build.outputs.release_state }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          HAS_NOTES: ${{ needs.build.outputs.has_notes }}
+          NOTES_SOURCE: ${{ needs.build.outputs.notes_source }}
+        run: |
+          BUNDLE_DIR="$RUNNER_TEMP/publish-bundle"
+          APK_PATH="$BUNDLE_DIR/Kcalio-${RELEASE_TAG}.apk"
+          SHA_PATH="$BUNDLE_DIR/Kcalio-${RELEASE_TAG}.apk.sha256"
+          NOTES_FILE="$BUNDLE_DIR/release-notes.md"
+
+          if [ ! -f "$APK_PATH" ] || [ ! -f "$SHA_PATH" ]; then
+            echo "::error::Expected release assets in $BUNDLE_DIR, but required files were missing."
+            ls -la "$BUNDLE_DIR" || true
+            exit 1
+          fi
 
           if [ "$RELEASE_STATE" = "incomplete_published" ]; then
-            gh release upload "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" --clobber
+            gh release upload "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" --repo "$GH_REPO" --clobber
             SUMMARY_NOTES_SOURCE="existing release notes preserved"
           else
             RELEASE_ARGS=(
               "$RELEASE_TAG"
               "$APK_PATH"
               "$SHA_PATH"
+              --repo "$GH_REPO"
               --target "$GITHUB_SHA"
               --title "Kcalio ${RELEASE_TAG}"
             )
@@ -664,11 +733,3 @@ jobs:
             echo "- Notes source: \`${SUMMARY_NOTES_SOURCE}\`"
             echo "- SHA-256: \`$(cat "$SHA_PATH")\`"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload signed APK artifact (manual run)
-        if: github.event_name == 'workflow_dispatch' && steps.version.outputs.should_build == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: kcalio-release-apk
-          path: ${{ runner.temp }}/release-assets/*
-          retention-days: 7
