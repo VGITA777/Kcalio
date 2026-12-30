@@ -1,7 +1,11 @@
 package com.kcalio.app.ui.settings
 
 import android.net.Uri
+import android.os.Looper
+import android.view.Window
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
@@ -68,6 +72,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -99,6 +104,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kcalio.app.R
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.domain.model.ActiveGoal
@@ -125,6 +132,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
 enum class SettingsCategory(
@@ -191,6 +199,50 @@ private val RoutingModeDescriptors = arrayOf(
     ),
 )
 
+private data class SecureWindowEntry(
+    var count: Int,
+    val hadSecureFlag: Boolean,
+)
+
+private object SecureWindowFlagCoordinator {
+    private val windowEntries = WeakHashMap<Window, SecureWindowEntry>()
+
+    fun acquire(window: Window) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "SecureWindowFlagCoordinator must be called on the main thread."
+        }
+        val existing = windowEntries[window]
+        if (existing == null) {
+            val hadSecureFlag = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+            if (!hadSecureFlag) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            windowEntries[window] = SecureWindowEntry(count = 1, hadSecureFlag = hadSecureFlag)
+        } else {
+            existing.count += 1
+        }
+    }
+
+    fun release(window: Window) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "SecureWindowFlagCoordinator must be called on the main thread."
+        }
+        val existing = windowEntries[window] ?: return
+        existing.count -= 1
+        if (existing.count <= 0) {
+            windowEntries.remove(window)
+            if (!existing.hadSecureFlag) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+}
+
+private fun clearApiKeyDraft(fieldState: TextFieldState) {
+    fieldState.clearText()
+    fieldState.undoState.clearHistory()
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class,
@@ -226,7 +278,7 @@ fun SettingsScreen(
     onOpenExternalUrl: ((String) -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
 ) {
-    val apiKeyFieldState = rememberTextFieldState()
+    val apiKeyFieldState = remember { TextFieldState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showGoalCalculatorSheet by rememberSaveable { mutableStateOf(false) }
     var pendingRestoreUriString by rememberSaveable { mutableStateOf<String?>(null) }
@@ -284,7 +336,7 @@ fun SettingsScreen(
     val clearKeyEventId = uiState.clearKeyInputEventId
     if (clearKeyEventId != null) {
         SideEffect(clearKeyEventId) {
-            apiKeyFieldState.clearText()
+            clearApiKeyDraft(apiKeyFieldState)
             onConsumeClearKeyInputEvent(clearKeyEventId)
         }
     }
@@ -305,6 +357,21 @@ fun SettingsScreen(
     val isExpandedTwoPane = breakpoints.isExpandedTwoPane
     val horizontalMargin = breakpoints.horizontalMargin
     val selectedExpandedCategory = activeCategory ?: SettingsCategory.GOAL_FORMULA
+    val isAiEstimatorActive =
+        (if (isExpandedTwoPane) selectedExpandedCategory else activeCategory) ==
+            SettingsCategory.AI_ESTIMATOR
+
+    LaunchedEffect(isAiEstimatorActive) {
+        if (!isAiEstimatorActive) {
+            clearApiKeyDraft(apiKeyFieldState)
+        }
+    }
+
+    DisposableEffect(apiKeyFieldState) {
+        onDispose {
+            clearApiKeyDraft(apiKeyFieldState)
+        }
+    }
 
     val emphasizeGoalPrimary = uiState.activeGoal == null
     val detailCanLeadPrimary = !isExpandedTwoPane || !emphasizeGoalPrimary
@@ -317,6 +384,9 @@ fun SettingsScreen(
         !uiState.apiKeyStatus.isConfigured
 
     BackHandler(enabled = !isExpandedTwoPane && activeCategory != null) {
+        if (activeCategory == SettingsCategory.AI_ESTIMATOR) {
+            clearApiKeyDraft(apiKeyFieldState)
+        }
         scrollBehavior.state.heightOffset = 0f
         activeCategory = null
     }
@@ -353,11 +423,17 @@ fun SettingsScreen(
     }
     val onTopBarBack: () -> Unit = if (compactSubscreen != null) {
         {
+            if (activeCategory == SettingsCategory.AI_ESTIMATOR) {
+                clearApiKeyDraft(apiKeyFieldState)
+            }
             scrollBehavior.state.heightOffset = 0f
             activeCategory = null
         }
     } else {
-        onNavigateBack
+        {
+            clearApiKeyDraft(apiKeyFieldState)
+            onNavigateBack()
+        }
     }
 
     Scaffold(
@@ -445,7 +521,12 @@ fun SettingsScreen(
                             dataBackupSummary = dataBackupSummary,
                             selectedCategory = selectedExpandedCategory,
                             showSelectionHighlight = true,
-                            onSelectCategory = { activeCategory = it },
+                            onSelectCategory = { selected ->
+                                if (selected != SettingsCategory.AI_ESTIMATOR) {
+                                    clearApiKeyDraft(apiKeyFieldState)
+                                }
+                                activeCategory = selected
+                            },
                         )
 
                         AboutSection(
@@ -509,6 +590,7 @@ fun SettingsScreen(
                                         uiState = uiState,
                                         formulaSnapshot = formulaSnapshot,
                                         apiKeyFieldState = apiKeyFieldState,
+                                        isAiEstimatorActive = isAiEstimatorActive,
                                         emphasizeNanoPrimary = emphasizeNanoPrimary,
                                         emphasizeSaveKeyPrimary = emphasizeSaveKeyPrimary,
                                         vaultLaunchers = vaultLaunchers,
@@ -517,7 +599,10 @@ fun SettingsScreen(
                                         onStartNanoDownload = onStartNanoDownload,
                                         onRefreshNanoStatus = onRefreshNanoStatus,
                                         onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
-                                        onClearApiKey = onClearApiKey,
+                                        onClearApiKey = {
+                                            clearApiKeyDraft(apiKeyFieldState)
+                                            onClearApiKey()
+                                        },
                                         onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
                                         onOpenApiKeysStudio = onOpenApiKeysStudio,
                                         onSelectPresetModel = onSelectPresetModel,
@@ -599,6 +684,9 @@ fun SettingsScreen(
                                 selectedCategory = null,
                                 showSelectionHighlight = false,
                                 onSelectCategory = { selected ->
+                                    if (selected != SettingsCategory.AI_ESTIMATOR) {
+                                        clearApiKeyDraft(apiKeyFieldState)
+                                    }
                                     scrollBehavior.state.heightOffset = 0f
                                     activeCategory = selected
                                 },
@@ -629,6 +717,7 @@ fun SettingsScreen(
                                 uiState = uiState,
                                 formulaSnapshot = formulaSnapshot,
                                 apiKeyFieldState = apiKeyFieldState,
+                                isAiEstimatorActive = isAiEstimatorActive,
                                 emphasizeNanoPrimary = emphasizeNanoPrimary,
                                 emphasizeSaveKeyPrimary = emphasizeSaveKeyPrimary,
                                 vaultLaunchers = vaultLaunchers,
@@ -637,7 +726,10 @@ fun SettingsScreen(
                                 onStartNanoDownload = onStartNanoDownload,
                                 onRefreshNanoStatus = onRefreshNanoStatus,
                                 onSaveApiKey = { onSaveApiKey(apiKeyFieldState.text.toString()) },
-                                onClearApiKey = onClearApiKey,
+                                onClearApiKey = {
+                                    clearApiKeyDraft(apiKeyFieldState)
+                                    onClearApiKey()
+                                },
                                 onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
                                 onOpenApiKeysStudio = onOpenApiKeysStudio,
                                 onSelectPresetModel = onSelectPresetModel,
@@ -766,6 +858,7 @@ private fun SettingsCategoryDetailContent(
     uiState: SettingsUiState,
     formulaSnapshot: GoalFormulaSnapshot,
     apiKeyFieldState: TextFieldState,
+    isAiEstimatorActive: Boolean = true,
     emphasizeNanoPrimary: Boolean,
     emphasizeSaveKeyPrimary: Boolean,
     vaultLaunchers: SettingsVaultLaunchers,
@@ -805,6 +898,12 @@ private fun SettingsCategoryDetailContent(
             val showNano = routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY
             val showCloud = routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.BYOK_ONLY
             val isDisabled = routingMode == AiRoutingMode.DISABLED
+
+            LaunchedEffect(showCloud) {
+                if (!showCloud) {
+                    clearApiKeyDraft(apiKeyFieldState)
+                }
+            }
 
             Column(
                 modifier = modifier.fillMaxWidth(),
@@ -869,6 +968,7 @@ private fun SettingsCategoryDetailContent(
                             onTestConnection = onTestConnection,
                             onOpenApiKeysStudio = onOpenApiKeysStudio,
                             opensInBrowserLabel = opensInBrowserLabel,
+                            isCategoryActive = isAiEstimatorActive,
                         )
 
                         ModelAndGroundingSection(
@@ -1022,7 +1122,7 @@ private fun AiRoutingModeSection(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ApiKeySettingsSection(
+internal fun ApiKeySettingsSection(
     apiKeyStatus: ApiKeyStatus,
     apiKeyFieldState: TextFieldState,
     keyFeedbackMessage: String?,
@@ -1035,8 +1135,39 @@ private fun ApiKeySettingsSection(
     onOpenApiKeysStudio: () -> Unit,
     opensInBrowserLabel: String,
     modifier: Modifier = Modifier,
+    isCategoryActive: Boolean = true,
 ) {
-    var revealKey by rememberSaveable { mutableStateOf(false) }
+    var revealKey by remember { mutableStateOf(false) }
+    val activity = LocalActivity.current
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        revealKey = false
+    }
+
+    LaunchedEffect(isCategoryActive) {
+        if (!isCategoryActive) {
+            revealKey = false
+        }
+    }
+
+    DisposableEffect(apiKeyFieldState) {
+        onDispose {
+            revealKey = false
+            clearApiKeyDraft(apiKeyFieldState)
+        }
+    }
+
+    DisposableEffect(activity) {
+        val window = activity?.window
+        if (window != null) {
+            SecureWindowFlagCoordinator.acquire(window)
+        }
+        onDispose {
+            if (window != null) {
+                SecureWindowFlagCoordinator.release(window)
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1075,7 +1206,7 @@ private fun ApiKeySettingsSection(
                 textObfuscationMode = if (revealKey) {
                     TextObfuscationMode.Visible
                 } else {
-                    TextObfuscationMode.RevealLastTyped
+                    TextObfuscationMode.Hidden
                 },
                 shape = TextFieldDefaults.roundedShape,
                 colors = TextFieldDefaults.tonalColors().copy(
@@ -1083,7 +1214,12 @@ private fun ApiKeySettingsSection(
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 ),
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                    keyboardType = if (revealKey) {
+                        KeyboardType.PasswordVisible
+                    } else {
+                        KeyboardType.Password
+                    },
                     imeAction = ImeAction.Done,
                 ),
                 leadingIcon = {
@@ -1179,7 +1315,10 @@ private fun ApiKeySettingsSection(
 
             if (apiKeyStatus.isConfigured) {
                 OutlinedButton(
-                    onClick = onClearApiKey,
+                    onClick = {
+                        clearApiKeyDraft(apiKeyFieldState)
+                        onClearApiKey()
+                    },
                     shapes = ButtonDefaults.shapesFor(buttonHeight),
                     contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
                     modifier = Modifier
@@ -1891,7 +2030,7 @@ private fun SettingsAiNanoSubscreenDarkPreview() {
 @Composable
 private fun SettingsAiStudioLinksLightPreview() {
     KcalioTheme(darkTheme = false, dynamicColor = false) {
-        val apiKeyFieldState = rememberTextFieldState()
+        val apiKeyFieldState = remember { TextFieldState() }
         Surface(color = MaterialTheme.colorScheme.surface) {
             Column(
                 modifier = Modifier
@@ -1938,7 +2077,7 @@ private fun SettingsAiStudioLinksLightPreview() {
 @Composable
 private fun SettingsAiStudioLinksDarkPreview() {
     KcalioTheme(darkTheme = true, dynamicColor = false) {
-        val apiKeyFieldState = rememberTextFieldState()
+        val apiKeyFieldState = remember { TextFieldState() }
         Surface(color = MaterialTheme.colorScheme.surface) {
             Column(
                 modifier = Modifier

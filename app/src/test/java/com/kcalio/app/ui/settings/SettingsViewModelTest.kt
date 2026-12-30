@@ -119,9 +119,41 @@ class SettingsViewModelTest {
             assertTrue(allBundleValues.none { it.contains("AIzaSecretTestKey9876") })
 
             vm.clearApiKey()
-            val cleared = vm.awaitState { !it.apiKeyStatus.isConfigured }
+            val cleared = vm.awaitState { !it.apiKeyStatus.isConfigured && it.clearKeyInputEventId != null }
             assertNull(cleared.apiKeyStatus.maskedPreview)
             assertEquals("Gemini API key cleared.", cleared.keyFeedbackMessage)
+            val clearAfterClearEventId = cleared.clearKeyInputEventId!!
+            assertTrue(clearAfterClearEventId > clearEventId)
+            vm.consumeClearKeyInputEvent(clearAfterClearEventId)
+            assertNull(vm.awaitState { it.clearKeyInputEventId == null }.clearKeyInputEventId)
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun clearApiKey_doesNotEmitClearKeyInputEventWhenStoreFails() = runBlocking {
+        val harness = createHarness()
+        val failingKeyStore = object : ApiKeyStore by harness.apiKeyStore {
+            override suspend fun clearApiKey() {
+                throw IllegalStateException("Keystore clear failed")
+            }
+        }
+        var vm: SettingsViewModel? = null
+        try {
+            vm = SettingsViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = failingKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                geminiCloudClient = harness.restClient,
+                aiUsageRepository = harness.usageRepository,
+            )
+            vm.awaitState { it.isLoaded }
+
+            vm.clearApiKey()
+            val errorState = vm.awaitState { it.keyFeedbackIsError }
+            assertNull(errorState.clearKeyInputEventId)
         } finally {
             vm?.cancelAndJoinScope()
             harness.close()

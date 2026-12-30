@@ -21,6 +21,7 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ### Security
 - Hardened AI meal estimation by disabling HTTP redirects on cloud Gemini requests, enforcing response size and item/field caps for both cloud Gemini and on-device Gemini Nano, failing closed if AI preferences fail to load, and bounding saved meal review state.
+- Protected the Gemini API key settings screen from screenshots and app-switcher previews, masked key input completely with autocorrect disabled, reset visibility on pause or navigation, and wiped unsaved key drafts and undo history on save, clear, or exit.
 
 ## [1.0.1] - 2026-12-30
 

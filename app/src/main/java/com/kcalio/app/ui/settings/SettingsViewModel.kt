@@ -652,6 +652,7 @@ class SettingsViewModel(
                 apiKeyStore.clearApiKey()
                 keyFeedbackFlow.value = "Gemini API key cleared." to false
                 cancelInFlightTestConnection()
+                clearKeyInputEventIdFlow.value = eventIdGenerator.incrementAndGet()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
