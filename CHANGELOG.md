@@ -13,6 +13,8 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-30
+
 ### Fixed
 - Fixed an issue where supported Android devices could incorrectly report that on-device Gemini Nano is not supported.
 
@@ -46,6 +48,7 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 - Local SQLite database backup and restore alongside key-free JSON and CSV exports.
 - In-app Privacy Policy viewer and automated signed APK release workflow.
 
-[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/VGITA777/Kcalio/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/VGITA777/Kcalio/compare/v1.0...v1.0.1
 [1.0]: https://github.com/VGITA777/Kcalio/releases/tag/v1.0
