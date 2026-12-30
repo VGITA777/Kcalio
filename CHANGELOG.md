@@ -13,6 +13,9 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
+### Changed
+- Enabled full-app R8 optimization for smaller, faster release builds while preserving ML Kit GenAI and Ktor serialization support and stripping verbose/debug log calls.
+
 ## [1.0.1] - 2026-12-30
 
 ### Added

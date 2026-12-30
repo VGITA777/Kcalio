@@ -13,3 +13,11 @@
 
 -keep class com.kcalio.app.data.ai.NanoParsedMealResult { *; }
 -keep class com.kcalio.app.data.ai.NanoParsedFoodItem { *; }
+-keep class * implements com.google.mlkit.genai.schema.guided.GenerableProvider { *; }
+-keep class * implements io.ktor.serialization.kotlinx.KotlinxSerializationExtensionProvider { *; }
+
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
