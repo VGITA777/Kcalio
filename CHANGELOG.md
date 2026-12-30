@@ -13,6 +13,9 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
+### Fixed
+- Fixed an issue where supported Android devices could incorrectly report that on-device Gemini Nano is not supported.
+
 ## [1.0.1] - 2026-12-30
 
 ### Added
