@@ -1,6 +1,9 @@
 package com.kcalio.app.ui.ai
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
@@ -9,7 +12,11 @@ import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.ai.AiRoutingEngine
 import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
+import com.kcalio.app.data.ai.GeminiClientError
+import com.kcalio.app.data.ai.GeminiCloudClient
+import com.kcalio.app.data.ai.GeminiEstimateResult
 import com.kcalio.app.data.ai.GeminiNanoClient
+import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.ai.NanoDownloadEvent
 import com.kcalio.app.data.ai.NanoImagePreprocessor
@@ -30,6 +37,9 @@ import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.ParsedFoodItem
+import com.kcalio.app.domain.model.ParsedMealResult
+import com.kcalio.app.domain.model.ReviewMealItem
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
@@ -45,18 +55,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -68,6 +82,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
 import java.io.File
+import java.io.IOException
 import java.time.LocalDate
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -859,6 +874,294 @@ class AiEstimatorViewModelTest {
             vmDistinct?.cancelAndJoinScope()
             vmSame?.cancelAndJoinScope()
             vmConfirm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onEstimatorOpened_fallsBackClosedToDisabledWhenPreferencesThrow() = runBlocking {
+        val harness = createHarness(mockResponseJson = "{}")
+        val collectCalls = AtomicInteger(0)
+        val throwingPrefsDataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                if (collectCalls.incrementAndGet() == 1) {
+                    emit(emptyPreferences())
+                    awaitCancellation()
+                } else {
+                    throw IOException("Preferences store corrupted")
+                }
+            }
+
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                emptyPreferences()
+        }
+        val throwingPrefsStore = UserPreferencesStore(throwingPrefsDataStore)
+        val warmupCalls = AtomicInteger(0)
+        val gateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.AVAILABLE
+            override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
+            override suspend fun warmup() {
+                warmupCalls.incrementAndGet()
+            }
+            override suspend fun supportsStructuredOutput(): Boolean = true
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { gateway },
+            isAppInForeground = { true },
+            ioDispatcher = UnconfinedTestDispatcher(),
+        )
+        var vm: AiEstimatorViewModel? = null
+        try {
+            vm = AiEstimatorViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = throwingPrefsStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.LUNCH.name,
+                todayProvider = { fixedToday },
+                geminiNanoClient = nanoClient,
+            )
+            vm.awaitState { it.routingMode == AiRoutingMode.AUTO }
+            assertEquals(1, collectCalls.get())
+
+            vm.onEstimatorOpened()
+            assertEquals(
+                "Expected onEstimatorOpened() to read preferences and hit the IOException fallback",
+                2,
+                collectCalls.get(),
+            )
+            assertEquals(
+                "Preferences read error in onEstimatorOpened() must fail closed to DISABLED and skip warmup",
+                0,
+                warmupCalls.get(),
+            )
+        } finally {
+            vm?.cancelAndJoinScope()
+            nanoClient.close()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun savedStateHandle_boundsReviewItemsCountAndSerializedJsonSize() = runBlocking {
+        val harness = createHarness(mockResponseJson = "{}")
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val serializer = ListSerializer(ReviewMealItem.serializer())
+        var vmExactJson: AiEstimatorViewModel? = null
+        var vmOversizedJson: AiEstimatorViewModel? = null
+        var vmTooManyItems: AiEstimatorViewModel? = null
+        var vmSaveCountCap: AiEstimatorViewModel? = null
+        var vmSaveSizeCap: AiEstimatorViewModel? = null
+        var vmSaveSingleOversized: AiEstimatorViewModel? = null
+
+        fun createViewModelWithCloudItems(
+            items: List<ParsedFoodItem>,
+            handle: SavedStateHandle,
+        ): AiEstimatorViewModel {
+            val client = object : GeminiCloudClient {
+                override suspend fun estimateMeal(
+                    modelId: String,
+                    apiKey: String,
+                    prompt: String,
+                    image: EncodedMealImage?,
+                    enableGoogleSearchGrounding: Boolean,
+                ): GeminiEstimateResult = GeminiEstimateResult.Success(ParsedMealResult(items = items))
+
+                override suspend fun testConnection(modelId: String, apiKey: String): GeminiTestConnectionResult =
+                    GeminiTestConnectionResult.Success
+            }
+            val estimateUseCase = EstimateMealWithByokUseCase(
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                imagePreprocessor = object : ImagePreprocessor {
+                    override suspend fun prepareImage(uriString: String): EncodedMealImage =
+                        EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
+                },
+                geminiCloudClient = client,
+                aiUsageRepository = RoomAiUsageRepository(harness.userDatabase),
+            )
+            return AiEstimatorViewModel(
+                savedStateHandle = handle,
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.DINNER.name,
+                todayProvider = { fixedToday },
+            )
+        }
+
+        try {
+            // 1. decodeReviewItems exact 131,072-char boundary (succeeds) vs 131,073 chars (returns emptyList)
+            val baseItem = ReviewMealItem(
+                localId = "boundary-1",
+                name = "Boundary Meal",
+                estimatedGrams = 200.0,
+                kcal = 300.0,
+                proteinG = 15.0,
+                carbsG = 35.0,
+                fatG = 10.0,
+                assumptions = "",
+            )
+            val baseJsonLen = json.encodeToString(serializer, listOf(baseItem)).length
+            val exactMaxJson = json.encodeToString(
+                serializer,
+                listOf(baseItem.copy(assumptions = "A".repeat(AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS - baseJsonLen))),
+            )
+            assertEquals(AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS, exactMaxJson.length)
+            vmExactJson = harness.createViewModel(
+                savedStateHandle = SavedStateHandle(
+                    mapOf(
+                        AiEstimatorViewModel.KEY_REVIEW_ITEMS_JSON to exactMaxJson,
+                        AiEstimatorViewModel.KEY_REVIEW_SHEET_OPEN to true,
+                    ),
+                ),
+            )
+            val fromExact = vmExactJson.awaitState { it.isReviewSheetOpen }
+            assertEquals(1, fromExact.reviewItems.size)
+            assertEquals("boundary-1", fromExact.reviewItems.single().localId)
+
+            val overByOneJson = json.encodeToString(
+                serializer,
+                listOf(baseItem.copy(assumptions = "A".repeat(AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS + 1 - baseJsonLen))),
+            )
+            assertEquals(AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS + 1, overByOneJson.length)
+            vmOversizedJson = harness.createViewModel(
+                savedStateHandle = SavedStateHandle(
+                    mapOf(
+                        AiEstimatorViewModel.KEY_REVIEW_ITEMS_JSON to overByOneJson,
+                        AiEstimatorViewModel.KEY_REVIEW_SHEET_OPEN to true,
+                    ),
+                ),
+            )
+            val fromOversized = vmOversizedJson.awaitState { it.isReviewSheetOpen }
+            assertTrue(fromOversized.reviewItems.isEmpty())
+
+            // 2. > 25 serialized review items in SavedStateHandle are capped to exact 25 preserving order
+            val thirtyItems = (1..30).map { idx ->
+                ReviewMealItem(
+                    localId = "item-$idx",
+                    name = "Food $idx",
+                    estimatedGrams = 100.0,
+                    kcal = 100.0,
+                    proteinG = 5.0,
+                    carbsG = 10.0,
+                    fatG = 4.0,
+                )
+            }
+            val thirtyJson = json.encodeToString(serializer, thirtyItems)
+            assertTrue(thirtyJson.length <= AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS)
+            vmTooManyItems = harness.createViewModel(
+                savedStateHandle = SavedStateHandle(
+                    mapOf(
+                        AiEstimatorViewModel.KEY_REVIEW_ITEMS_JSON to thirtyJson,
+                        AiEstimatorViewModel.KEY_REVIEW_SHEET_OPEN to true,
+                    ),
+                ),
+            )
+            val fromTooMany = vmTooManyItems.awaitState { it.isReviewSheetOpen }
+            assertEquals(AiEstimatorViewModel.MAX_REVIEW_ITEMS, fromTooMany.reviewItems.size)
+            assertEquals("item-1", fromTooMany.reviewItems.first().localId)
+            assertEquals("item-25", fromTooMany.reviewItems.last().localId)
+
+            // 3a. saveReviewItems count cap isolated: 30 small items (< 128 KB total) cap to exact 25
+            val countCapHandle = SavedStateHandle()
+            val thirtySmallItems = (1..30).map { idx ->
+                ParsedFoodItem(
+                    name = "Small Dish $idx",
+                    estimatedGrams = 100.0,
+                    kcal = 150.0,
+                    proteinG = 8.0,
+                    carbsG = 15.0,
+                    fatG = 5.0,
+                    assumptions = "short",
+                    confidence = ConfidenceLevel.HIGH,
+                )
+            }
+            vmSaveCountCap = createViewModelWithCloudItems(thirtySmallItems, countCapHandle)
+            vmSaveCountCap.awaitState { it.apiKeyStatus.isConfigured }
+            vmSaveCountCap.updatePromptText("Small buffet")
+            vmSaveCountCap.estimateMeal()
+
+            val countCapState = vmSaveCountCap.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            val countCapRaw = countCapHandle.get<String>(AiEstimatorViewModel.KEY_REVIEW_ITEMS_JSON)
+            assertNotNull(countCapRaw)
+            assertTrue(countCapRaw!!.length < AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS)
+            assertEquals(AiEstimatorViewModel.MAX_REVIEW_ITEMS, countCapState.reviewItems.size)
+            assertEquals(
+                AiEstimatorViewModel.MAX_REVIEW_ITEMS,
+                json.decodeFromString(serializer, countCapRaw).size,
+            )
+
+            // 3b. saveReviewItems JSON char cap isolated: <= 25 bloated items (> 128 KB total) drop trailing items
+            val sizeCapHandle = SavedStateHandle()
+            val twentyBloatedItems = (1..20).map { idx ->
+                ParsedFoodItem(
+                    name = "Bloated Dish $idx",
+                    estimatedGrams = 120.0,
+                    kcal = 180.0,
+                    proteinG = 10.0,
+                    carbsG = 20.0,
+                    fatG = 6.0,
+                    assumptions = "X".repeat(8_000),
+                    confidence = ConfidenceLevel.MEDIUM,
+                )
+            }
+            vmSaveSizeCap = createViewModelWithCloudItems(twentyBloatedItems, sizeCapHandle)
+            vmSaveSizeCap.awaitState { it.apiKeyStatus.isConfigured }
+            vmSaveSizeCap.updatePromptText("Bloated banquet")
+            vmSaveSizeCap.estimateMeal()
+
+            val sizeCapState = vmSaveSizeCap.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            val sizeCapRaw = sizeCapHandle.get<String>(AiEstimatorViewModel.KEY_REVIEW_ITEMS_JSON)
+            assertNotNull(sizeCapRaw)
+            assertTrue(
+                "Saved review JSON must be <= 131072 chars, got ${sizeCapRaw!!.length}",
+                sizeCapRaw.length <= AiEstimatorViewModel.MAX_REVIEW_ITEMS_JSON_CHARS,
+            )
+            assertTrue(
+                "Expected size cap to trim 20 bloated items below 20, got ${sizeCapState.reviewItems.size}",
+                sizeCapState.reviewItems.size in 1..19,
+            )
+
+            // 3c. saveReviewItems single item exceeding 128 KB stores null (cannot fit even 1 item)
+            val singleOversizedHandle = SavedStateHandle()
+            val singleHugeItem = listOf(
+                ParsedFoodItem(
+                    name = "Massive Single Dish",
+                    estimatedGrams = 200.0,
+                    kcal = 300.0,
+                    proteinG = 15.0,
+                    carbsG = 35.0,
+                    fatG = 10.0,
+                    assumptions = "Y".repeat(140_000),
+                    confidence = ConfidenceLevel.LOW,
+                ),
+            )
+            vmSaveSingleOversized = createViewModelWithCloudItems(singleHugeItem, singleOversizedHandle)
+            vmSaveSingleOversized.awaitState { it.apiKeyStatus.isConfigured }
+            vmSaveSingleOversized.updatePromptText("Massive single dish")
+            vmSaveSingleOversized.estimateMeal()
+
+            val singleOversizedState = vmSaveSingleOversized.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            assertNull(singleOversizedHandle.get<String>(AiEstimatorViewModel.KEY_REVIEW_ITEMS_JSON))
+            assertTrue(singleOversizedState.reviewItems.isEmpty())
+        } finally {
+            vmExactJson?.cancelAndJoinScope()
+            vmOversizedJson?.cancelAndJoinScope()
+            vmTooManyItems?.cancelAndJoinScope()
+            vmSaveCountCap?.cancelAndJoinScope()
+            vmSaveSizeCap?.cancelAndJoinScope()
+            vmSaveSingleOversized?.cancelAndJoinScope()
             harness.close()
         }
     }

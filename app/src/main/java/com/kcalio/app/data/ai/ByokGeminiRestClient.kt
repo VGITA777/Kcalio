@@ -12,18 +12,23 @@ import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.header
-import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
+import io.ktor.http.charset
+import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.cancel
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException as JavaSocketTimeoutException
 import java.nio.channels.UnresolvedAddressException
@@ -53,7 +58,12 @@ internal fun stripMarkdownCodeFences(raw: String): String {
 }
 
 class ByokGeminiRestClient(
-    engine: HttpClientEngine = OkHttp.create(),
+    engine: HttpClientEngine = OkHttp.create {
+        config {
+            followRedirects(false)
+            followSslRedirects(false)
+        }
+    },
     private val baseUrl: String = DEFAULT_BASE_URL,
 ) : GeminiCloudClient, AutoCloseable {
 
@@ -61,6 +71,7 @@ class ByokGeminiRestClient(
 
     private val httpClient: HttpClient = HttpClient(engine) {
         expectSuccess = false
+        followRedirects = false
         install(ContentNegotiation) {
             json(geminiJson)
         }
@@ -134,6 +145,7 @@ class ByokGeminiRestClient(
             generationConfig = GeminiGenerationConfig(
                 responseMimeType = "application/json",
                 responseJsonSchema = parsedMealSchema,
+                maxOutputTokens = ESTIMATE_MAX_OUTPUT_TOKENS,
                 temperature = ESTIMATE_TEMPERATURE,
             ),
             tools = if (enableGoogleSearchGrounding) {
@@ -143,8 +155,8 @@ class ByokGeminiRestClient(
             },
         )
 
-        val response = try {
-            postGenerateContent(
+        val streamedResponse = try {
+            executeGenerateContent(
                 modelId = normalizedModelId,
                 apiKey = trimmedKey,
                 request = requestBody,
@@ -183,21 +195,29 @@ class ByokGeminiRestClient(
             )
         }
 
-        val rawBody = try {
-            response.bodyAsText()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            return GeminiEstimateResult.Failure(
-                GeminiClientError.NetworkError("Failed to read Gemini response.")
+        val (statusCode, isSuccess, rawBody) = when (streamedResponse) {
+            is StreamedResponse.Body -> Triple(
+                streamedResponse.statusCode,
+                streamedResponse.isSuccess,
+                streamedResponse.text,
             )
+            StreamedResponse.TooLarge -> {
+                return GeminiEstimateResult.Failure(
+                    GeminiClientError.MalformedResponse("Gemini response exceeded maximum allowed size.")
+                )
+            }
+            is StreamedResponse.ReadIoFailure -> {
+                return GeminiEstimateResult.Failure(
+                    GeminiClientError.NetworkError("Failed to read Gemini response.")
+                )
+            }
         }
 
         val decodedEnvelope = decodeEnvelopeOrNull(rawBody)
-        if (!response.status.isSuccess()) {
+        if (!isSuccess) {
             return GeminiEstimateResult.Failure(
                 mapHttpError(
-                    statusCode = response.status.value,
+                    statusCode = statusCode,
                     apiError = decodedEnvelope?.error,
                     apiKey = trimmedKey,
                 )
@@ -284,8 +304,8 @@ class ByokGeminiRestClient(
             ),
         )
 
-        val response = try {
-            postGenerateContent(
+        val streamedResponse = try {
+            executeGenerateContent(
                 modelId = normalizedModelId,
                 apiKey = trimmedKey,
                 request = requestBody,
@@ -324,21 +344,29 @@ class ByokGeminiRestClient(
             )
         }
 
-        val rawBody = try {
-            response.bodyAsText()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: IOException) {
-            return GeminiTestConnectionResult.Failure(
-                GeminiClientError.NetworkError("Failed to read Gemini connection test response.")
+        val (statusCode, isSuccess, rawBody) = when (streamedResponse) {
+            is StreamedResponse.Body -> Triple(
+                streamedResponse.statusCode,
+                streamedResponse.isSuccess,
+                streamedResponse.text,
             )
+            StreamedResponse.TooLarge -> {
+                return GeminiTestConnectionResult.Failure(
+                    GeminiClientError.MalformedResponse("Gemini response exceeded maximum allowed size.")
+                )
+            }
+            is StreamedResponse.ReadIoFailure -> {
+                return GeminiTestConnectionResult.Failure(
+                    GeminiClientError.NetworkError("Failed to read Gemini connection test response.")
+                )
+            }
         }
 
         val decodedEnvelope = if (rawBody.isBlank()) null else decodeEnvelopeOrNull(rawBody)
-        if (!response.status.isSuccess()) {
+        if (!isSuccess) {
             return GeminiTestConnectionResult.Failure(
                 mapHttpError(
-                    statusCode = response.status.value,
+                    statusCode = statusCode,
                     apiError = decodedEnvelope?.error,
                     apiKey = trimmedKey,
                 )
@@ -362,17 +390,81 @@ class ByokGeminiRestClient(
         return GeminiTestConnectionResult.Success
     }
 
-    private suspend fun postGenerateContent(
+    private sealed interface StreamedResponse {
+        data class Body(val statusCode: Int, val isSuccess: Boolean, val text: String) : StreamedResponse
+        data object TooLarge : StreamedResponse
+        data class ReadIoFailure(val exception: IOException) : StreamedResponse
+    }
+
+    private suspend fun executeGenerateContent(
         modelId: String,
         apiKey: String,
         request: GeminiGenerateContentRequest,
-    ): HttpResponse {
+    ): StreamedResponse {
         val trimmedBase = baseUrl.trimEnd('/')
-        return httpClient.post("$trimmedBase/v1beta/models/$modelId:generateContent") {
+        return httpClient.preparePost("$trimmedBase/v1beta/models/$modelId:generateContent") {
             contentType(ContentType.Application.Json)
             header(API_KEY_HEADER, apiKey)
             setBody(request)
+        }.execute { response ->
+            val bodyResult = try {
+                readBoundedResponseBody(response)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                return@execute StreamedResponse.ReadIoFailure(e)
+            }
+            when (bodyResult) {
+                is BoundedBodyResult.Success -> StreamedResponse.Body(
+                    statusCode = response.status.value,
+                    isSuccess = response.status.isSuccess(),
+                    text = bodyResult.text,
+                )
+                BoundedBodyResult.TooLarge -> StreamedResponse.TooLarge
+            }
         }
+    }
+
+    private sealed interface BoundedBodyResult {
+        data class Success(val text: String) : BoundedBodyResult
+        data object TooLarge : BoundedBodyResult
+    }
+
+    private suspend fun readBoundedResponseBody(response: HttpResponse): BoundedBodyResult {
+        val declaredLength = response.contentLength()
+        if (declaredLength != null && declaredLength > MAX_RESPONSE_BYTES) {
+            response.bodyAsChannel().cancel()
+            return BoundedBodyResult.TooLarge
+        }
+        val channel = response.bodyAsChannel()
+        val output = ByteArrayOutputStream(
+            declaredLength?.toInt()?.coerceIn(0, MAX_RESPONSE_BYTES) ?: RESPONSE_READ_BUFFER_BYTES,
+        )
+        val buffer = ByteArray(RESPONSE_READ_BUFFER_BYTES)
+        var totalBytes = 0
+        while (true) {
+            val bytesRead = channel.readAvailable(buffer, 0, buffer.size)
+            if (bytesRead == -1) break
+            if (bytesRead == 0) continue
+            if (totalBytes + bytesRead > MAX_RESPONSE_BYTES) {
+                channel.cancel()
+                return BoundedBodyResult.TooLarge
+            }
+            output.write(buffer, 0, bytesRead)
+            totalBytes += bytesRead
+        }
+        channel.closedCause?.let { cause ->
+            var unwrapped: Throwable = cause
+            while (unwrapped is CancellationException) {
+                unwrapped = unwrapped.cause ?: break
+            }
+            if (unwrapped is IOException) {
+                throw unwrapped
+            }
+            throw cause
+        }
+        val charset = response.charset() ?: Charsets.UTF_8
+        return BoundedBodyResult.Success(String(output.toByteArray(), charset))
     }
 
     private fun decodeEnvelopeOrNull(rawBody: String): GeminiGenerateContentResponse? {
@@ -439,11 +531,14 @@ class ByokGeminiRestClient(
         if (result.items.isEmpty()) {
             return "Gemini returned no food items."
         }
+        if (result.items.size > MAX_AI_MEAL_ITEMS) {
+            return "Gemini returned too many food items (max $MAX_AI_MEAL_ITEMS)."
+        }
         for (item in result.items) {
-            if (item.name.isBlank() || '\u0000' in item.name) {
+            if (item.name.isBlank() || '\u0000' in item.name || item.name.length > MAX_AI_FOOD_NAME_LENGTH) {
                 return "Gemini returned an item with an invalid name."
             }
-            if ('\u0000' in item.assumptions) {
+            if ('\u0000' in item.assumptions || item.assumptions.length > MAX_AI_ASSUMPTIONS_LENGTH) {
                 return "Gemini returned an item with invalid assumptions text."
             }
             if (!item.estimatedGrams.isFinite() ||
@@ -468,7 +563,7 @@ class ByokGeminiRestClient(
                 return "Gemini returned an invalid serving quantity for '${item.name}'."
             }
             val servingUnit = item.servingUnit
-            if (servingUnit != null && '\u0000' in servingUnit) {
+            if (servingUnit != null && ('\u0000' in servingUnit || servingUnit.length > MAX_AI_SERVING_UNIT_LENGTH)) {
                 return "Gemini returned an invalid serving unit for '${item.name}'."
             }
         }
@@ -529,6 +624,13 @@ class ByokGeminiRestClient(
         const val REQUEST_TIMEOUT_MS = 45_000L
         const val SOCKET_TIMEOUT_MS = 45_000L
         private const val ESTIMATE_TEMPERATURE = 0.2
+        internal const val ESTIMATE_MAX_OUTPUT_TOKENS = 4096
+        internal const val MAX_RESPONSE_BYTES = 1_048_576
+        private const val RESPONSE_READ_BUFFER_BYTES = 8192
+        internal const val MAX_AI_MEAL_ITEMS = 25
+        internal const val MAX_AI_FOOD_NAME_LENGTH = 200
+        internal const val MAX_AI_ASSUMPTIONS_LENGTH = 500
+        internal const val MAX_AI_SERVING_UNIT_LENGTH = 40
         private const val TEST_CONNECTION_MAX_OUTPUT_TOKENS = 8
         private const val TEST_CONNECTION_TEMPERATURE = 0.0
 

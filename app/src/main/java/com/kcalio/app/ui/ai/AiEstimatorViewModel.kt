@@ -311,7 +311,7 @@ class AiEstimatorViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                AiRoutingMode.AUTO
+                AiRoutingMode.DISABLED
             }
             if (mode == AiRoutingMode.AUTO || mode == AiRoutingMode.NANO_ONLY) {
                 client.warmupIfAvailable()
@@ -683,17 +683,29 @@ class AiEstimatorViewModel(
     }
 
     private fun saveReviewItems(items: List<ReviewMealItem>) {
-        savedStateHandle[KEY_REVIEW_ITEMS_JSON] = if (items.isEmpty()) {
-            null
-        } else {
-            reviewJson.encodeToString(ListSerializer(ReviewMealItem.serializer()), items)
+        if (items.isEmpty()) {
+            savedStateHandle[KEY_REVIEW_ITEMS_JSON] = null
+            return
         }
+        var bounded = if (items.size > MAX_REVIEW_ITEMS) items.take(MAX_REVIEW_ITEMS) else items
+        var encoded = reviewJson.encodeToString(ListSerializer(ReviewMealItem.serializer()), bounded)
+        while (encoded.length > MAX_REVIEW_ITEMS_JSON_CHARS && bounded.isNotEmpty()) {
+            bounded = bounded.dropLast(1)
+            encoded = if (bounded.isEmpty()) {
+                ""
+            } else {
+                reviewJson.encodeToString(ListSerializer(ReviewMealItem.serializer()), bounded)
+            }
+        }
+        savedStateHandle[KEY_REVIEW_ITEMS_JSON] = encoded.takeIf { it.isNotEmpty() }
     }
 
     private fun decodeReviewItems(rawJson: String?): List<ReviewMealItem> {
-        if (rawJson.isNullOrBlank()) return emptyList()
+        if (rawJson.isNullOrBlank() || rawJson.length > MAX_REVIEW_ITEMS_JSON_CHARS) return emptyList()
         return try {
-            reviewJson.decodeFromString(ListSerializer(ReviewMealItem.serializer()), rawJson)
+            reviewJson
+                .decodeFromString(ListSerializer(ReviewMealItem.serializer()), rawJson)
+                .take(MAX_REVIEW_ITEMS)
         } catch (_: SerializationException) {
             emptyList()
         } catch (_: IllegalArgumentException) {
@@ -720,6 +732,8 @@ class AiEstimatorViewModel(
         const val KEY_REVIEW_SHEET_OPEN = "ai_review_sheet_open"
         const val KEY_FALLBACK_REASON = "ai_fallback_reason"
         const val KEY_LAST_ENGINE_USED = "ai_last_engine_used"
+        const val MAX_REVIEW_ITEMS = 25
+        const val MAX_REVIEW_ITEMS_JSON_CHARS = 131_072
 
         private val reviewJson = Json {
             ignoreUnknownKeys = true

@@ -424,6 +424,11 @@ class GeminiNanoClient(
                 message = "On-device Gemini Nano returned an empty response.",
             )
         }
+        if (rawText.length > MAX_NANO_TEXT_RESPONSE_CHARS) {
+            return NanoEstimateResult.Failure(
+                message = "On-device Gemini Nano response exceeded maximum allowed size.",
+            )
+        }
         val stripped = stripMarkdownCodeFences(rawText)
         val extractedJson = extractFirstBalancedJsonObject(stripped)
             ?: return NanoEstimateResult.Failure(
@@ -478,6 +483,11 @@ class GeminiNanoClient(
 
     companion object {
         const val MODEL_ID = "gemini-nano"
+        internal const val MAX_NANO_TEXT_RESPONSE_CHARS = 65_536
+        internal const val MAX_AI_MEAL_ITEMS = 25
+        internal const val MAX_AI_FOOD_NAME_LENGTH = 200
+        internal const val MAX_AI_ASSUMPTIONS_LENGTH = 500
+        internal const val MAX_AI_SERVING_UNIT_LENGTH = 40
 
         internal fun extractFirstBalancedJsonObject(text: String): String? {
             var depth = 0
@@ -523,11 +533,14 @@ class GeminiNanoClient(
             if (result.items.isEmpty()) {
                 return "Gemini Nano returned no food items."
             }
+            if (result.items.size > MAX_AI_MEAL_ITEMS) {
+                return "Gemini Nano returned too many food items (max $MAX_AI_MEAL_ITEMS)."
+            }
             for (item in result.items) {
-                if (item.name.isBlank() || '\u0000' in item.name) {
+                if (item.name.isBlank() || '\u0000' in item.name || item.name.length > MAX_AI_FOOD_NAME_LENGTH) {
                     return "Gemini Nano returned an item with an invalid name."
                 }
-                if ('\u0000' in item.assumptions) {
+                if ('\u0000' in item.assumptions || item.assumptions.length > MAX_AI_ASSUMPTIONS_LENGTH) {
                     return "Gemini Nano returned an item with invalid assumptions text."
                 }
                 if (!item.estimatedGrams.isFinite() ||
@@ -552,7 +565,7 @@ class GeminiNanoClient(
                     return "Gemini Nano returned an invalid serving quantity for '${item.name}'."
                 }
                 val servingUnit = item.servingUnit
-                if (servingUnit != null && '\u0000' in servingUnit) {
+                if (servingUnit != null && ('\u0000' in servingUnit || servingUnit.length > MAX_AI_SERVING_UNIT_LENGTH)) {
                     return "Gemini Nano returned an invalid serving unit for '${item.name}'."
                 }
             }

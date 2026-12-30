@@ -388,6 +388,142 @@ class GeminiNanoClientTest {
     }
 
     @Test
+    fun estimateMeal_enforcesItemCountStringLengthAndTextResponseCapsOnStructuredAndTextPaths() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val gateway = FakeNanoPromptGateway().apply {
+            statusToReturn = NanoFeatureStatus.AVAILABLE
+        }
+        val client = GeminiNanoClient(
+            gatewayFactory = { gateway },
+            isAppInForeground = { true },
+            ioDispatcher = dispatcher,
+        )
+
+        fun validNanoItem(index: Int = 1) = NanoParsedFoodItem(
+            name = "Food $index",
+            estimatedGrams = 100.0,
+            kcal = 120.0,
+            proteinG = 5.0,
+            carbsG = 15.0,
+            fatG = 4.0,
+            assumptions = "Standard serving",
+            confidence = "HIGH",
+            servingQuantity = 1.0,
+            servingUnit = "serving",
+        )
+
+        try {
+            // 1. Boundary valid values (25 items, 200-char name, 500-char assumptions, 40-char servingUnit)
+            // succeed on both structured and text JSON paths
+            gateway.structuredSupported = true
+            gateway.structuredResult = NanoParsedMealResult(
+                items = List(25) { idx ->
+                    if (idx == 0) {
+                        validNanoItem(idx).copy(
+                            name = "N".repeat(200),
+                            assumptions = "A".repeat(500),
+                            servingUnit = "U".repeat(40),
+                        )
+                    } else {
+                        validNanoItem(idx)
+                    }
+                },
+            )
+            val boundaryStructured = client.estimateMeal(prompt = "Large banquet")
+            assertTrue(boundaryStructured is NanoEstimateResult.Success)
+            assertTrue((boundaryStructured as NanoEstimateResult.Success).usedStructuredOutput)
+            assertEquals(25, boundaryStructured.result.items.size)
+
+            gateway.structuredSupported = false
+            val boundaryTextItems = (1..25).joinToString(",") { idx ->
+                val name = if (idx == 1) "N".repeat(200) else "Item $idx"
+                val assumptions = if (idx == 1) "A".repeat(500) else "ok"
+                val unit = if (idx == 1) "U".repeat(40) else "serving"
+                """{"name":"$name","estimatedGrams":100,"kcal":120,"proteinG":5,"carbsG":15,"fatG":4,"servingQuantity":1,"servingUnit":"$unit","assumptions":"$assumptions","confidence":"HIGH"}"""
+            }
+            gateway.textResponse = """{"items":[$boundaryTextItems]}"""
+            val boundaryText = client.estimateMeal(prompt = "Large banquet")
+            assertTrue("Expected boundary text payload to succeed, got $boundaryText", boundaryText is NanoEstimateResult.Success)
+            assertFalse((boundaryText as NanoEstimateResult.Success).usedStructuredOutput)
+            assertEquals(25, boundaryText.result.items.size)
+
+            // 2. Isolated MAX_NANO_TEXT_RESPONSE_CHARS (65,536) boundary using otherwise-valid JSON + padding
+            val validShortJson =
+                """{"items":[{"name":"Toast","estimatedGrams":60,"kcal":160,"proteinG":5,"carbsG":30,"fatG":2,"assumptions":"ok","confidence":"HIGH"}]}"""
+            val exactMaxText = " ".repeat(GeminiNanoClient.MAX_NANO_TEXT_RESPONSE_CHARS - validShortJson.length) + validShortJson
+            assertEquals(GeminiNanoClient.MAX_NANO_TEXT_RESPONSE_CHARS, exactMaxText.length)
+            gateway.textResponse = exactMaxText
+            val exactMaxRes = client.estimateMeal(prompt = "Meal")
+            assertTrue("Expected exact 65,536-char text response to succeed, got $exactMaxRes", exactMaxRes is NanoEstimateResult.Success)
+            assertEquals("Toast", (exactMaxRes as NanoEstimateResult.Success).result.items.single().name)
+
+            val overMaxText = " ".repeat(GeminiNanoClient.MAX_NANO_TEXT_RESPONSE_CHARS + 1 - validShortJson.length) + validShortJson
+            assertEquals(GeminiNanoClient.MAX_NANO_TEXT_RESPONSE_CHARS + 1, overMaxText.length)
+            gateway.textResponse = overMaxText
+            val overMaxRes = client.estimateMeal(prompt = "Meal")
+            assertTrue("Expected 65,537-char text response to fail", overMaxRes is NanoEstimateResult.Failure)
+            assertTrue(
+                "Expected size cap failure message, got '${(overMaxRes as NanoEstimateResult.Failure).message}'",
+                overMaxRes.message.contains("maximum allowed size", ignoreCase = true),
+            )
+
+            // 3. Oversized text JSON payloads fail validation with specific reason messages
+            val oversizedTextCases = listOf(
+                // 26 items (> 25)
+                """{"items":[${(1..26).joinToString(",") { """{"name":"Item $it","estimatedGrams":50,"kcal":60,"proteinG":2,"carbsG":8,"fatG":2,"assumptions":"ok","confidence":"HIGH"}""" }}]}""" to "too many food items",
+                // 201-char name (> 200)
+                """{"items":[{"name":"${"N".repeat(201)}","estimatedGrams":100,"kcal":100,"proteinG":5,"carbsG":10,"fatG":2,"assumptions":"ok","confidence":"HIGH"}]}""" to "invalid name",
+                // 501-char assumptions (> 500)
+                """{"items":[{"name":"Toast","estimatedGrams":60,"kcal":160,"proteinG":5,"carbsG":30,"fatG":2,"assumptions":"${"A".repeat(501)}","confidence":"HIGH"}]}""" to "invalid assumptions",
+                // 41-char servingUnit (> 40)
+                """{"items":[{"name":"Toast","estimatedGrams":60,"kcal":160,"proteinG":5,"carbsG":30,"fatG":2,"servingQuantity":1,"servingUnit":"${"U".repeat(41)}","assumptions":"ok","confidence":"HIGH"}]}""" to "invalid serving unit",
+            )
+            for ((payload, expectedFragment) in oversizedTextCases) {
+                gateway.textResponse = payload
+                val res = client.estimateMeal(prompt = "Meal")
+                assertTrue("Expected Failure for oversized text payload ($expectedFragment)", res is NanoEstimateResult.Failure)
+                assertTrue(
+                    "Expected '$expectedFragment' in '${(res as NanoEstimateResult.Failure).message}'",
+                    res.message.contains(expectedFragment, ignoreCase = true),
+                )
+            }
+
+            // 4. Structured path rejecting oversized item count/strings falls back to text
+            gateway.structuredSupported = true
+            gateway.textResponse = ""
+            val oversizedStructured = listOf(
+                NanoParsedMealResult(items = List(26) { validNanoItem(it) }),
+                NanoParsedMealResult(items = listOf(validNanoItem().copy(name = "N".repeat(201)))),
+                NanoParsedMealResult(items = listOf(validNanoItem().copy(assumptions = "A".repeat(501)))),
+                NanoParsedMealResult(items = listOf(validNanoItem().copy(servingUnit = "U".repeat(41)))),
+            )
+            for (badStructured in oversizedStructured) {
+                val textCallsBefore = gateway.textCalls.get()
+                gateway.structuredResult = badStructured
+                val res = client.estimateMeal(prompt = "Meal")
+                assertTrue("Expected Failure for oversized structured result with empty text fallback", res is NanoEstimateResult.Failure)
+                assertEquals(
+                    "Oversized structured result must fall back to text generation",
+                    textCallsBefore + 1,
+                    gateway.textCalls.get(),
+                )
+            }
+
+            // Valid text fallback recovers cleanly after an oversized structured result is rejected
+            val recoveryTextCallsBefore = gateway.textCalls.get()
+            gateway.structuredResult = NanoParsedMealResult(items = List(26) { validNanoItem(it) })
+            gateway.textResponse = validShortJson
+            val recovered = client.estimateMeal(prompt = "Meal")
+            assertTrue("Expected valid text fallback to succeed, got $recovered", recovered is NanoEstimateResult.Success)
+            assertFalse((recovered as NanoEstimateResult.Success).usedStructuredOutput)
+            assertEquals("Toast", recovered.result.items.single().name)
+            assertEquals(recoveryTextCallsBefore + 1, gateway.textCalls.get())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun estimateMeal_textJsonFallback_parsesFencesBalancedJson_andEnforcesValidationGuards() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val gateway = FakeNanoPromptGateway().apply {
