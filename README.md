@@ -10,6 +10,7 @@ No accounts. No subscriptions. No ads. Your nutrition data stays on your device.
 [![Android 11+](https://img.shields.io/badge/Android-11%2B-3DDC84?logo=android&logoColor=white)](https://github.com/VGITA777/Kcalio)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://github.com/VGITA777/Kcalio)
 [![Offline First](https://img.shields.io/badge/Storage-100%25%20Local-2E6F40)](PRIVACY_POLICY.md)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 ---
 
@@ -60,3 +61,11 @@ git clone https://github.com/VGITA777/Kcalio.git
 cd Kcalio
 ./gradlew :app:assembleDebug
 ```
+
+---
+
+## License
+
+Copyright (C) 2026 VGITA777
+
+Kcalio is free software licensed under the [GNU General Public License v3.0](LICENSE). See [LICENSE](LICENSE) for full details.
