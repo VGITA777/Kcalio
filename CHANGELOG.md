@@ -13,16 +13,6 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
-### Changed
-- Enabled full-app R8 optimization for smaller, faster release builds while preserving ML Kit GenAI and Ktor serialization support and stripping verbose/debug log calls.
-
-### Fixed
-- Bounded food search queries and guarded catalog, custom food, diary, and AI reconciliation searches against SQLite full-text errors so unusual or very long search input never breaks search results.
-
-### Security
-- Hardened AI meal estimation by disabling HTTP redirects on cloud Gemini requests, enforcing response size and item/field caps for both cloud Gemini and on-device Gemini Nano, failing closed if AI preferences fail to load, and bounding saved meal review state.
-- Protected the Gemini API key settings screen from screenshots and app-switcher previews, masked key input completely with autocorrect disabled, reset visibility on pause or navigation, and wiped unsaved key drafts and undo history on save, clear, or exit.
-
 ## [1.0.1] - 2026-12-30
 
 ### Added
@@ -33,6 +23,14 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 ### Changed
 - Unified the in-app **Privacy policy** and **Terms of use & disclaimer** screens on a shared Markdown-driven reader generated from `PRIVACY_POLICY.md` and `TERMS_OF_USE.md` at build time, with background warm-up when opening Settings and updated cross-references in `PRIVACY_POLICY.md` and `README.md`.
 - Linked `README.md` directly to GitHub Releases and added a GPLv3 license badge and section.
+- Enabled full-app R8 optimization for smaller, faster release builds while preserving ML Kit GenAI and Ktor serialization support and stripping verbose/debug log calls.
+
+### Fixed
+- Bounded food search queries and guarded catalog, custom food, diary, and AI reconciliation searches against SQLite full-text errors so unusual or very long search input never breaks search results.
+
+### Security
+- Hardened AI meal estimation by disabling HTTP redirects on cloud Gemini requests, enforcing response size and item/field caps for both cloud Gemini and on-device Gemini Nano, failing closed if AI preferences fail to load, and bounding saved meal review state.
+- Protected the Gemini API key settings screen from screenshots and app-switcher previews, masked key input completely with autocorrect disabled, reset visibility on pause or navigation, and wiped unsaved key drafts and undo history on save, clear, or exit.
 
 ## [1.0] - 2026-12-30
 
