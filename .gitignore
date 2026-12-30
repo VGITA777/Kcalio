@@ -7,6 +7,8 @@
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/androidTestResultsUserPreferences.xml
 .DS_Store
 /build
 /captures
@@ -15,10 +17,17 @@
 local.properties
 .scratch
 
-# Release signing secrets
+# Release signing & sensitive configuration
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.jceks
+*.pem
+*.key
 keystore.properties
+google-services.json
+.env*
 
 # Local agent skills
 /.agents/skills/commit-changes/
