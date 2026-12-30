@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.kcalio.app.data.local.isSqliteException
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
@@ -251,7 +252,12 @@ class DiaryViewModel(
         val filtered = if (query.isBlank()) {
             activeFoods
         } else {
-            customFoodRepository.searchCustomFoods(query)
+            try {
+                customFoodRepository.searchCustomFoods(query)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t.isSqliteException()) emptyList() else throw t
+            }
         }
         Triple(activeFoods, query, filtered)
     }.distinctUntilChanged()

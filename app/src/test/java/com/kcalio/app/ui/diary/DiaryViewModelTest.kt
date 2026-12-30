@@ -3,15 +3,18 @@ package com.kcalio.app.ui.diary
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.sqlite.SQLiteException
 import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
@@ -648,6 +651,55 @@ class DiaryViewModelTest {
             val repoErr = vm.awaitState { it.snackbarEvent != null }
             assertEquals("goal db write failed", repoErr.snackbarEvent!!.message)
             assertNull(repoErr.activeGoal)
+        } finally {
+            vm?.cancelAndJoinScope()
+            db.close()
+        }
+    }
+
+    @Test
+    fun customFoodSearch_sqliteExceptionEmitsEmptyAndKeepsFlowAlive() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val harness = createHarness(db)
+        val throwingSearchCustomRepo = object : CustomFoodRepository by harness.customFoodRepo {
+            override suspend fun searchCustomFoods(query: String): List<CustomFoodItem> {
+                if (query == "boom") {
+                    throw SQLiteException("fts5 syntax error")
+                }
+                return harness.customFoodRepo.searchCustomFoods(query)
+            }
+        }
+        var vm: DiaryViewModel? = null
+        try {
+            vm = DiaryViewModel(
+                savedStateHandle = SavedStateHandle(),
+                diaryRepository = harness.diaryRepo,
+                customFoodRepository = throwingSearchCustomRepo,
+                goalRepository = harness.goalRepo,
+                todayProvider = { fixedToday },
+            )
+            vm.awaitState { !it.isLoading }
+
+            vm.createCustomFood(
+                name = "Rolled Oats",
+                kcalPer100g = 380.0,
+                proteinPer100g = 13.0,
+                carbsPer100g = 67.0,
+                fatPer100g = 7.0,
+            )
+            vm.awaitState { it.customFoods.size == 1 }
+
+            // Search causing SQLiteException degrades to empty results without killing customFoodsFlow
+            vm.updateCustomFoodSearchQuery("boom")
+            val boomState = vm.awaitState { it.customFoodSearchQuery == "boom" }
+            assertTrue(boomState.customFoodSearchResults.isEmpty())
+
+            // Subsequent valid search still succeeds on the surviving flow
+            vm.updateCustomFoodSearchQuery("oats")
+            val recoveredState = vm.awaitState {
+                it.customFoodSearchQuery == "oats" && it.customFoodSearchResults.size == 1
+            }
+            assertEquals("Rolled Oats", recoveredState.customFoodSearchResults.single().name)
         } finally {
             vm?.cancelAndJoinScope()
             db.close()

@@ -3,6 +3,7 @@ package com.kcalio.app.ui.catalog
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.room3.useReaderConnection
+import androidx.sqlite.SQLiteException
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
@@ -918,6 +919,60 @@ class CatalogViewModelTest {
             assertEquals(CatalogFilter.FAVORITES, recreatedVm.uiState.value.selectedFilter)
         } finally {
             recreatedVm?.cancelAndJoinScope()
+            vm.cancelAndJoinScope()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun searchFoods_sqliteExceptionEmitsEmptyAndKeepsSearchFlowAlive() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val chickenItem = UnifiedFoodItem(
+            sourceType = FoodOriginType.CATALOG,
+            id = 101L,
+            name = "Chicken Breast",
+            kcalPer100g = 165.0,
+            proteinPer100g = 31.0,
+            carbsPer100g = 0.0,
+            fatPer100g = 3.6,
+        )
+        val resilientCatalogRepo = object : FoodCatalogRepository {
+            override fun observeCatalogFavoriteIds(): Flow<Set<Long>> = MutableStateFlow(emptySet())
+            override suspend fun searchFoods(query: String, filter: CatalogFilter, limit: Int): List<UnifiedFoodItem> {
+                if (query == "boom") {
+                    throw SQLiteException("fts5 syntax error")
+                }
+                return if (query == "chicken") listOf(chickenItem) else emptyList()
+            }
+
+            override suspend fun setCatalogFavorite(catalogFoodId: Long, isFavorite: Boolean) = Unit
+            override suspend fun setCustomFoodFavorite(customFoodId: Long, isFavorite: Boolean) = Unit
+            override suspend fun getCatalogFoodById(catalogFoodId: Long): CatalogFoodItem? = null
+        }
+
+        val vm = CatalogViewModel(
+            savedStateHandle = SavedStateHandle(),
+            foodCatalogRepository = resilientCatalogRepo,
+            customFoodRepository = FakeCustomFoodRepository(),
+            diaryRepository = FakeDiaryRepository(),
+            todayProvider = { LocalDate.of(2026, 10, 15) },
+            computeDispatcher = testDispatcher,
+        )
+        try {
+            runCurrent()
+            vm.updateQuery("boom")
+            advanceTimeBy(200)
+            runCurrent()
+            assertFalse(vm.uiState.value.isLoading)
+            assertTrue(vm.uiState.value.items.isEmpty())
+
+            // Flow must remain alive for subsequent searches after SQLiteException
+            vm.updateQuery("chicken")
+            advanceTimeBy(200)
+            runCurrent()
+            assertEquals(listOf(101L), vm.uiState.value.items.map { it.id })
+        } finally {
             vm.cancelAndJoinScope()
             Dispatchers.resetMain()
         }

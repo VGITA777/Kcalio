@@ -4,12 +4,14 @@ import androidx.room3.deferredTransaction
 import androidx.room3.useReaderConnection
 import androidx.room3.withWriteTransaction
 import com.kcalio.app.data.local.Fts5QuerySanitizer
+import com.kcalio.app.data.local.isSqliteException
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.dao.CustomFoodWithDefaultPortionRow
 import com.kcalio.app.data.local.user.entity.CustomFoodEntity
 import com.kcalio.app.data.local.user.entity.CustomFoodPortionEntity
 import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.FoodPortion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -84,7 +86,12 @@ class RoomCustomFoodRepository(
                 val rows = if (sanitized == null) {
                     customFoodDao.getActiveCustomFoods()
                 } else {
-                    customFoodDao.searchFts(sanitized)
+                    try {
+                        customFoodDao.searchFts(sanitized)
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        if (t.isSqliteException()) emptyList() else throw t
+                    }
                 }
                 hydrateActiveCustomFoodsSnapshot(rows)
             }

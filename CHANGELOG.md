@@ -16,6 +16,9 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 ### Changed
 - Enabled full-app R8 optimization for smaller, faster release builds while preserving ML Kit GenAI and Ktor serialization support and stripping verbose/debug log calls.
 
+### Fixed
+- Bounded food search queries and guarded catalog, custom food, diary, and AI reconciliation searches against SQLite full-text errors so unusual or very long search input never breaks search results.
+
 ### Security
 - Hardened AI meal estimation by disabling HTTP redirects on cloud Gemini requests, enforcing response size and item/field caps for both cloud Gemini and on-device Gemini Nano, failing closed if AI preferences fail to load, and bounding saved meal review state.
 

@@ -1,6 +1,7 @@
 package com.kcalio.app.domain.usecase
 
 import com.kcalio.app.data.local.Fts5QuerySanitizer
+import com.kcalio.app.data.local.isSqliteException
 import com.kcalio.app.data.local.catalog.CatalogDao
 import com.kcalio.app.data.local.catalog.CatalogFoodWithDefaultPortionRow
 import com.kcalio.app.data.repository.ValidationGuards
@@ -11,6 +12,7 @@ import com.kcalio.app.domain.model.ParsedFoodItem
 import com.kcalio.app.domain.model.ParsedMealResult
 import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.ReviewMealItem
+import kotlinx.coroutines.CancellationException
 import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
@@ -52,7 +54,12 @@ class ReconcileAiItemsWithCatalogUseCase(
         val sanitizedQuery = Fts5QuerySanitizer.sanitize(item.name)
             ?: return item.toUnlinkedReviewItem(localId, originEngine)
 
-        val candidates = catalogDao.searchFts(sanitizedQuery, limit = CANDIDATE_FETCH_LIMIT)
+        val candidates = try {
+            catalogDao.searchFts(sanitizedQuery, limit = CANDIDATE_FETCH_LIMIT)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t.isSqliteException()) emptyList() else throw t
+        }
         if (candidates.isEmpty()) {
             return item.toUnlinkedReviewItem(localId, originEngine)
         }

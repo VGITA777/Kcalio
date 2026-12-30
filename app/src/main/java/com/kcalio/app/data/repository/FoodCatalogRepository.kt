@@ -2,6 +2,7 @@ package com.kcalio.app.data.repository
 
 import androidx.room3.withWriteTransaction
 import com.kcalio.app.data.local.Fts5QuerySanitizer
+import com.kcalio.app.data.local.isSqliteException
 import com.kcalio.app.data.local.catalog.CatalogDatabase
 import com.kcalio.app.data.local.catalog.CatalogFoodWithDefaultPortionRow
 import com.kcalio.app.data.local.catalog.CatalogPortionEntity
@@ -14,6 +15,7 @@ import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.FoodOriginType
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.UnifiedFoodItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -164,9 +166,19 @@ class RoomFoodCatalogRepository(
             }
             merged
         } else {
-            val customItems = customFoodDao.searchFts(sanitized).map { it.toUnified() }
-            val catalogItems = catalogDao.searchFts(sanitized, limit).map { row ->
-                row.toUnified(isFavorite = row.id in favoriteIds)
+            val customItems = try {
+                customFoodDao.searchFts(sanitized).map { it.toUnified() }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t.isSqliteException()) emptyList() else throw t
+            }
+            val catalogItems = try {
+                catalogDao.searchFts(sanitized, limit).map { row ->
+                    row.toUnified(isFavorite = row.id in favoriteIds)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t.isSqliteException()) emptyList() else throw t
             }
             (customItems + catalogItems)
                 .sortedByDescending { it.isFavorite }

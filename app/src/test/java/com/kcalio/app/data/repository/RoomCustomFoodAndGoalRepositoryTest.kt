@@ -1,6 +1,7 @@
 package com.kcalio.app.data.repository
 
 import com.kcalio.app.data.local.countGoalSubtypeViolations
+import com.kcalio.app.data.local.execRawSql
 import com.kcalio.app.data.local.querySingleLong
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.domain.model.FoodPortion
@@ -380,6 +381,35 @@ class RoomCustomFoodAndGoalRepositoryTest {
             assertNull(active.targetWeightChangeKg)
             assertNull(active.timeframeWeeks)
             assertEquals(0L, db.countGoalSubtypeViolations())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun customFoodRepository_searchCustomFoodsGuardsAgainstSqliteException() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val repo = RoomCustomFoodRepository(db, nowEpochMs = { ++clockMs })
+        try {
+            repo.createCustomFood(
+                name = "Base Oats",
+                kcalPer100g = 380.0,
+                proteinPer100g = 13.0,
+                carbsPer100g = 67.0,
+                fatPer100g = 7.0,
+            )
+            assertEquals(1, repo.searchCustomFoods("oats").size)
+
+            // Drop FTS5 virtual table so customFoodDao.searchFts throws androidx.sqlite.SQLiteException
+            db.execRawSql("DROP TABLE custom_foods_fts;")
+
+            val ftsFallback = repo.searchCustomFoods("oats")
+            assertTrue(ftsFallback.isEmpty())
+
+            // Blank query bypasses FTS and still returns active custom foods
+            val blankQueryResults = repo.searchCustomFoods("   ")
+            assertEquals(1, blankQueryResults.size)
         } finally {
             db.close()
         }

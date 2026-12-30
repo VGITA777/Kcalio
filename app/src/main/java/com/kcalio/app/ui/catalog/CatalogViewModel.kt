@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.kcalio.app.data.local.isSqliteException
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
 import com.kcalio.app.data.repository.FoodCatalogRepository
@@ -250,11 +251,16 @@ class CatalogViewModel(
         Triple(query, filter, customFoods)
     }
         .mapLatest { (query, filter, customFoods) ->
-            val results = foodCatalogRepository.searchFoods(
-                query = query,
-                filter = filter,
-                limit = DEFAULT_SEARCH_LIMIT,
-            )
+            val results = try {
+                foodCatalogRepository.searchFoods(
+                    query = query,
+                    filter = filter,
+                    limit = DEFAULT_SEARCH_LIMIT,
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (t.isSqliteException()) emptyList() else throw t
+            }
             withContext(computeDispatcher) {
                 buildSearchPayload(
                     query = query,

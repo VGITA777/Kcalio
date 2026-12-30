@@ -1,8 +1,10 @@
 package com.kcalio.app.data.repository
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.kcalio.app.data.local.SeedCatalogFood
 import com.kcalio.app.data.local.TestCatalogAndUserDbFixtures
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
+import com.kcalio.app.data.local.execRawSql
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.domain.model.CatalogFilter
 import com.kcalio.app.domain.model.CatalogFoodItem
@@ -398,6 +400,55 @@ class FoodCatalogRepositoryTest {
             val customPortions = repo.getPortionsForFood(FoodOriginType.CUSTOM, customId)
             assertEquals(listOf("piece", "pack"), customPortions.map { it.unitLabel })
             assertEquals(listOf(2.0, 1.0), customPortions.map { it.defaultQuantity })
+        } finally {
+            userDb.close()
+            catalogDb.close()
+        }
+    }
+
+    @Test
+    fun searchAll_guardsIndependentlyAgainstSqliteExceptionFromCustomAndCatalogFts() = runBlocking {
+        val catalogFile = createSeededCatalogDb(
+            listOf(
+                SeedCatalogFood(401L, "Chicken Breast", "USDA", 120.0, 22.5, 0.0, 2.6),
+            ),
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val customRepo = RoomCustomFoodRepository(userDb, nowEpochMs = { ++clockMs })
+        val repo = RoomFoodCatalogRepository(catalogDb, userDb, nowEpochMs = { ++clockMs })
+
+        try {
+            val customId = customRepo.createCustomFood(
+                name = "Chicken Curry",
+                kcalPer100g = 180.0,
+                proteinPer100g = 16.0,
+                carbsPer100g = 10.0,
+                fatPer100g = 8.0,
+            )
+
+            // Baseline: both sources return matches
+            val both = repo.searchFoods("chicken", filter = CatalogFilter.ALL)
+            assertEquals(
+                setOf(FoodOriginType.CUSTOM to customId, FoodOriginType.CATALOG to 401L),
+                both.map { it.sourceType to it.id }.toSet(),
+            )
+
+            // 1. Drop custom_foods_fts -> custom FTS fails with SQLiteException, catalog results still returned
+            userDb.execRawSql("DROP TABLE custom_foods_fts;")
+            val catalogOnly = repo.searchFoods("chicken", filter = CatalogFilter.ALL)
+            assertEquals(
+                listOf(FoodOriginType.CATALOG to 401L),
+                catalogOnly.map { it.sourceType to it.id },
+            )
+
+            // 2. Drop catalog_foods_fts -> both FTS queries fail with SQLiteException, returns emptyList() cleanly
+            BundledSQLiteDriver().open(catalogFile.absolutePath).use { conn ->
+                conn.prepare("DROP TABLE catalog_foods_fts;").use { it.step() }
+            }
+            val none = repo.searchFoods("chicken", filter = CatalogFilter.ALL)
+            assertTrue(none.isEmpty())
         } finally {
             userDb.close()
             catalogDb.close()
