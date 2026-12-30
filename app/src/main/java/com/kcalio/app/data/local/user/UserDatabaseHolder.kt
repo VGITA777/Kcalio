@@ -1,6 +1,7 @@
 package com.kcalio.app.data.local.user
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.room3.migration.Migration
@@ -172,7 +173,8 @@ object UserDatabaseHolder {
         }
     }
 
-    fun createInMemoryUserDatabaseForTest(): UserDatabase {
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    internal fun createInMemoryUserDatabaseForTest(): UserDatabase {
         return Room.inMemoryDatabaseBuilder<UserDatabase>(
             factory = { UserDatabase_Impl() },
         )
@@ -237,7 +239,8 @@ object UserDatabaseHolder {
         }
     }
 
-    fun createFileUserDatabaseForTest(dbPath: String): UserDatabase {
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    internal fun createFileUserDatabaseForTest(dbPath: String): UserDatabase {
         return Room.databaseBuilder<UserDatabase>(
             name = dbPath,
             factory = { UserDatabase_Impl() },

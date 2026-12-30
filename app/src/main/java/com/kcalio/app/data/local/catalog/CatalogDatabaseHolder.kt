@@ -1,6 +1,7 @@
 package com.kcalio.app.data.local.catalog
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
@@ -41,7 +42,8 @@ object CatalogDatabaseHolder {
         }
     }
 
-    fun createFileCatalogDatabaseForTest(dbPath: String): CatalogDatabase {
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    internal fun createFileCatalogDatabaseForTest(dbPath: String): CatalogDatabase {
         return Room.databaseBuilder<CatalogDatabase>(
             name = dbPath,
             factory = { CatalogDatabase_Impl() },

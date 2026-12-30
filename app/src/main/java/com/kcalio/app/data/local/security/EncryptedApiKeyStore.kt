@@ -1,6 +1,7 @@
 package com.kcalio.app.data.local.security
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
@@ -133,7 +134,8 @@ class EncryptedApiKeyStore internal constructor(
             }
         }
 
-        fun createForAead(
+        @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+        internal fun createForAead(
             file: File,
             aead: Aead,
             scope: CoroutineScope,
