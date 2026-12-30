@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to **Kcalio** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+<!--
+Formatting guide for automated GitHub Release notes (.github/workflows/release.yml):
+- Log upcoming user-facing changes under `## [Unreleased]` using `### Added`, `### Changed`, `### Fixed`, `### Removed`, etc.
+- Before releasing, move items into `## [X.Y] - YYYY-MM-DD` matching `versionName` in `app/build.gradle.kts`, and update the bottom compare links.
+- Full rules & release checklist: docs/changelog-and-release-guide.md
+-->
+
+## [Unreleased]
+
+### Added
+- Licensed Kcalio under the GNU General Public License v3.0 (`LICENSE`).
+- Added `CHANGELOG.md` and automated GitHub Release notes extraction from the matching changelog section.
+
+### Changed
+- Linked `README.md` directly to GitHub Releases and added a GPLv3 license badge and section.
+
+## [1.0] - 2026-12-30
+
+### Added
+- Offline-first daily nutrition diary across Breakfast, Lunch, Dinner, and Snacks with a live calorie progress ring, quick-add entry, one-tap *Copy yesterday*, and daily body weight logging with 7-day rolling averages.
+- Bundled offline food catalog with 8,400+ USDA and Philippine foods, favorites, recents, and custom foods with custom serving units.
+- Statistics and trend charts across 7D, 14D, 30D, and 90D timeframes for calories, streaks, macro splits, meal distribution, and body weight.
+- Optional AI meal estimation from text or meal photos using your own Gemini API key (BYOK, encrypted at rest with Android Keystore + Tink) with on-device Gemini Nano fallback and mandatory review before logging.
+- Flexible daily calorie and macro goals (Mifflin-St Jeor timeframe calculator or manual targets) and Material 3 themes (Light/Dark mode, Dynamic Color on Android 12+, and curated palettes).
+- Local SQLite database backup and restore alongside key-free JSON and CSV exports.
+- In-app Privacy Policy viewer and automated signed APK release workflow.
+
+[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.0...HEAD
+[1.0]: https://github.com/VGITA777/Kcalio/releases/tag/v1.0

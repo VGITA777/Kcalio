@@ -42,7 +42,11 @@ jobs:
             exit 1
           fi
 
-          TAG="v${VERSION_NAME#v}"
+          if [[ "$VERSION_NAME" =~ ^[vV][0-9] ]]; then
+            TAG="v${VERSION_NAME:1}"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
           EXPECTED_APK="Kcalio-${TAG}.apk"
           EXPECTED_SHA="${EXPECTED_APK}.sha256"
 
@@ -52,6 +56,16 @@ jobs:
 
           RELEASES_JSON="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" | jq -sc 'add // []')"
           MATCHING_RELEASE="$(printf '%s' "$RELEASES_JSON" | jq -c --arg tag "$TAG" '(map(select(.tag_name == $tag)) | .[0]) // empty')"
+          PREV_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" '(map(select(.draft == false and .tag_name != $tag)) | .[0].tag_name) // empty')"
+          if [[ "$TAG" == *-* ]]; then
+            COMPARE_TAG="$PREV_TAG"
+          else
+            COMPARE_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" '(map(select(.draft == false and .prerelease == false and .tag_name != $tag)) | .[0].tag_name) // empty')"
+            if [ -z "$COMPARE_TAG" ]; then
+              COMPARE_TAG="$PREV_TAG"
+            fi
+          fi
+          echo "compare_tag=$COMPARE_TAG" >> "$GITHUB_OUTPUT"
 
           if [ -z "$MATCHING_RELEASE" ]; then
             RELEASE_STATE="none"
@@ -92,9 +106,8 @@ jobs:
                 exit 1
               fi
 
-              PREV_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" '(map(select(.draft == false and .tag_name != $tag)) | .[0].tag_name) // empty')"
               if [ -n "$PREV_TAG" ]; then
-                if PREV_GRADLE="$(gh api -H "Accept: application/vnd.github.raw+json" "repos/${GITHUB_REPOSITORY}/contents/app/build.gradle.kts?ref=${PREV_TAG}" 2>/dev/null)"; then
+                if PREV_GRADLE="$(gh api -X GET -H "Accept: application/vnd.github.raw+json" -f "ref=${PREV_TAG}" "repos/${GITHUB_REPOSITORY}/contents/app/build.gradle.kts" 2>/dev/null)"; then
                   PREV_VERSION_CODE="$(printf '%s\n' "$PREV_GRADLE" | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p; T; q')"
                   if [ -n "$PREV_VERSION_CODE" ] && [ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]; then
                     echo "::error::versionCode ($VERSION_CODE) must be greater than previous release $PREV_TAG's versionCode ($PREV_VERSION_CODE). Bump versionCode in app/build.gradle.kts."
@@ -225,6 +238,386 @@ jobs:
           (cd "$ASSETS_DIR" && sha256sum "$APK_NAME" > "${APK_NAME}.sha256")
           cat "$ASSETS_DIR/${APK_NAME}.sha256"
 
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        if: steps.version.outputs.should_build == 'true' && (github.event_name == 'workflow_dispatch' || steps.version.outputs.release_state != 'incomplete_published')
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          COMPARE_TAG: ${{ steps.version.outputs.compare_tag }}
+        run: |
+          # Formatting rules & release checklist: docs/changelog-and-release-guide.md
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          AWK_FILE="$RUNNER_TEMP/extract_changelog.awk"
+          rm -f "$NOTES_FILE" "$AWK_FILE"
+
+          NORMALIZED_VERSION="$VERSION_NAME"
+          if [[ "$NORMALIZED_VERSION" =~ ^[vV][0-9] ]]; then
+            NORMALIZED_VERSION="${NORMALIZED_VERSION:1}"
+          fi
+
+          cat <<'AWK_EOF' > "$AWK_FILE"
+          function normalize_version(tok, first, second) {
+            first = substr(tok, 1, 1)
+            second = substr(tok, 2, 1)
+            if ((first == "v" || first == "V") && second ~ /^[0-9]$/) {
+              return substr(tok, 2)
+            }
+            return tok
+          }
+
+          function extract_heading_token(line, rest, close_idx, tok) {
+            rest = line
+            sub(/^##[ \t]+/, "", rest)
+            if (substr(rest, 1, 1) == "[") {
+              close_idx = index(rest, "]")
+              if (close_idx > 2) {
+                tok = substr(rest, 2, close_idx - 2)
+              } else {
+                tok = ""
+              }
+            } else {
+              tok = rest
+              sub(/[ \t].*$/, "", tok)
+            }
+            gsub(/^[ \t]+|[ \t]+$/, "", tok)
+            return tok
+          }
+
+          function fence_marker(line, trimmed, ch, len, rest) {
+            trimmed = line
+            sub(/^[ \t]*/, "", trimmed)
+            ch = substr(trimmed, 1, 1)
+            if (ch != "`" && ch != "~") {
+              return ""
+            }
+            len = 0
+            while (substr(trimmed, len + 1, 1) == ch) {
+              len++
+            }
+            if (len < 3) {
+              return ""
+            }
+            rest = substr(trimmed, len + 1)
+            if (ch == "`" && index(rest, "`") > 0) {
+              return ""
+            }
+            return ch ":" len ":" (rest ~ /^[ \t]*$/ ? "close" : "open")
+          }
+
+          function is_escaped_at(s, pos, bs) {
+            bs = 0
+            pos--
+            while (pos >= 1 && substr(s, pos, 1) == "\\") {
+              bs++
+              pos--
+            }
+            return (bs % 2) == 1
+          }
+
+          function find_closing_ticks(s, start_pos, nticks, n, p, run) {
+            n = length(s)
+            p = start_pos
+            while (p <= n) {
+              if (substr(s, p, 1) == "`") {
+                run = 0
+                while (p + run <= n && substr(s, p + run, 1) == "`") {
+                  run++
+                }
+                if (run == nticks) {
+                  return p
+                }
+                p += run
+              } else {
+                p++
+              }
+            }
+            return 0
+          }
+
+          function strip_html_comments(line, st, out, n, p, ch, run, close_pos, end_rel) {
+            if (!st["in_comment"] && index(line, "<!--") == 0) {
+              st["had_comment"] = 0
+              return line
+            }
+            out = ""
+            st["had_comment"] = 0
+            n = length(line)
+            p = 1
+            while (p <= n) {
+              if (st["in_comment"]) {
+                st["had_comment"] = 1
+                end_rel = index(substr(line, p), "-->")
+                if (end_rel > 0) {
+                  p = p + end_rel + 2
+                  st["in_comment"] = 0
+                } else {
+                  p = n + 1
+                }
+                continue
+              }
+              ch = substr(line, p, 1)
+              if (ch == "`" && !is_escaped_at(line, p)) {
+                run = 0
+                while (p + run <= n && substr(line, p + run, 1) == "`") {
+                  run++
+                }
+                close_pos = find_closing_ticks(line, p + run, run)
+                if (close_pos > 0) {
+                  out = out substr(line, p, close_pos + run - p)
+                  p = close_pos + run
+                } else {
+                  out = out substr(line, p, run)
+                  p += run
+                }
+                continue
+              }
+              if (ch == "<" && substr(line, p, 4) == "<!--") {
+                st["had_comment"] = 1
+                end_rel = index(substr(line, p + 4), "-->")
+                if (end_rel > 0) {
+                  p = p + 4 + end_rel + 2
+                } else {
+                  st["in_comment"] = 1
+                  p = n + 1
+                }
+                continue
+              }
+              out = out ch
+              p++
+            }
+            if (n == 0 && st["in_comment"]) {
+              st["had_comment"] = 1
+            }
+            return out
+          }
+
+          function is_link_ref_def(line) {
+            return (line ~ /^[ \t]*\[[^]]+\]:[ \t]*(<[^<> \t]+>|[^ \t<>]+)([ \t]+("[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/)
+          }
+
+          BEGIN {
+            found = 0
+            capturing = 0
+            done = 0
+            in_fence = 0
+            scan_st["in_comment"] = 0
+            capture_start_comment = 0
+            cur_fence_char = ""
+            cur_fence_len = 0
+            raw_n = 0
+          }
+
+          {
+            if (done) {
+              next
+            }
+            line = $0
+            if (NR == 1) {
+              sub(/^\357\273\277/, "", line)
+            }
+            sub(/\r$/, "", line)
+
+            if (!scan_st["in_comment"]) {
+              fm = fence_marker(line)
+              if (fm != "") {
+                split(fm, fp, ":")
+                if (!in_fence) {
+                  in_fence = 1
+                  cur_fence_char = fp[1]
+                  cur_fence_len = fp[2] + 0
+                } else if (fp[3] == "close" && fp[1] == cur_fence_char && (fp[2] + 0) >= cur_fence_len) {
+                  in_fence = 0
+                  cur_fence_char = ""
+                  cur_fence_len = 0
+                }
+                if (capturing) {
+                  raw_n++
+                  raw[raw_n] = line
+                  raw_fence[raw_n] = 1
+                }
+                next
+              }
+            }
+
+            if (!in_fence) {
+              was_in_comment = scan_st["in_comment"]
+              scan_line = strip_html_comments(line, scan_st)
+
+              if (!was_in_comment && (line ~ /^##[ \t]+/ || line ~ /^#[ \t]+/)) {
+                if (capturing) {
+                  capturing = 0
+                  done = 1
+                  next
+                }
+                if (line ~ /^##[ \t]+/) {
+                  tok = extract_heading_token(scan_line)
+                  if (mode == "version") {
+                    if (tok != "" && ("" normalize_version(tok)) == ("" target)) {
+                      found = 1
+                      capturing = 1
+                      capture_start_comment = scan_st["in_comment"]
+                    }
+                  } else if (mode == "unreleased") {
+                    if (tolower(tok) == "unreleased") {
+                      found = 1
+                      capturing = 1
+                      capture_start_comment = scan_st["in_comment"]
+                    }
+                  }
+                }
+                next
+              }
+            }
+
+            if (capturing) {
+              raw_n++
+              raw[raw_n] = line
+              raw_fence[raw_n] = in_fence
+            }
+          }
+
+          END {
+            if (!found) {
+              exit 3
+            }
+
+            clean_n = 0
+            clean_st["in_comment"] = capture_start_comment
+            for (i = 1; i <= raw_n; i++) {
+              line = raw[i]
+              if (raw_fence[i]) {
+                clean_n++
+                clean[clean_n] = line
+                clean_fence[clean_n] = 1
+                continue
+              }
+
+              line = strip_html_comments(line, clean_st)
+              if (clean_st["had_comment"] && line ~ /^[ \t]*$/) {
+                continue
+              }
+
+              clean_n++
+              clean[clean_n] = line
+              clean_fence[clean_n] = 0
+            }
+
+            first_idx = 1
+            while (first_idx <= clean_n && !clean_fence[first_idx] && clean[first_idx] ~ /^[ \t]*$/) {
+              first_idx++
+            }
+            last_idx = clean_n
+            while (last_idx >= first_idx && !clean_fence[last_idx]) {
+              if (clean[last_idx] ~ /^[ \t]*$/ || is_link_ref_def(clean[last_idx])) {
+                last_idx--
+              } else {
+                break
+              }
+            }
+
+            has_substance = 0
+            for (i = first_idx; i <= last_idx; i++) {
+              if (clean_fence[i]) {
+                has_substance = 1
+                break
+              }
+              l = clean[i]
+              if (l ~ /^[ \t]*$/) {
+                continue
+              }
+              if (l ~ /^[ \t]*#+([ \t]+.*|[ \t]*)$/) {
+                continue
+              }
+              if (l ~ /^[ \t]*-[ \t]*-[ \t]*-[ \t-]*$/ || l ~ /^[ \t]*\*[ \t]*\*[ \t]*\*[ \t*]*$/ || l ~ /^[ \t]*_[ \t]*_[ \t]*_[ \t_]*$/) {
+                continue
+              }
+              has_substance = 1
+              break
+            }
+
+            if (!has_substance) {
+              exit 2
+            }
+
+            blank_run = 0
+            for (i = first_idx; i <= last_idx; i++) {
+              if (!clean_fence[i] && clean[i] ~ /^[ \t]*$/) {
+                blank_run++
+                if (blank_run > 1) {
+                  continue
+                }
+              } else {
+                blank_run = 0
+              }
+              print clean[i]
+            }
+            exit 0
+          }
+          AWK_EOF
+
+          HAS_NOTES="false"
+          NOTES_SOURCE="github-generated"
+
+          if [ -f "CHANGELOG.md" ]; then
+            ver_status=0
+            LC_ALL=C awk -v mode="version" -v target="$NORMALIZED_VERSION" -f "$AWK_FILE" CHANGELOG.md > "$NOTES_FILE" || ver_status=$?
+
+            if [ "$ver_status" -eq 0 ] && [ -s "$NOTES_FILE" ]; then
+              HAS_NOTES="true"
+              NOTES_SOURCE="CHANGELOG.md ([${NORMALIZED_VERSION}])"
+            elif [ "$ver_status" -eq 2 ]; then
+              echo "::warning::Section [${NORMALIZED_VERSION}] in CHANGELOG.md is empty; falling back to GitHub generated release notes."
+              rm -f "$NOTES_FILE"
+            elif [ "$ver_status" -eq 3 ]; then
+              unrel_status=0
+              LC_ALL=C awk -v mode="unreleased" -v target="" -f "$AWK_FILE" CHANGELOG.md > "$NOTES_FILE" || unrel_status=$?
+              if [ "$unrel_status" -eq 0 ] && [ -s "$NOTES_FILE" ]; then
+                HAS_NOTES="true"
+                NOTES_SOURCE="CHANGELOG.md ([Unreleased])"
+                echo "::warning::No [${NORMALIZED_VERSION}] section found in CHANGELOG.md; using [Unreleased] section for ${RELEASE_TAG} release notes."
+              elif [ "$unrel_status" -eq 2 ] || [ "$unrel_status" -eq 3 ]; then
+                echo "::warning::No matching [${NORMALIZED_VERSION}] or non-empty [Unreleased] section found in CHANGELOG.md; falling back to GitHub generated release notes."
+                rm -f "$NOTES_FILE"
+              else
+                echo "::error::Failed to parse CHANGELOG.md for [Unreleased] section (exit code ${unrel_status})."
+                rm -f "$NOTES_FILE" "$AWK_FILE"
+                exit "$unrel_status"
+              fi
+            else
+              echo "::error::Failed to parse CHANGELOG.md for [${NORMALIZED_VERSION}] section (exit code ${ver_status})."
+              rm -f "$NOTES_FILE" "$AWK_FILE"
+              exit "$ver_status"
+            fi
+          else
+            echo "::warning::CHANGELOG.md not found; falling back to GitHub generated release notes."
+          fi
+
+          rm -f "$AWK_FILE"
+
+          if [ "$HAS_NOTES" = "true" ] && [ -n "$COMPARE_TAG" ] && ! grep -Eiq '(/compare/|Full Changelog)' "$NOTES_FILE"; then
+            printf '\n**Full Changelog**: %s/%s/compare/%s...%s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$COMPARE_TAG" "$RELEASE_TAG" >> "$NOTES_FILE"
+          fi
+
+          echo "has_notes=$HAS_NOTES" >> "$GITHUB_OUTPUT"
+          echo "notes_file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+          echo "notes_source=$NOTES_SOURCE" >> "$GITHUB_OUTPUT"
+          echo "Release notes source: $NOTES_SOURCE"
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            {
+              echo "### Release notes preview (${RELEASE_TAG})"
+              echo "- Source: \`${NOTES_SOURCE}\`"
+              if [ "$HAS_NOTES" = "true" ]; then
+                echo ""
+                cat "$NOTES_FILE"
+              else
+                echo "- Will fall back to GitHub auto-generated release notes."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Publish GitHub Release
         if: steps.version.outputs.should_publish == 'true'
         env:
@@ -233,12 +626,16 @@ jobs:
           RELEASE_STATE: ${{ steps.version.outputs.release_state }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          HAS_NOTES: ${{ steps.changelog.outputs.has_notes }}
+          NOTES_FILE: ${{ steps.changelog.outputs.notes_file }}
+          NOTES_SOURCE: ${{ steps.changelog.outputs.notes_source }}
         run: |
           APK_PATH="$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk"
           SHA_PATH="$RUNNER_TEMP/release-assets/Kcalio-${RELEASE_TAG}.apk.sha256"
 
           if [ "$RELEASE_STATE" = "incomplete_published" ]; then
             gh release upload "$RELEASE_TAG" "$APK_PATH" "$SHA_PATH" --clobber
+            SUMMARY_NOTES_SOURCE="existing release notes preserved"
           else
             RELEASE_ARGS=(
               "$RELEASE_TAG"
@@ -246,8 +643,14 @@ jobs:
               "$SHA_PATH"
               --target "$GITHUB_SHA"
               --title "Kcalio ${RELEASE_TAG}"
-              --generate-notes
             )
+            if [ "$HAS_NOTES" = "true" ] && [ -s "$NOTES_FILE" ]; then
+              RELEASE_ARGS+=(--notes-file "$NOTES_FILE")
+              SUMMARY_NOTES_SOURCE="$NOTES_SOURCE"
+            else
+              RELEASE_ARGS+=(--generate-notes)
+              SUMMARY_NOTES_SOURCE="github-generated"
+            fi
             if [[ "$RELEASE_TAG" == *-* ]]; then
               RELEASE_ARGS+=(--prerelease)
             fi
@@ -258,6 +661,7 @@ jobs:
             echo "### Release published"
             echo "- Tag: \`${RELEASE_TAG}\`"
             echo "- Version: \`${VERSION_NAME}\` (\`versionCode=${VERSION_CODE}\`)"
+            echo "- Notes source: \`${SUMMARY_NOTES_SOURCE}\`"
             echo "- SHA-256: \`$(cat "$SHA_PATH")\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
