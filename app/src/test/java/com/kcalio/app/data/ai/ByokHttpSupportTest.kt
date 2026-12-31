@@ -208,6 +208,78 @@ class ByokHttpSupportTest {
             assertEquals(200, response.code)
             assertEquals(1, proceedCount.get())
         }
+
+        // 6. Query parameters are rejected by default (BYOK fail-closed), allowed when tagged for OFF
+        val offUrl = "https://world.openfoodfacts.org/api/v2/product/4807770270055.json" +
+            "?fields=code,product_name,nutriments"
+        val publicAddr = InetAddress.getByAddress(byteArrayOf(213.toByte(), 36, 253.toByte(), 214.toByte()))
+        run {
+            val proceedCount = AtomicInteger(0)
+            val req = Request.Builder()
+                .url(offUrl)
+                .tag(EndpointPolicyTag::class.java, EndpointPolicyTag(allowLocalHttp = false))
+                .build()
+            try {
+                interceptor.intercept(fakeChain(req, publicAddr, port = 443, proceedCounter = proceedCount))
+                fail("Expected ByokEndpointPolicyException for query parameters when allowQueryParameters=false")
+            } catch (_: ByokEndpointPolicyException) {
+                assertEquals(0, proceedCount.get())
+            }
+        }
+        run {
+            val proceedCount = AtomicInteger(0)
+            val req = Request.Builder()
+                .url(offUrl)
+                .tag(
+                    EndpointPolicyTag::class.java,
+                    EndpointPolicyTag(allowLocalHttp = false, allowQueryParameters = true),
+                )
+                .build()
+            val response = interceptor.intercept(fakeChain(req, publicAddr, port = 443, proceedCounter = proceedCount))
+            assertEquals(200, response.code)
+            assertEquals(1, proceedCount.get())
+        }
+
+        // Signed CDN redirect URLs (ModelScope & Hugging Face Xet) with query parameters pass when allowQueryParameters=true
+        val signedOcrCdnUrls = listOf(
+            "https://cdn-lfs-cn-1.modelscope.cn/prod/lfs-objects/4d/97/c44a?filename=ch_PP-OCRv5_det_mobile.onnx&auth_key=1798724556-abc-0-def",
+            "https://us.aws.cdn.hf.co/xet-bridge-us/6b31a5d0/30c1789f?xip=SeZZGwo265Y&response-content-disposition=inline%3B+filename*%3DUTF-8%27%27ch_PP-OCRv5_det_mobile.onnx&Expires=1798728131&Policy=eyJTdGF0ZW1lbnQiOltdfQ_&Signature=MEQCIEOT%7EP2medz__&Key-Pair-Id=01KXEF4K&Hash-Algorithm=SHA256",
+        )
+        for (cdnUrl in signedOcrCdnUrls) {
+            val proceedCount = AtomicInteger(0)
+            val req = Request.Builder()
+                .url(cdnUrl)
+                .tag(
+                    EndpointPolicyTag::class.java,
+                    EndpointPolicyTag(allowLocalHttp = false, allowQueryParameters = true),
+                )
+                .build()
+            val response = interceptor.intercept(fakeChain(req, publicAddr, port = 443, proceedCounter = proceedCount))
+            assertEquals(200, response.code)
+            assertEquals(1, proceedCount.get())
+        }
+
+        // 7. Even with allowQueryParameters=true, fragments, cleartext remote http, and disallowed sockets are rejected
+        for ((badUrl, badAddr, port) in listOf(
+            Triple("$offUrl#frag", publicAddr, 443),
+            Triple("http://world.openfoodfacts.org/api/v2/product/4807770270055.json?fields=code", publicAddr, 80),
+            Triple(offUrl, InetAddress.getByAddress(byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte())), 443),
+        )) {
+            val proceedCount = AtomicInteger(0)
+            val req = Request.Builder()
+                .url(badUrl)
+                .tag(
+                    EndpointPolicyTag::class.java,
+                    EndpointPolicyTag(allowLocalHttp = false, allowQueryParameters = true),
+                )
+                .build()
+            try {
+                interceptor.intercept(fakeChain(req, badAddr, port = port, proceedCounter = proceedCount))
+                fail("Expected ByokEndpointPolicyException for $badUrl / $badAddr")
+            } catch (_: ByokEndpointPolicyException) {
+                assertEquals(0, proceedCount.get())
+            }
+        }
     }
 
     @Test

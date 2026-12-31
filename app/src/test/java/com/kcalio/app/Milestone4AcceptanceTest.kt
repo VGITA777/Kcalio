@@ -147,23 +147,27 @@ class Milestone4AcceptanceTest {
         ).any { it.exists() }
         assertFalse("gradle/gradle-daemon-jvm.properties must be deleted for F-Droid compliance", daemonJvmProps)
 
-        val userSchemaJson = resolveAppFile("schemas/com.kcalio.app.data.local.user.UserDatabase/2.json")
-        assertTrue("Exported UserDatabase schema 2.json must exist", userSchemaJson.isFile)
+        val userSchemaJson = resolveAppFile("schemas/com.kcalio.app.data.local.user.UserDatabase/3.json")
+        assertTrue("Exported UserDatabase schema 3.json must exist", userSchemaJson.isFile)
         assertTrue(userSchemaJson.readText().contains(UserDatabaseHolder.USER_DB_IDENTITY_HASH))
 
-        // AndroidManifest.xml permissions
+        // AndroidManifest.xml permissions & optional camera hardware features
         val manifestRoot = parseXml(resolveAppFile("src/main/AndroidManifest.xml")).documentElement
         val declaredPermissions = manifestRoot.childElements("uses-permission")
             .map { it.getAttribute("android:name") }
             .toSet()
         assertTrue("android.permission.INTERNET" in declaredPermissions)
         assertTrue("android.permission.ACCESS_NETWORK_STATE" in declaredPermissions)
+        assertTrue("android.permission.CAMERA" in declaredPermissions)
+        val declaredFeatures = manifestRoot.childElements("uses-feature")
+            .associate { it.getAttribute("android:name") to it.getAttribute("android:required") }
+        assertEquals("false", declaredFeatures["android.hardware.camera"])
+        assertEquals("false", declaredFeatures["android.hardware.camera.autofocus"])
         val forbiddenPermissions = setOf(
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.WRITE_EXTERNAL_STORAGE",
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             "android.permission.READ_MEDIA_IMAGES",
-            "android.permission.CAMERA",
         )
         assertTrue((declaredPermissions intersect forbiddenPermissions).isEmpty())
 

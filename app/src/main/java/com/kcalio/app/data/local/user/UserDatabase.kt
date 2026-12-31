@@ -3,12 +3,16 @@ package com.kcalio.app.data.local.user
 import androidx.room3.Database
 import androidx.room3.RoomDatabase
 import com.kcalio.app.data.local.user.dao.AiUsageLogDao
+import com.kcalio.app.data.local.user.dao.BarcodeProductDao
 import com.kcalio.app.data.local.user.dao.CatalogFavoriteDao
 import com.kcalio.app.data.local.user.dao.CustomFoodDao
 import com.kcalio.app.data.local.user.dao.FoodLogDao
 import com.kcalio.app.data.local.user.dao.GoalDao
 import com.kcalio.app.data.local.user.dao.WeightDao
 import com.kcalio.app.data.local.user.entity.AiUsageLogEntity
+import com.kcalio.app.data.local.user.entity.BarcodeCustomFoodLinkEntity
+import com.kcalio.app.data.local.user.entity.BarcodeProductEntity
+import com.kcalio.app.data.local.user.entity.BarcodeProductPortionEntity
 import com.kcalio.app.data.local.user.entity.CatalogFavoriteEntity
 import com.kcalio.app.data.local.user.entity.CustomFoodEntity
 import com.kcalio.app.data.local.user.entity.CustomFoodFts
@@ -35,8 +39,11 @@ import com.kcalio.app.data.local.user.entity.WeightLogEntity
         DailyGoalTimeframePlanEntity::class,
         WeightLogEntity::class,
         AiUsageLogEntity::class,
+        BarcodeProductEntity::class,
+        BarcodeProductPortionEntity::class,
+        BarcodeCustomFoodLinkEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class UserDatabase : RoomDatabase() {
@@ -46,4 +53,5 @@ abstract class UserDatabase : RoomDatabase() {
     abstract fun weightDao(): WeightDao
     abstract fun catalogFavoriteDao(): CatalogFavoriteDao
     abstract fun aiUsageLogDao(): AiUsageLogDao
+    abstract fun barcodeProductDao(): BarcodeProductDao
 }

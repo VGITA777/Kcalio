@@ -5,4 +5,6 @@ enum class AiSource {
     CATALOG,
     CLOUD_BYOK,
     ON_DEVICE_NANO,
+    BARCODE,
+    LABEL_OCR,
 }

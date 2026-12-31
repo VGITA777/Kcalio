@@ -12,7 +12,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const SCHEMA_MD = path.join(REPO_ROOT, 'database-schema.md');
+const SCHEMA_MD = path.join(REPO_ROOT, 'docs', 'database-schema.md');
 const JAVA_SRC = path.join(__dirname, 'VerifyBundledSqliteDriver.java');
 
 const ARTIFACTS = [

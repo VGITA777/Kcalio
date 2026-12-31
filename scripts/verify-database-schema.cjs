@@ -22,11 +22,11 @@ const { Worker } = require('node:worker_threads');
 const { DatabaseSync } = require('node:sqlite');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const SCHEMA_MD_PATH = path.join(REPO_ROOT, 'database-schema.md');
+const SCHEMA_MD_PATH = path.join(REPO_ROOT, 'docs', 'database-schema.md');
 const WORKER_SCRIPT = path.join(__dirname, 'verify-database-worker.cjs');
 
 // ---------------------------------------------------------------------------
-// 1. Parse verbatim SQL blocks from database-schema.md
+// 1. Parse verbatim SQL blocks from docs/database-schema.md
 // ---------------------------------------------------------------------------
 const schemaMd = fs.readFileSync(SCHEMA_MD_PATH, 'utf8');
 const sqlBlocks = [...schemaMd.matchAll(/```sql\r?\n([\s\S]*?)```/g)].map((m) => m[1]);
@@ -40,13 +40,21 @@ function findSqlBlock(marker, description) {
 }
 
 const CATALOG_DDL = findSqlBlock('CREATE TABLE IF NOT EXISTS `catalog_foods`', '§4.4 catalog.db DDL');
-const USER_DDL = findSqlBlock('CREATE TABLE IF NOT EXISTS `custom_foods`', '§5.14 user.db DDL');
+const USER_DDL = findSqlBlock('CREATE TABLE IF NOT EXISTS `custom_foods`', '§5.17 user.db DDL');
+const MIGRATION_2_3_SQL = sqlBlocks.find((b) => b.includes('CREATE TABLE IF NOT EXISTS `barcode_products`') && !b.includes('CREATE TABLE IF NOT EXISTS `custom_foods`'));
+if (!MIGRATION_2_3_SQL) {
+  throw new Error('Could not locate SQL block for §5.18 MIGRATION_2_3');
+}
 const PROVENANCE_AUDIT_SQL = findSqlBlock('FROM food_logs fl', '§6.3 food_logs provenance verification query');
 const PORTION_AUDIT_SQL = findSqlBlock('FROM food_log_portions flp', '§6.3 food_log_portions verification query');
 const GOAL_SUBTYPE_AUDIT_SQL = findSqlBlock('FROM daily_goals g', '§6.4 daily_goals subtype verification query');
+const BARCODE_EQUIV_AUDIT_SQL = findSqlBlock('FROM barcode_products bp1', '§6.5 barcode_products UPC-A/EAN-13 equivalence check');
+const BARCODE_PORTION_AUDIT_SQL = findSqlBlock('FROM barcode_product_portions bpp', '§6.5 barcode_product_portions check');
+const BARCODE_LINK_AUDIT_SQL = findSqlBlock('FROM barcode_custom_food_links l', '§6.5 barcode_custom_food_links check');
 const RECONSTRUCT_FOOD_LOGS_SQL = findSqlBlock('AS source_food_type', '§8.2 food_logs lossless-join reconstruction');
 const RECONSTRUCT_DAILY_GOALS_SQL = findSqlBlock('SELECT g.*, p.target_weight_change_kg', '§8.2 daily_goals lossless-join reconstruction');
 const RECONSTRUCT_CUSTOM_PORTIONS_SQL = findSqlBlock('AS default_unit_label', '§8.2 custom_foods default serving reconstruction');
+const RECONSTRUCT_BARCODE_SQL = findSqlBlock('AS active_custom_food_id', '§8.2 barcode_products cache reconstruction');
 
 // ---------------------------------------------------------------------------
 // 2. Test runner infrastructure
@@ -108,10 +116,10 @@ function initUserDb(dbPath, { wal = true, setUserVersion = false, withRoomMaster
   const db = new DatabaseSync(dbPath);
   db.exec(USER_DDL);
   if (!wal) db.exec('PRAGMA journal_mode = DELETE;');
-  if (setUserVersion) db.exec('PRAGMA user_version = 2;');
+  if (setUserVersion) db.exec('PRAGMA user_version = 3;');
   if (withRoomMaster) {
     db.exec('CREATE TABLE IF NOT EXISTS `room_master_table` (`id` INTEGER PRIMARY KEY, `identity_hash` TEXT);');
-    db.exec("INSERT OR REPLACE INTO `room_master_table` (`id`, `identity_hash`) VALUES (42, 'kcalio_v2_test_hash');");
+    db.exec("INSERT OR REPLACE INTO `room_master_table` (`id`, `identity_hash`) VALUES (42, 'kcalio_v3_test_hash');");
   }
   return db;
 }
@@ -258,9 +266,36 @@ const EXPECTED_USER_BASE_SCHEMA = {
     ['engine', 'TEXT', 1, null, 0],
     ['success', 'INTEGER', 1, null, 0],
   ],
+  barcode_products: [
+    ['barcode', 'TEXT', 1, null, 1],
+    ['name', 'TEXT', 1, null, 0],
+    ['brand', 'TEXT', 1, "''", 0],
+    ['kcal_per_100g', 'REAL', 1, null, 0],
+    ['protein_per_100g', 'REAL', 1, null, 0],
+    ['carbs_per_100g', 'REAL', 1, null, 0],
+    ['fat_per_100g', 'REAL', 1, null, 0],
+    ['source', 'TEXT', 1, null, 0],
+    ['cached_at', 'INTEGER', 1, null, 0],
+    ['last_scanned_at', 'INTEGER', 1, null, 0],
+  ],
+  barcode_product_portions: [
+    ['id', 'INTEGER', 1, null, 1],
+    ['barcode', 'TEXT', 1, null, 0],
+    ['unit_label', 'TEXT', 1, null, 0],
+    ['grams_per_unit', 'REAL', 1, null, 0],
+    ['default_quantity', 'REAL', 1, '1.0', 0],
+    ['sort_order', 'INTEGER', 1, '0', 0],
+  ],
+  barcode_custom_food_links: [
+    ['barcode', 'TEXT', 1, null, 1],
+    ['custom_food_id', 'INTEGER', 1, null, 0],
+  ],
 };
 
 const EXPECTED_USER_FKS = [
+  'barcode_custom_food_links:barcode->barcode_products.barcode:NO ACTION:CASCADE',
+  'barcode_custom_food_links:custom_food_id->custom_foods.id:NO ACTION:CASCADE',
+  'barcode_product_portions:barcode->barcode_products.barcode:NO ACTION:CASCADE',
   'custom_food_portions:custom_food_id->custom_foods.id:NO ACTION:CASCADE',
   'daily_goal_timeframe_plans:effective_date_iso->daily_goals.effective_date_iso:NO ACTION:CASCADE',
   'food_log_catalog_sources:food_log_id->food_logs.id:NO ACTION:CASCADE',
@@ -277,13 +312,16 @@ const EXPECTED_USER_INDEXES = {
   idx_food_log_custom_sources_food_id: { table: 'food_log_custom_sources', unique: 0, cols: [['custom_food_id', 0]] },
   idx_weight_logs_active_date: { table: 'weight_logs', unique: 0, cols: [['deleted_at', 0], ['date_iso', 0], ['weight_kg', 0]] },
   idx_ai_usage_engine_time: { table: 'ai_usage_logs', unique: 0, cols: [['engine', 0], ['timestamp_epoch_ms', 0], ['success', 0]] },
+  idx_barcode_products_last_scanned: { table: 'barcode_products', unique: 0, cols: [['last_scanned_at', 1], ['barcode', 0]] },
+  idx_barcode_product_portions_barcode_sort: { table: 'barcode_product_portions', unique: 1, cols: [['barcode', 0], ['sort_order', 0]] },
+  idx_barcode_custom_food_links_food_id: { table: 'barcode_custom_food_links', unique: 0, cols: [['custom_food_id', 0], ['barcode', 0]] },
 };
 
-const AUTOINCREMENT_TABLES = ['custom_foods', 'custom_food_portions', 'food_logs', 'ai_usage_logs'];
+const AUTOINCREMENT_TABLES = ['custom_foods', 'custom_food_portions', 'food_logs', 'ai_usage_logs', 'barcode_product_portions'];
 
 function validateUserBackupFile(
   filePath,
-  { requireRoomMaster = true, expectedMaxVersion = 2, expectedIdentityHash = null, verifyWritableFts = false } = {}
+  { requireRoomMaster = true, expectedMaxVersion = 3, expectedIdentityHash = null, verifyWritableFts = false } = {}
 ) {
   const errors = [];
   if (!fs.existsSync(filePath)) return ['file does not exist'];
@@ -326,6 +364,7 @@ function validateUserBackupFile(
       'food_logs', 'food_log_catalog_sources', 'food_log_custom_sources', 'food_log_portions',
       'custom_foods', 'custom_food_portions', 'custom_foods_fts', 'catalog_favorites',
       'daily_goals', 'daily_goal_timeframe_plans', 'weight_logs', 'ai_usage_logs',
+      'barcode_products', 'barcode_product_portions', 'barcode_custom_food_links',
       'custom_foods_fts_config', 'custom_foods_fts_data', 'custom_foods_fts_docsize', 'custom_foods_fts_idx',
       'sqlite_sequence',
     ];
@@ -508,6 +547,12 @@ function validateUserBackupFile(
       if (portionViol.length > 0) errors.push(`§6.3 food_log_portions violations: ${portionViol.length}`);
       const goalViol = db.prepare(GOAL_SUBTYPE_AUDIT_SQL).all();
       if (goalViol.length > 0) errors.push(`§6.4 goal subtype violations: ${goalViol.length}`);
+      const bcEquivViol = db.prepare(BARCODE_EQUIV_AUDIT_SQL).all();
+      if (bcEquivViol.length > 0) errors.push(`§6.5 barcode equivalence violations: ${bcEquivViol.length}`);
+      const bcPortionViol = db.prepare(BARCODE_PORTION_AUDIT_SQL).all();
+      if (bcPortionViol.length > 0) errors.push(`§6.5 barcode_product_portions violations: ${bcPortionViol.length}`);
+      const bcLinkViol = db.prepare(BARCODE_LINK_AUDIT_SQL).all();
+      if (bcLinkViol.length > 0) errors.push(`§6.5 barcode_custom_food_links violations: ${bcLinkViol.length}`);
 
       if (errors.length === 0 && verifyWritableFts) {
         db.exec("INSERT INTO custom_foods_fts(custom_foods_fts) VALUES('rebuild')");
@@ -527,7 +572,8 @@ const IS_FINITE = (c) => `(typeof(${c}) IN ('integer', 'real') AND ${c} != 9e999
 const IS_BOUNDED_REAL = (c, minExpr, maxExpr = '1e9') => `(${IS_FINITE(c)} AND ${c} >= ${minExpr} AND ${c} <= ${maxExpr})`;
 const IS_INT = (c) => `(typeof(${c}) = 'integer')`;
 const IS_ISO_DATE = (c) => `(typeof(${c}) = 'text' AND length(${c}) = 10 AND date(${c}) IS ${c})`;
-const NON_BLANK_STRICT = (c) => `(typeof(${c}) = 'text' AND length(trim(${c}, char(9, 10, 11, 12, 13, 32))) > 0)`;
+const NON_BLANK_STRICT = (c) => `(typeof(${c}) = 'text' AND instr(${c}, char(0)) = 0 AND length(trim(${c}, char(9, 10, 11, 12, 13, 32))) > 0)`;
+const IS_BARCODE = (c) => `(typeof(${c}) = 'text' AND instr(${c}, char(0)) = 0 AND length(${c}) BETWEEN 8 AND 14 AND ${c} NOT GLOB '*[^0-9]*')`;
 
 const TABLE_AUDIT_QUERIES = {
   catalog_foods: `
@@ -588,7 +634,7 @@ const TABLE_AUDIT_QUERIES = {
       AND ${IS_BOUNDED_REAL('protein_g', '0.0')}
       AND ${IS_BOUNDED_REAL('carbs_g', '0.0')}
       AND ${IS_BOUNDED_REAL('fat_g', '0.0')}
-      AND typeof(ai_source) = 'text' AND ai_source IN ('MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO')
+      AND typeof(ai_source) = 'text' AND ai_source IN ('MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO', 'BARCODE', 'LABEL_OCR')
       AND typeof(notes) = 'text'
       AND ${IS_INT('created_at')} AND created_at >= 0
       AND ${IS_INT('updated_at')} AND updated_at >= 0
@@ -641,6 +687,33 @@ const TABLE_AUDIT_QUERIES = {
       AND typeof(engine) = 'text' AND engine IN ('CLOUD_BYOK', 'ON_DEVICE_NANO')
       AND ${IS_INT('success')} AND success IN (0, 1)
     ) IS NOT 1`,
+  barcode_products: `
+    SELECT barcode FROM barcode_products WHERE (
+      ${IS_BARCODE('barcode')}
+      AND ${NON_BLANK_STRICT('name')}
+      AND typeof(brand) = 'text'
+      AND ${IS_BOUNDED_REAL('kcal_per_100g', '0.0')}
+      AND ${IS_BOUNDED_REAL('protein_per_100g', '0.0')}
+      AND ${IS_BOUNDED_REAL('carbs_per_100g', '0.0')}
+      AND ${IS_BOUNDED_REAL('fat_per_100g', '0.0')}
+      AND typeof(source) = 'text' AND source IN ('OPEN_FOOD_FACTS', 'LABEL_OCR', 'USER_MANUAL')
+      AND ${IS_INT('cached_at')} AND cached_at >= 0
+      AND ${IS_INT('last_scanned_at')} AND last_scanned_at >= 0
+    ) IS NOT 1`,
+  barcode_product_portions: `
+    SELECT id FROM barcode_product_portions WHERE (
+      ${IS_INT('id')} AND id > 0
+      AND ${IS_BARCODE('barcode')}
+      AND ${NON_BLANK_STRICT('unit_label')} AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+      AND ${IS_BOUNDED_REAL('grams_per_unit', '0.1')}
+      AND ${IS_FINITE('default_quantity')} AND default_quantity > 0.0 AND default_quantity <= 1e9
+      AND ${IS_INT('sort_order')} AND sort_order >= 0
+    ) IS NOT 1`,
+  barcode_custom_food_links: `
+    SELECT barcode FROM barcode_custom_food_links WHERE (
+      ${IS_BARCODE('barcode')}
+      AND ${IS_INT('custom_food_id')} AND custom_food_id > 0
+    ) IS NOT 1`,
 };
 
 const USER_TABLE_AUDIT_QUERIES = Object.fromEntries(
@@ -672,7 +745,7 @@ async function main() {
   // =========================================================================
   suite('Suite 1: Schema DDL, Metadata, Pragmas & Structural Inventory');
 
-  await test('1.1', 'Verbatim §4.4 catalog.db & §5.14 user.db DDL execute cleanly and are idempotent', () =>
+  await test('1.1', 'Verbatim §4.4 catalog.db & §5.17 user.db DDL execute cleanly and are idempotent', () =>
     withTempDir('kcalio-s1-', (dir) => {
       const cDb = initCatalogDb(path.join(dir, 'catalog.db'));
       cDb.exec(CATALOG_DDL); // Re-run for IF NOT EXISTS idempotency
@@ -688,7 +761,7 @@ async function main() {
     })
   );
 
-  await test('1.2', 'Verbatim DDL sets user_version=2, journal_mode (DELETE/WAL), foreign_keys=ON, busy_timeout=5000 & works on :memory:', () =>
+  await test('1.2', 'Verbatim DDL sets user_version=3 (user.db) / 2 (catalog.db), journal_mode (DELETE/WAL), foreign_keys=ON, busy_timeout=5000 & works on :memory:', () =>
     withTempDir('kcalio-s1-uv-', (dir) => {
       const cDb = initCatalogDb(path.join(dir, 'catalog.db'));
       const cUv = cDb.prepare('PRAGMA user_version').get().user_version;
@@ -705,15 +778,15 @@ async function main() {
 
       assert.equal(cUv, 2, `catalog.db PRAGMA user_version expected 2 after verbatim §4.4 DDL, got ${cUv}`);
       assert.equal(cJm, 'delete', `catalog.db PRAGMA journal_mode expected 'delete', got ${cJm}`);
-      assert.equal(uUv, 2, `user.db PRAGMA user_version expected 2 after verbatim §5.14 DDL, got ${uUv}`);
-      assert.equal(uJm, 'wal', `user.db PRAGMA journal_mode expected 'wal' after verbatim §5.14 DDL, got ${uJm}`);
-      assert.equal(uFk, 1, `user.db PRAGMA foreign_keys expected 1 after verbatim §5.14 DDL, got ${uFk}`);
-      assert.equal(uBt, 5000, `user.db PRAGMA busy_timeout expected 5000 after verbatim §5.14 DDL, got ${uBt}`);
+      assert.equal(uUv, 3, `user.db PRAGMA user_version expected 3 after verbatim §5.17 DDL, got ${uUv}`);
+      assert.equal(uJm, 'wal', `user.db PRAGMA journal_mode expected 'wal' after verbatim §5.17 DDL, got ${uJm}`);
+      assert.equal(uFk, 1, `user.db PRAGMA foreign_keys expected 1 after verbatim §5.17 DDL, got ${uFk}`);
+      assert.equal(uBt, 5000, `user.db PRAGMA busy_timeout expected 5000 after verbatim §5.17 DDL, got ${uBt}`);
 
-      // Also verify verbatim §5.14 DDL executes cleanly on :memory:
+      // Also verify verbatim §5.17 DDL executes cleanly on :memory:
       const mem = new DatabaseSync(':memory:');
       mem.exec(USER_DDL);
-      assert.equal(mem.prepare('PRAGMA user_version').get().user_version, 2);
+      assert.equal(mem.prepare('PRAGMA user_version').get().user_version, 3);
       mem.close();
     })
   );
@@ -741,6 +814,9 @@ async function main() {
       const uTables = uDb.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map((r) => r.name);
       assert.deepEqual(uTables, [
         'ai_usage_logs',
+        'barcode_custom_food_links',
+        'barcode_product_portions',
+        'barcode_products',
         'catalog_favorites',
         'custom_food_portions',
         'custom_foods',
@@ -761,6 +837,9 @@ async function main() {
       const uIdx = uDb.prepare("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL ORDER BY name").all().map((r) => r.name);
       assert.deepEqual(uIdx, [
         'idx_ai_usage_engine_time',
+        'idx_barcode_custom_food_links_food_id',
+        'idx_barcode_product_portions_barcode_sort',
+        'idx_barcode_products_last_scanned',
         'idx_custom_food_portions_food_sort',
         'idx_custom_foods_active_favorite',
         'idx_food_log_catalog_sources_food_id',
@@ -890,6 +969,30 @@ async function main() {
         ['engine', 'TEXT', 1, null, 0],
         ['success', 'INTEGER', 1, null, 0],
       ]);
+      checkCols(uDb, 'barcode_products', [
+        ['barcode', 'TEXT', 1, null, 1],
+        ['name', 'TEXT', 1, null, 0],
+        ['brand', 'TEXT', 1, "''", 0],
+        ['kcal_per_100g', 'REAL', 1, null, 0],
+        ['protein_per_100g', 'REAL', 1, null, 0],
+        ['carbs_per_100g', 'REAL', 1, null, 0],
+        ['fat_per_100g', 'REAL', 1, null, 0],
+        ['source', 'TEXT', 1, null, 0],
+        ['cached_at', 'INTEGER', 1, null, 0],
+        ['last_scanned_at', 'INTEGER', 1, null, 0],
+      ]);
+      checkCols(uDb, 'barcode_product_portions', [
+        ['id', 'INTEGER', 1, null, 1],
+        ['barcode', 'TEXT', 1, null, 0],
+        ['unit_label', 'TEXT', 1, null, 0],
+        ['grams_per_unit', 'REAL', 1, null, 0],
+        ['default_quantity', 'REAL', 1, '1.0', 0],
+        ['sort_order', 'INTEGER', 1, '0', 0],
+      ]);
+      checkCols(uDb, 'barcode_custom_food_links', [
+        ['barcode', 'TEXT', 1, null, 1],
+        ['custom_food_id', 'INTEGER', 1, null, 0],
+      ]);
       uDb.close();
     })
   );
@@ -941,11 +1044,23 @@ async function main() {
         ['timestamp_epoch_ms', 0, 'BINARY'],
         ['success', 0, 'BINARY'],
       ]);
+      checkIdx('barcode_products', 'idx_barcode_products_last_scanned', [
+        ['last_scanned_at', 1, 'BINARY'],
+        ['barcode', 0, 'BINARY'],
+      ]);
+      checkIdx('barcode_product_portions', 'idx_barcode_product_portions_barcode_sort', [
+        ['barcode', 0, 'BINARY'],
+        ['sort_order', 0, 'BINARY'],
+      ], 1);
+      checkIdx('barcode_custom_food_links', 'idx_barcode_custom_food_links_food_id', [
+        ['custom_food_id', 0, 'BINARY'],
+        ['barcode', 0, 'BINARY'],
+      ]);
       uDb.close();
     })
   );
 
-  await test('1.6', 'Exact 6 user.db FKs + 1 catalog.db FK (ON UPDATE NO ACTION, ON DELETE CASCADE)', () =>
+  await test('1.6', 'Exact 9 user.db FKs + 1 catalog.db FK (ON UPDATE NO ACTION, ON DELETE CASCADE)', () =>
     withTempDir('kcalio-s1-fk-', (dir) => {
       const cDb = initCatalogDb(path.join(dir, 'catalog.db'));
       const cFks = cDb.prepare('PRAGMA foreign_key_list(catalog_food_portions)').all().map((fk) => [
@@ -965,6 +1080,9 @@ async function main() {
       }
       allFks.sort((a, b) => a.join('.').localeCompare(b.join('.')));
       assert.deepEqual(allFks, [
+        ['barcode_custom_food_links', 'barcode', 'barcode_products', 'barcode', 'NO ACTION', 'CASCADE'],
+        ['barcode_custom_food_links', 'custom_food_id', 'custom_foods', 'id', 'NO ACTION', 'CASCADE'],
+        ['barcode_product_portions', 'barcode', 'barcode_products', 'barcode', 'NO ACTION', 'CASCADE'],
         ['custom_food_portions', 'custom_food_id', 'custom_foods', 'id', 'NO ACTION', 'CASCADE'],
         ['daily_goal_timeframe_plans', 'effective_date_iso', 'daily_goals', 'effective_date_iso', 'NO ACTION', 'CASCADE'],
         ['food_log_catalog_sources', 'food_log_id', 'food_logs', 'id', 'NO ACTION', 'CASCADE'],
@@ -1038,7 +1156,7 @@ async function main() {
       // Raw SQLite connection opened without init pragmas (simulating unconfigured pool connection)
       const c2 = new DatabaseSync(uPath, { enableForeignKeyConstraints: false });
       assert.equal(c2.prepare('PRAGMA journal_mode').get().journal_mode, 'wal', 'journal_mode persists in DB header');
-      assert.equal(c2.prepare('PRAGMA user_version').get().user_version, 2, 'user_version persists in DB header');
+      assert.equal(c2.prepare('PRAGMA user_version').get().user_version, 3, 'user_version persists in DB header');
       assert.equal(c2.prepare('PRAGMA foreign_keys').get().foreign_keys, 0, 'foreign_keys is per-connection (defaults OFF in raw SQLite)');
       assert.equal(c2.prepare('PRAGMA busy_timeout').get().timeout, 0, 'busy_timeout is per-connection (defaults 0ms)');
       c2.close();
@@ -1255,7 +1373,7 @@ async function main() {
     })
   );
 
-  await test('2.5', 'Boundary & invalid-row detection across all 13 base tables (including portion tables & weightless Quick Add)', () =>
+  await test('2.5', 'Boundary & invalid-row detection across all 16 base tables (including portion, barcode & weightless Quick Add)', () =>
     withTempDir('kcalio-s2-bnd-', (dir) => {
       const cDb = initCatalogDb(path.join(dir, 'catalog.db'));
       cDb.exec('PRAGMA foreign_keys = ON;');
@@ -1298,13 +1416,19 @@ async function main() {
       uDb.exec("INSERT INTO weight_logs VALUES ('2026-12-28', 700.0, 0, 0)");
       uDb.exec("INSERT INTO ai_usage_logs (id, timestamp_epoch_ms, engine, success) VALUES (1, 0, 'CLOUD_BYOK', 0)");
       uDb.exec("INSERT INTO ai_usage_logs (id, timestamp_epoch_ms, engine, success) VALUES (2, 1, 'ON_DEVICE_NANO', 1)");
+      uDb.exec("INSERT INTO barcode_products VALUES ('40063813', 'Pen', '', 0.0, 0.0, 0.0, 0.0, 'OPEN_FOOD_FACTS', 0, 0)");
+      uDb.exec("INSERT INTO barcode_product_portions (id, barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES (1, '40063813', 'pack', 0.1, 0.1, 0)");
+      uDb.exec("INSERT INTO barcode_custom_food_links VALUES ('40063813', 1)");
 
       for (const tbl of Object.keys(USER_TABLE_AUDIT_QUERIES)) {
         assert.deepEqual(uDb.prepare(USER_TABLE_AUDIT_QUERIES[tbl]).all(), [], `Unexpected violation on valid ${tbl}`);
       }
       assert.deepEqual(uDb.prepare(PORTION_AUDIT_SQL).all(), []);
+      assert.deepEqual(uDb.prepare(BARCODE_EQUIV_AUDIT_SQL).all(), []);
+      assert.deepEqual(uDb.prepare(BARCODE_PORTION_AUDIT_SQL).all(), []);
+      assert.deepEqual(uDb.prepare(BARCODE_LINK_AUDIT_SQL).all(), []);
 
-      // Now inject boundary violations into weight_logs, daily_goals, daily_goal_timeframe_plans, ai_usage_logs, food_logs, custom_food_portions, food_log_portions
+      // Now inject boundary violations into weight_logs, daily_goals, daily_goal_timeframe_plans, ai_usage_logs, food_logs, custom_food_portions, food_log_portions, barcode_*
       uDb.exec("INSERT INTO weight_logs VALUES ('2026-12-29', 0.999, 1, NULL)");
       uDb.exec("INSERT INTO weight_logs VALUES ('2026-12-30', 700.001, 1, NULL)");
       assert.equal(uDb.prepare(TABLE_AUDIT_QUERIES.weight_logs).all().length, 2);
@@ -1329,6 +1453,15 @@ async function main() {
       uDb.exec("INSERT INTO food_log_portions VALUES (2, 0.0, 'piece')");
       uDb.exec("INSERT INTO food_log_portions VALUES (4, 1.0, 'g')");
       assert.equal(uDb.prepare(TABLE_AUDIT_QUERIES.food_log_portions).all().length, 2);
+
+      uDb.exec("INSERT INTO barcode_products VALUES ('1234567', 'Short', '', 0, 0, 0, 0, 'OPEN_FOOD_FACTS', 0, 0)");
+      uDb.exec("INSERT INTO barcode_products VALUES ('12345678A', 'NonDigit', '', 0, 0, 0, 0, 'USER_MANUAL', 0, 0)");
+      uDb.exec("INSERT INTO barcode_products VALUES ('12345678', 'BadSrc', '', 0, 0, 0, 0, 'BOGUS', 0, 0)");
+      assert.equal(uDb.prepare(TABLE_AUDIT_QUERIES.barcode_products).all().length, 3);
+
+      uDb.exec("INSERT INTO barcode_product_portions (barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES ('40063813', 'g', 10, 1, 1)");
+      uDb.exec("INSERT INTO barcode_product_portions (barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES ('40063813', 'piece', 0.05, 1, 2)");
+      assert.equal(uDb.prepare(TABLE_AUDIT_QUERIES.barcode_product_portions).all().length, 2);
 
       uDb.close();
     })
@@ -1635,12 +1768,12 @@ async function main() {
     })
   );
 
-  await test('3.4', 'Exhaustive §6.3 provenance matrix (all 4 ai_source × 4 link states × boundary grams)', () =>
+  await test('3.4', 'Exhaustive §6.3 provenance matrix (all 6 ai_source × 4 link states × boundary grams)', () =>
     withTempDir('kcalio-s3-prov-', (dir) => {
       const db = initUserDb(path.join(dir, 'user.db'));
       db.exec("INSERT INTO custom_foods (id, name, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, created_at, updated_at) VALUES (1, 'Cust', 100, 10, 10, 2, 1, 1)");
 
-      const sources = ['MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO'];
+      const sources = ['MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO', 'BARCODE', 'LABEL_OCR'];
       const linkModes = ['NONE', 'CAT', 'CUST', 'BOTH'];
       const gramVals = [0.0, 0.05, 0.1];
 
@@ -1650,6 +1783,8 @@ async function main() {
         if (src === 'CATALOG' && link === 'CAT' && g > 0.0) return true;
         if ((src === 'CLOUD_BYOK' || src === 'ON_DEVICE_NANO') && link === 'NONE' && g > 0.0) return true;
         if ((src === 'CLOUD_BYOK' || src === 'ON_DEVICE_NANO') && link === 'CUST' && g >= 0.1) return true;
+        if ((src === 'BARCODE' || src === 'LABEL_OCR') && link === 'NONE' && g > 0.0) return true;
+        if ((src === 'BARCODE' || src === 'LABEL_OCR') && link === 'CUST' && g > 0.0) return true;
         return false;
       };
 
@@ -1939,6 +2074,42 @@ async function main() {
       assert.equal(custJoined[0].default_unit_label, 'slice');
       assert.equal(custJoined[0].default_grams_per_unit, 110);
       uDb.close();
+    })
+  );
+
+  await test('3.11', 'v3 barcode cache invariants (§6.5): MIGRATION_2_3, UPC-A/EAN-13 equivalence, active custom_foods precedence, cascade, & clear-unlinked', () =>
+    withTempDir('kcalio-s3-bc-', (dir) => {
+      const db = initUserDb(path.join(dir, 'user.db'));
+      db.exec(MIGRATION_2_3_SQL); // idempotency check
+      db.exec("INSERT INTO custom_foods (id, name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, created_at, updated_at) VALUES (1, 'My Chobani', 'Chobani', 90, 10, 8, 0, 1, 1)");
+      db.exec("INSERT INTO barcode_products VALUES ('012345678905', 'Chobani Greek', 'Chobani', 95, 10, 9, 0, 'OPEN_FOOD_FACTS', 1, 10)");
+      db.exec("INSERT INTO barcode_products VALUES ('40063813', 'Unlinked Bar', 'BrandX', 200, 10, 20, 8, 'USER_MANUAL', 2, 5)");
+      db.exec("INSERT INTO barcode_product_portions (barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES ('012345678905', 'cup', 150, 1, 0)");
+      db.exec("INSERT INTO barcode_custom_food_links VALUES ('012345678905', 1)");
+      assert.deepEqual(db.prepare(BARCODE_EQUIV_AUDIT_SQL).all(), []);
+      assert.deepEqual(db.prepare(BARCODE_PORTION_AUDIT_SQL).all(), []);
+      assert.deepEqual(db.prepare(BARCODE_LINK_AUDIT_SQL).all(), []);
+
+      const activeJoin = db.prepare(RECONSTRUCT_BARCODE_SQL).all();
+      const linkedRow = activeJoin.find((r) => r.barcode === '012345678905');
+      assert.equal(linkedRow.active_custom_food_id, 1);
+      assert.equal(linkedRow.cached_default_unit_label, 'cup');
+
+      // Soft-deleting custom_foods falls back to cached barcode_products without deleting link
+      db.exec('UPDATE custom_foods SET deleted_at = 50 WHERE id = 1');
+      const archivedJoin = db.prepare(RECONSTRUCT_BARCODE_SQL).all().find((r) => r.barcode === '012345678905');
+      assert.equal(archivedJoin.active_custom_food_id, null);
+      db.exec('UPDATE custom_foods SET deleted_at = NULL WHERE id = 1');
+
+      // Clear unlinked cache preserves linked '012345678905' and deletes '40063813'
+      db.exec('DELETE FROM barcode_products WHERE barcode NOT IN (SELECT barcode FROM barcode_custom_food_links)');
+      assert.deepEqual(db.prepare('SELECT barcode FROM barcode_products').all().map((r) => r.barcode), ['012345678905']);
+
+      // Hard-deleting custom_foods cascades link while keeping barcode_products
+      db.exec('DELETE FROM custom_foods WHERE id = 1');
+      assert.equal(db.prepare('SELECT COUNT(*) AS c FROM barcode_custom_food_links').get().c, 0);
+      assert.equal(db.prepare('SELECT COUNT(*) AS c FROM barcode_products').get().c, 1);
+      db.close();
     })
   );
 
@@ -2449,6 +2620,17 @@ async function main() {
 
         const pAiWin = getPlan(uDb, "SELECT COUNT(*), SUM(success) FROM ai_usage_logs WHERE engine = 'CLOUD_BYOK' AND timestamp_epoch_ms >= 1700000500000");
         assert.match(pAiWin, /SEARCH ai_usage_logs USING COVERING INDEX idx_ai_usage_engine_time/, `${phase} ai win: ${pAiWin}`);
+
+        const pBcRecent = getPlan(uDb, 'SELECT bp.*, l.custom_food_id, p.unit_label FROM barcode_products bp LEFT JOIN barcode_custom_food_links l ON l.barcode = bp.barcode LEFT JOIN barcode_product_portions p ON p.barcode = bp.barcode AND p.sort_order = 0 ORDER BY bp.last_scanned_at DESC, bp.barcode ASC LIMIT 10');
+        assert.match(pBcRecent, /SCAN bp USING INDEX idx_barcode_products_last_scanned/, `${phase} barcode recent: ${pBcRecent}`);
+        assert.doesNotMatch(pBcRecent, /TEMP B-TREE/, `${phase} barcode recent temp: ${pBcRecent}`);
+
+        const pBcPortions = getPlan(uDb, "SELECT * FROM barcode_product_portions WHERE barcode = '012345678905' ORDER BY sort_order ASC");
+        assert.match(pBcPortions, /SEARCH barcode_product_portions USING INDEX idx_barcode_product_portions_barcode_sort/, `${phase} barcode portions: ${pBcPortions}`);
+        assert.doesNotMatch(pBcPortions, /TEMP B-TREE/, `${phase} barcode portions temp: ${pBcPortions}`);
+
+        const pBcLinks = getPlan(uDb, 'SELECT barcode FROM barcode_custom_food_links WHERE custom_food_id = 1');
+        assert.match(pBcLinks, /COVERING INDEX idx_barcode_custom_food_links_food_id/, `${phase} barcode links: ${pBcLinks}`);
       }
       uDb.close();
     })
@@ -3203,7 +3385,7 @@ async function main() {
 
       const bdb = new DatabaseSync(bakPath);
       bdb.exec('PRAGMA foreign_keys = ON;');
-      assert.equal(bdb.prepare('PRAGMA user_version').get().user_version, 2);
+      assert.equal(bdb.prepare('PRAGMA user_version').get().user_version, 3);
       assert.equal(bdb.prepare("SELECT name FROM custom_foods WHERE id = 1").get().name, 'WAL Berry');
       bdb.exec("INSERT INTO custom_foods_fts(custom_foods_fts, rank) VALUES('integrity-check', 1)");
       // Verify sqlite_sequence watermark preserved across VACUUM INTO for both custom_foods and custom_food_portions!
@@ -3215,7 +3397,7 @@ async function main() {
     })
   );
 
-  await test('7.2', 'Restore validator rejects all 15 adversarial backup cases (header, B-tree, version != 2 incl v1, missing portion tables, fake FTS5, §6.2/§6.3/§6.4 violations)', () =>
+  await test('7.2', 'Restore validator rejects adversarial backup cases (header, B-tree, version != 3 incl v1/v2, missing tables, fake FTS5, §6.2/§6.3/§6.4/§6.5 violations)', () =>
     withTempDir('kcalio-s7-neg-', (dir) => {
       // 1. Truncated file (< 100 bytes)
       const trunc = path.join(dir, 'trunc.sqlite');
@@ -3250,8 +3432,8 @@ async function main() {
       fs.writeFileSync(corrupt, bytes);
       assert.ok(validateUserBackupFile(corrupt).length > 0, 'Corrupted B-tree must be rejected');
 
-      // 5. Wrong user_version (0, 1, and 99) — v2 requires user_version == 2
-      for (const badUv of [0, 1, 99]) {
+      // 5. Wrong user_version (0, 1, 2, and 99) — v3 requires user_version == 3
+      for (const badUv of [0, 1, 2, 99]) {
         const uvPath = path.join(dir, `uv-${badUv}.sqlite`);
         fs.copyFileSync(goodBak, uvPath);
         const u = new DatabaseSync(uvPath);
@@ -3260,8 +3442,8 @@ async function main() {
         assert.ok(validateUserBackupFile(uvPath).some((e) => e.includes('invalid user_version')));
       }
 
-      // 6. Missing normalized tables (daily_goal_timeframe_plans, custom_food_portions, food_log_portions)
-      for (const missingName of ['daily_goal_timeframe_plans', 'custom_food_portions', 'food_log_portions']) {
+      // 6. Missing normalized tables (daily_goal_timeframe_plans, custom_food_portions, food_log_portions, barcode_*)
+      for (const missingName of ['daily_goal_timeframe_plans', 'custom_food_portions', 'food_log_portions', 'barcode_custom_food_links', 'barcode_product_portions', 'barcode_products']) {
         const missingTbl = path.join(dir, `missing-${missingName}.sqlite`);
         fs.copyFileSync(goodBak, missingTbl);
         const m = new DatabaseSync(missingTbl);
@@ -3345,7 +3527,7 @@ async function main() {
       assert.deepEqual(
         validateUserBackupFile(stagingPath, {
           requireRoomMaster: true,
-          expectedIdentityHash: 'kcalio_v2_test_hash',
+          expectedIdentityHash: 'kcalio_v3_test_hash',
           verifyWritableFts: true,
         }),
         []
@@ -3507,6 +3689,9 @@ async function main() {
       sdb.exec("INSERT INTO food_logs (date_iso, meal_slot, food_name, grams, kcal, protein_g, carbs_g, fat_g, ai_source, created_at, updated_at) VALUES ('2026-12-28', 'BREAKFAST', 'Safe Oats', 40, 151.6, 5.2, 27.2, 2.6, 'MANUAL', 1, 1)");
       sdb.exec('INSERT INTO food_log_custom_sources VALUES (1, 1)');
       sdb.exec("INSERT INTO food_log_portions VALUES (1, 0.5, 'cup')");
+      sdb.exec("INSERT INTO barcode_products VALUES ('012345678905', 'Safe Oats', 'Quaker', 379, 13, 68, 6.5, 'OPEN_FOOD_FACTS', 1, 1)");
+      sdb.exec("INSERT INTO barcode_product_portions (barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES ('012345678905', 'cup', 80, 0.5, 0)");
+      sdb.exec("INSERT INTO barcode_custom_food_links VALUES ('012345678905', 1)");
       sdb.prepare('VACUUM INTO ?').run(goodBak);
       sdb.close();
 
@@ -3526,7 +3711,7 @@ async function main() {
       assert.deepEqual(
         validateUserBackupFile(analyzed, {
           requireRoomMaster: true,
-          expectedIdentityHash: 'kcalio_v2_test_hash',
+          expectedIdentityHash: 'kcalio_v3_test_hash',
           verifyWritableFts: true,
         }),
         []
@@ -3592,8 +3777,8 @@ async function main() {
         }).some((e) => e.includes('identity_hash mismatch'))
       );
 
-      // 20a. sqlite_sequence INT64_MAX (9223372036854775807) permanent SQLITE_FULL insert-bricking attack (custom_foods & custom_food_portions) (F19)
-      for (const seqTbl of ['custom_foods', 'custom_food_portions']) {
+      // 20a. sqlite_sequence INT64_MAX (9223372036854775807) permanent SQLITE_FULL insert-bricking attack (custom_foods, custom_food_portions & barcode_product_portions) (F19)
+      for (const seqTbl of ['custom_foods', 'custom_food_portions', 'barcode_product_portions']) {
         const maxSeqBrick = cloneCase(`seq-int64-max-${seqTbl}`, (d) => {
           d.exec(`UPDATE sqlite_sequence SET seq = 9223372036854775807 WHERE name = '${seqTbl}'`);
         });

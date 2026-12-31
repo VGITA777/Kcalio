@@ -8,11 +8,14 @@ import androidx.sqlite.execSQL
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.data.repository.RoomBarcodeRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.BarcodeProduct
+import com.kcalio.app.domain.model.BarcodeProductSource
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
@@ -88,6 +91,13 @@ class SqliteRestoreValidatorTest {
     fun rejectsUserVersionOne() = runBlocking {
         assertMutatedInvalid("user_version") { conn ->
             conn.execSQL("PRAGMA user_version = 1;")
+        }
+    }
+
+    @Test
+    fun rejectsUserVersionTwo() = runBlocking {
+        assertMutatedInvalid("user_version") { conn ->
+            conn.execSQL("PRAGMA user_version = 2;")
         }
     }
 
@@ -601,6 +611,193 @@ class SqliteRestoreValidatorTest {
             }
         } finally {
             afterConn.close()
+        }
+    }
+
+    @Test
+    fun acceptsValidV3BackupWithBarcodeProductsPortionsLinksAndScannerProvenance() = runBlocking {
+        val dir = tempFolder.newFolder()
+        val cacheDir = tempFolder.newFolder()
+        val dbFile = File(dir, "seed_v3.db")
+        var db: UserDatabase? = UserDatabaseHolder.createFileUserDatabaseForTest(dbFile.absolutePath)
+        fun getDb(): UserDatabase =
+            db ?: UserDatabaseHolder.createFileUserDatabaseForTest(dbFile.absolutePath).also { db = it }
+
+        val manager = WalSafeSqliteBackupManager(
+            liveDbFileProvider = { dbFile },
+            cacheDirProvider = { cacheDir },
+            databaseProvider = { getDb() },
+            swapLockRunner = { block ->
+                block(db, { db?.close(); db = null }, { getDb() })
+            },
+            onDatabaseRestored = {},
+            ioDispatcher = Dispatchers.IO,
+        )
+        val stagingFile = File(tempFolder.newFolder(), "valid_v3.sqlite")
+        try {
+            val activeDb = getDb()
+            seedSampleData(activeDb, foodName = "Valid Seed Meal", logDate = LocalDate.of(2026, 12, 15))
+            var clock = 1_735_400_000_000L
+            val nextClock = { ++clock }
+            val barcodeRepo = RoomBarcodeRepository(activeDb, nowEpochMs = nextClock)
+            val diaryRepo = RoomDiaryRepository(activeDb, nowEpochMs = nextClock)
+
+            val linkedFoodId = barcodeRepo.saveAsCustomFoodAndLink(
+                BarcodeProduct(
+                    barcode = "4006381333931",
+                    name = "Hazelnut Spread",
+                    brand = "Ferrero",
+                    kcalPer100g = 539.0,
+                    proteinPer100g = 6.3,
+                    carbsPer100g = 57.5,
+                    fatPer100g = 30.9,
+                    portions = listOf(FoodPortion(unitLabel = "tbsp", gramsPerUnit = 15.0)),
+                    source = BarcodeProductSource.OPEN_FOOD_FACTS,
+                ),
+            )
+            barcodeRepo.cacheProduct(
+                BarcodeProduct(
+                    barcode = "012345678905",
+                    name = "Oat Drink",
+                    brand = "Oatly",
+                    kcalPer100g = 45.0,
+                    proteinPer100g = 1.0,
+                    carbsPer100g = 6.5,
+                    fatPer100g = 1.5,
+                    portions = listOf(FoodPortion(unitLabel = "cup", gramsPerUnit = 240.0)),
+                    source = BarcodeProductSource.USER_MANUAL,
+                ),
+            )
+            diaryRepo.logScannedFood(
+                date = LocalDate.of(2026, 12, 15),
+                mealSlot = MealSlot.SNACKS,
+                foodName = "Oat Drink",
+                grams = 240.0,
+                kcal = 108.0,
+                proteinG = 2.4,
+                carbsG = 15.6,
+                fatG = 3.6,
+                aiSource = AiSource.BARCODE,
+                customFoodId = null,
+                portionQuantity = 1.0,
+                portionUnit = "cup",
+            )
+            diaryRepo.logScannedFood(
+                date = LocalDate.of(2026, 12, 15),
+                mealSlot = MealSlot.BREAKFAST,
+                foodName = "Hazelnut Spread",
+                grams = 15.0,
+                kcal = 80.85,
+                proteinG = 0.945,
+                carbsG = 8.625,
+                fatG = 4.635,
+                aiSource = AiSource.LABEL_OCR,
+                customFoodId = linkedFoodId,
+                portionQuantity = 1.0,
+                portionUnit = "tbsp",
+            )
+            stagingFile.outputStream().use { out ->
+                assertEquals(BackupResult.Success, manager.exportSqliteBackupToStream(out))
+            }
+        } finally {
+            db?.close()
+            db = null
+        }
+
+        val result = validator.validateStagingFile(stagingFile)
+        assertTrue("Expected Valid for populated v3 backup, got $result", result is SqliteValidationResult.Valid)
+    }
+
+    @Test
+    fun rejectsDuplicateUpcAEan13EquivalencePeersInBarcodeProducts() = runBlocking {
+        assertMutatedInvalid("§6.5") { conn ->
+            conn.execSQL(
+                """
+                INSERT INTO `barcode_products`(
+                    `barcode`, `name`, `brand`, `kcal_per_100g`, `protein_per_100g`, `carbs_per_100g`, `fat_per_100g`, `source`, `cached_at`, `last_scanned_at`
+                ) VALUES
+                    ('012345678905', 'Peer UPC-A', 'Brand', 100.0, 5.0, 15.0, 2.0, 'OPEN_FOOD_FACTS', 1000, 1000),
+                    ('0012345678905', 'Peer EAN-13', 'Brand', 100.0, 5.0, 15.0, 2.0, 'OPEN_FOOD_FACTS', 1001, 1001);
+                """.trimIndent(),
+            )
+        }
+    }
+
+    @Test
+    fun rejectsNulSmuggledBarcodeAndUnitLabels() = runBlocking {
+        assertMutatedInvalid("barcode_products") { conn ->
+            conn.execSQL(
+                "INSERT INTO `barcode_products` VALUES ('01234567' || char(0) || '89', 'Nul Barcode', '', 100.0, 1.0, 1.0, 1.0, 'OPEN_FOOD_FACTS', 1000, 1000);",
+            )
+        }
+        assertMutatedInvalid("barcode_product_portions") { conn ->
+            conn.execSQL(
+                "INSERT INTO `barcode_products` VALUES ('012345678905', 'Clean Barcode', '', 100.0, 1.0, 1.0, 1.0, 'OPEN_FOOD_FACTS', 1000, 1000);",
+            )
+            conn.execSQL(
+                "INSERT INTO `barcode_product_portions`(`barcode`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`) VALUES ('012345678905', 'cup' || char(0), 240.0, 1.0, 0);",
+            )
+        }
+        assertMutatedInvalid("food_log_portions") { conn ->
+            conn.execSQL("DELETE FROM `food_log_portions` WHERE `food_log_id` = 1;")
+            conn.execSQL(
+                "INSERT INTO `food_log_portions`(`food_log_id`, `quantity`, `unit_label`) VALUES (1, 1.0, 'cup' || char(0));",
+            )
+        }
+    }
+
+    @Test
+    fun rejectsInvalidBarcodeProductSourceAndPortions() = runBlocking {
+        assertMutatedInvalid("barcode_products") { conn ->
+            conn.execSQL(
+                "INSERT INTO `barcode_products` VALUES ('012345678905', 'Bad Source', '', 100.0, 1.0, 1.0, 1.0, 'MANUAL', 1000, 1000);",
+            )
+        }
+        assertMutatedInvalid("barcode_product_portions") { conn ->
+            conn.execSQL(
+                "INSERT INTO `barcode_products` VALUES ('012345678905', 'Valid Product', '', 100.0, 1.0, 1.0, 1.0, 'LABEL_OCR', 1000, 1000);",
+            )
+            conn.execSQL(
+                "INSERT INTO `barcode_product_portions`(`barcode`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`) VALUES ('012345678905', 'g', 100.0, 1.0, 0);",
+            )
+        }
+        assertMutatedInvalid("barcode_product_portions") { conn ->
+            conn.execSQL(
+                "INSERT INTO `barcode_products` VALUES ('012345678905', 'Valid Product', '', 100.0, 1.0, 1.0, 1.0, 'USER_MANUAL', 1000, 1000);",
+            )
+            conn.execSQL(
+                "INSERT INTO `barcode_product_portions`(`barcode`, `unit_label`, `grams_per_unit`, `default_quantity`, `sort_order`) VALUES ('012345678905', 'pinch', 0.05, 1.0, 0);",
+            )
+        }
+    }
+
+    @Test
+    fun rejectsInvalidBarcodeAndLabelOcrProvenanceRows() = runBlocking {
+        // BARCODE with grams == 0.0 violates §6.3 (must be > 0.0)
+        assertMutatedInvalid("§6.3") { conn ->
+            conn.execSQL(
+                """
+                INSERT INTO `food_logs`(
+                    `id`, `date_iso`, `meal_slot`, `food_name`, `grams`, `kcal`, `protein_g`, `carbs_g`, `fat_g`,
+                    `ai_source`, `notes`, `created_at`, `updated_at`, `deleted_at`
+                ) VALUES (95, '2026-12-28', 'SNACKS', 'Zero Gram Barcode', 0.0, 100.0, 5.0, 10.0, 2.0, 'BARCODE', '', 1000, 1000, NULL);
+                """.trimIndent(),
+            )
+            conn.execSQL("UPDATE sqlite_sequence SET seq = 95 WHERE name = 'food_logs';")
+        }
+
+        // LABEL_OCR linked to catalog_sources violates §6.3
+        assertMutatedInvalid("§6.3") { conn ->
+            conn.execSQL(
+                """
+                INSERT INTO `food_logs`(
+                    `id`, `date_iso`, `meal_slot`, `food_name`, `grams`, `kcal`, `protein_g`, `carbs_g`, `fat_g`,
+                    `ai_source`, `notes`, `created_at`, `updated_at`, `deleted_at`
+                ) VALUES (96, '2026-12-28', 'LUNCH', 'Catalog Linked OCR', 100.0, 150.0, 8.0, 15.0, 4.0, 'LABEL_OCR', '', 1000, 1000, NULL);
+                """.trimIndent(),
+            )
+            conn.execSQL("UPDATE sqlite_sequence SET seq = 96 WHERE name = 'food_logs';")
+            conn.execSQL("INSERT INTO `food_log_catalog_sources`(`food_log_id`, `catalog_food_id`) VALUES (96, 173944);")
         }
     }
 

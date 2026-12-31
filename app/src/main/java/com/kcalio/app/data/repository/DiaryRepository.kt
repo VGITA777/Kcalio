@@ -88,6 +88,24 @@ interface DiaryRepository {
         portionUnit: String? = null,
     ): Long
 
+    suspend fun logScannedFood(
+        date: LocalDate,
+        mealSlot: MealSlot,
+        foodName: String,
+        grams: Double,
+        kcal: Double,
+        proteinG: Double,
+        carbsG: Double,
+        fatG: Double,
+        aiSource: AiSource,
+        customFoodId: Long? = null,
+        notes: String = "",
+        portionQuantity: Double? = null,
+        portionUnit: String? = null,
+    ): Long {
+        throw UnsupportedOperationException("logScannedFood is not supported by this repository.")
+    }
+
     suspend fun copyYesterdayLogs(targetDate: LocalDate): Int
 
     suspend fun softDeleteLog(logId: Long)
@@ -405,6 +423,77 @@ class RoomDiaryRepository(
                     catalogFoodId = resolvedFood.id,
                 )
             )
+            if (normalizedPortion != null) {
+                foodLogDao.insertPortion(
+                    FoodLogPortionEntity(
+                        foodLogId = logId,
+                        quantity = normalizedPortion.first,
+                        unitLabel = normalizedPortion.second,
+                    )
+                )
+            }
+            logId
+        }
+    }
+
+    override suspend fun logScannedFood(
+        date: LocalDate,
+        mealSlot: MealSlot,
+        foodName: String,
+        grams: Double,
+        kcal: Double,
+        proteinG: Double,
+        carbsG: Double,
+        fatG: Double,
+        aiSource: AiSource,
+        customFoodId: Long?,
+        notes: String,
+        portionQuantity: Double?,
+        portionUnit: String?,
+    ): Long {
+        require(aiSource == AiSource.BARCODE || aiSource == AiSource.LABEL_OCR) {
+            "logScannedFood requires aiSource to be BARCODE or LABEL_OCR, got $aiSource"
+        }
+        val dateIso = ValidationGuards.requireCanonicalDateIso(date.toString(), "date")
+        ValidationGuards.requireNonBlankText(foodName, "foodName")
+        ValidationGuards.requirePositiveGrams(grams, "grams")
+        ValidationGuards.requireNonNegativeNutrition(kcal, "kcal")
+        ValidationGuards.requireNonNegativeNutrition(proteinG, "proteinG")
+        ValidationGuards.requireNonNegativeNutrition(carbsG, "carbsG")
+        ValidationGuards.requireNonNegativeNutrition(fatG, "fatG")
+        if (customFoodId != null) {
+            ValidationGuards.requirePositiveId(customFoodId, "customFoodId")
+        }
+        ValidationGuards.requireOptionalText(notes, "notes")
+        val normalizedPortion = validateAndNormalizePortion(portionQuantity, portionUnit)
+        val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
+
+        return database.withWriteTransaction {
+            val logId = foodLogDao.insertLog(
+                FoodLogEntity(
+                    dateIso = dateIso,
+                    mealSlot = mealSlot.name,
+                    foodName = foodName,
+                    grams = grams,
+                    kcal = kcal,
+                    proteinG = proteinG,
+                    carbsG = carbsG,
+                    fatG = fatG,
+                    aiSource = aiSource.name,
+                    notes = notes,
+                    createdAt = now,
+                    updatedAt = now,
+                    deletedAt = null,
+                )
+            )
+            if (customFoodId != null) {
+                foodLogDao.insertCustomSource(
+                    FoodLogCustomSourceEntity(
+                        foodLogId = logId,
+                        customFoodId = customFoodId,
+                    )
+                )
+            }
             if (normalizedPortion != null) {
                 foodLogDao.insertPortion(
                     FoodLogPortionEntity(

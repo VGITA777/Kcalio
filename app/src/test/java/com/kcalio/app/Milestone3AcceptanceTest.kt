@@ -111,15 +111,22 @@ class Milestone3AcceptanceTest {
             "INTERNET permission must be declared",
             "android.permission.INTERNET" in declaredPermissions,
         )
+        assertTrue(
+            "CAMERA permission must be declared for in-app barcode & nutrition label scanner",
+            "android.permission.CAMERA" in declaredPermissions,
+        )
+        val declaredFeatures = manifestRoot.childElements("uses-feature")
+            .associate { it.getAttribute("android:name") to it.getAttribute("android:required") }
+        assertEquals("false", declaredFeatures["android.hardware.camera"])
+        assertEquals("false", declaredFeatures["android.hardware.camera.autofocus"])
         val forbiddenPermissions = setOf(
             "android.permission.READ_EXTERNAL_STORAGE",
             "android.permission.WRITE_EXTERNAL_STORAGE",
             "android.permission.MANAGE_EXTERNAL_STORAGE",
             "android.permission.READ_MEDIA_IMAGES",
-            "android.permission.CAMERA",
         )
         assertTrue(
-            "Legacy storage or camera permissions must not be requested: ${declaredPermissions intersect forbiddenPermissions}",
+            "Legacy storage permissions must not be requested: ${declaredPermissions intersect forbiddenPermissions}",
             (declaredPermissions intersect forbiddenPermissions).isEmpty(),
         )
 

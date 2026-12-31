@@ -192,9 +192,13 @@ public class VerifyBundledSqliteDriver {
 
         String catalogDdl = blocks.stream().filter(b -> b.contains("CREATE TABLE IF NOT EXISTS `catalog_foods`")).findFirst().orElseThrow();
         String userDdl = blocks.stream().filter(b -> b.contains("CREATE TABLE IF NOT EXISTS `custom_foods`")).findFirst().orElseThrow();
+        String migration2To3Sql = blocks.stream().filter(b -> b.contains("CREATE TABLE IF NOT EXISTS `barcode_products`") && !b.contains("CREATE TABLE IF NOT EXISTS `custom_foods`")).findFirst().orElseThrow();
         String provenanceSql = blocks.stream().filter(b -> b.contains("FROM food_logs fl")).findFirst().orElseThrow();
         String portionAuditSql = blocks.stream().filter(b -> b.contains("FROM food_log_portions flp")).findFirst().orElseThrow();
         String goalSubtypeSql = blocks.stream().filter(b -> b.contains("FROM daily_goals g")).findFirst().orElseThrow();
+        String barcodeEquivSql = blocks.stream().filter(b -> b.contains("FROM barcode_products bp1")).findFirst().orElseThrow();
+        String barcodePortionSql = blocks.stream().filter(b -> b.contains("FROM barcode_product_portions bpp")).findFirst().orElseThrow();
+        String barcodeLinkSql = blocks.stream().filter(b -> b.contains("FROM barcode_custom_food_links l")).findFirst().orElseThrow();
 
         BundledSQLiteDriver driver = new BundledSQLiteDriver();
         String sqliteVer;
@@ -221,7 +225,7 @@ public class VerifyBundledSqliteDriver {
             }
         });
 
-        test("9.2", "Verbatim §4.4 catalog.db & §5.14 user.db DDL (v2) execute idempotently on BundledSQLiteDriver", () -> {
+        test("9.2", "Verbatim §4.4 catalog.db (v2) & §5.17 user.db DDL (v3) execute idempotently on BundledSQLiteDriver", () -> {
             Path dir = Files.createTempDirectory("kcalio-b92-");
             try {
                 try (SQLiteConnection c = driver.open(dir.resolve("catalog.db").toString())) {
@@ -237,7 +241,7 @@ public class VerifyBundledSqliteDriver {
                     execScript(u, userDdl);
                     assertEquals("ok", queryText(u, "PRAGMA integrity_check"), "user integrity_check");
                     assertEquals(0, countRows(u, "PRAGMA foreign_key_check"), "user foreign_key_check");
-                    assertEquals(2L, queryLong(u, "PRAGMA user_version"), "user user_version");
+                    assertEquals(3L, queryLong(u, "PRAGMA user_version"), "user user_version");
                     assertEquals("wal", queryText(u, "PRAGMA journal_mode").toLowerCase(Locale.ROOT), "user journal_mode");
                     assertEquals(1L, queryLong(u, "PRAGMA foreign_keys"), "user foreign_keys");
                     assertEquals(5000L, queryLong(u, "PRAGMA busy_timeout"), "user busy_timeout");
@@ -270,6 +274,7 @@ public class VerifyBundledSqliteDriver {
                     );
                     assertEquals(4, countRows(u, "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'room_fts_content_sync_custom_foods_fts_%'"), "4 FTS5 triggers");
                     assertEquals(1L, queryLong(u, "SELECT \"unique\" FROM pragma_index_list('custom_food_portions') WHERE name = 'idx_custom_food_portions_food_sort'"), "unique custom portion index");
+                    assertEquals(1L, queryLong(u, "SELECT \"unique\" FROM pragma_index_list('barcode_product_portions') WHERE name = 'idx_barcode_product_portions_barcode_sort'"), "unique barcode portion index");
                 }
             } finally {
                 deleteDirQuietly(dir);
@@ -593,6 +598,45 @@ public class VerifyBundledSqliteDriver {
                     }
                     assertTrue(ftsCheckBlocked, "FTS5 integrity-check(1) requires RW connection on BundledSQLiteDriver");
                 }
+            } finally {
+                deleteDirQuietly(dir);
+            }
+        });
+
+        test("9.11", "v3 Barcode schema (§5.13-§5.15, §5.18 MIGRATION_2_3, §6.3 BARCODE/LABEL_OCR, §6.5 & NUL-byte checks) on BundledSQLiteDriver", () -> {
+            Path dir = Files.createTempDirectory("kcalio-b911-");
+            try (SQLiteConnection u = driver.open(dir.resolve("user-v3.db").toString())) {
+                execScript(u, userDdl);
+                execScript(u, migration2To3Sql); // Idempotent IF NOT EXISTS check
+                exec(u, "INSERT INTO custom_foods (id, name, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, created_at, updated_at) VALUES (1, 'Greek Yogurt', 97, 9, 4, 5, 1, 1)");
+                exec(u, "INSERT INTO barcode_products VALUES ('0012345678905', 'Greek Yogurt', 'Fage', 97, 9, 4, 5, 'OPEN_FOOD_FACTS', 1, 2)");
+                exec(u, "INSERT INTO barcode_product_portions (barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES ('0012345678905', 'cup', 170.0, 1.0, 0)");
+                exec(u, "INSERT INTO barcode_custom_food_links VALUES ('0012345678905', 1)");
+                exec(u, "INSERT INTO food_logs (id, date_iso, meal_slot, food_name, grams, kcal, protein_g, carbs_g, fat_g, ai_source, created_at, updated_at) VALUES (1, '2026-12-31', 'BREAKFAST', 'Greek Yogurt', 170, 164.9, 15.3, 6.8, 8.5, 'BARCODE', 1, 1)");
+                exec(u, "INSERT INTO food_logs (id, date_iso, meal_slot, food_name, grams, kcal, protein_g, carbs_g, fat_g, ai_source, created_at, updated_at) VALUES (2, '2026-12-31', 'SNACKS', 'Protein Bar', 60, 210, 20, 22, 7, 'LABEL_OCR', 2, 2)");
+                exec(u, "INSERT INTO food_log_custom_sources VALUES (2, 1)");
+
+                assertEquals(0, countRows(u, provenanceSql), "BARCODE and LABEL_OCR §6.3 valid");
+                assertEquals(0, countRows(u, barcodeEquivSql), "§6.5 equivalence valid");
+                assertEquals(0, countRows(u, barcodePortionSql), "§6.5 portion valid");
+                assertEquals(0, countRows(u, barcodeLinkSql), "§6.5 link valid");
+
+                String pRecent = explain(u, "SELECT bp.*, l.custom_food_id, p.unit_label FROM barcode_products bp LEFT JOIN barcode_custom_food_links l ON l.barcode = bp.barcode LEFT JOIN barcode_product_portions p ON p.barcode = bp.barcode AND p.sort_order = 0 ORDER BY bp.last_scanned_at DESC, bp.barcode ASC LIMIT 10");
+                assertTrue(pRecent.contains("idx_barcode_products_last_scanned") && !pRecent.contains("TEMP B-TREE"), "recent barcode plan: " + pRecent);
+
+                // Duplicate 12-digit + 0-prefixed 13-digit peer caught by §6.5
+                exec(u, "INSERT INTO barcode_products VALUES ('012345678905', 'Dup', '', 97, 9, 4, 5, 'USER_MANUAL', 1, 1)");
+                assertEquals(1, countRows(u, barcodeEquivSql), "duplicate UPC-A/EAN-13 peer caught");
+
+                // NUL-byte smuggled into barcode_product_portions.unit_label caught by §6.5
+                exec(u, "INSERT INTO barcode_product_portions (barcode, unit_label, grams_per_unit, default_quantity, sort_order) VALUES ('0012345678905', 'cup' || char(0) || 'x', 170.0, 1.0, 1)");
+                assertEquals(1, countRows(u, barcodePortionSql), "NUL-byte in barcode_product_portions.unit_label caught");
+
+                // Deleting custom_foods cascades link while preserving barcode_products
+                exec(u, "DELETE FROM custom_foods WHERE id = 1");
+                assertEquals(0L, queryLong(u, "SELECT COUNT(*) FROM barcode_custom_food_links"), "custom_foods delete cascades link");
+                assertEquals(2L, queryLong(u, "SELECT COUNT(*) FROM barcode_products"), "barcode_products preserved");
+                assertEquals(0, countRows(u, barcodeLinkSql), "§6.5 link remains valid after cascade");
             } finally {
                 deleteDirQuietly(dir);
             }

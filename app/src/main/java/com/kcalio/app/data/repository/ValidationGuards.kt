@@ -123,4 +123,11 @@ internal object ValidationGuards {
         require(epochMs >= 0L) { "$fieldName must be >= 0, got $epochMs" }
         return epochMs
     }
+
+    fun requireValidBarcode(barcode: String, fieldName: String = "barcode"): String {
+        require('\u0000' !in barcode && barcode.length in 8..14 && barcode.all { it in '0'..'9' }) {
+            "$fieldName must be an 8..14 ASCII digit string without NUL characters, got '$barcode'"
+        }
+        return barcode
+    }
 }

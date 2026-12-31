@@ -155,12 +155,15 @@ class UserDatabaseTest {
                 "daily_goal_timeframe_plans",
                 "weight_logs",
                 "ai_usage_logs",
+                "barcode_products",
+                "barcode_product_portions",
+                "barcode_custom_food_links",
             )
             expectedBaseTables.forEach { table ->
                 assertTrue("Missing base table '$table' in $tables", table in tables)
             }
             assertTrue("Missing FTS5 table custom_foods_fts", "custom_foods_fts" in tables)
-            assertEquals(2L, db.querySingleLong("PRAGMA user_version;"))
+            assertEquals(3L, db.querySingleLong("PRAGMA user_version;"))
 
             val triggers = db.queryTextSet(
                 "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name",
@@ -187,11 +190,14 @@ class UserDatabaseTest {
                     "idx_food_log_custom_sources_food_id",
                     "idx_weight_logs_active_date",
                     "idx_ai_usage_engine_time",
+                    "idx_barcode_products_last_scanned",
+                    "idx_barcode_product_portions_barcode_sort",
+                    "idx_barcode_custom_food_links_food_id",
                 ),
                 indexes,
             )
 
-            // Verify idx_custom_food_portions_food_sort is unique on (custom_food_id, sort_order)
+            // Verify idx_custom_food_portions_food_sort and idx_barcode_product_portions_barcode_sort are unique
             val portionsIndexUnique = db.useReaderConnection { conn ->
                 conn.usePrepared("PRAGMA index_list('custom_food_portions')") { stmt ->
                     var found = false
@@ -205,6 +211,38 @@ class UserDatabaseTest {
                 }
             }
             assertTrue("Expected unique idx_custom_food_portions_food_sort", portionsIndexUnique)
+
+            val barcodePortionsIndexUnique = db.useReaderConnection { conn ->
+                conn.usePrepared("PRAGMA index_list('barcode_product_portions')") { stmt ->
+                    var found = false
+                    while (stmt.step()) {
+                        if (stmt.getText(1) == "idx_barcode_product_portions_barcode_sort") {
+                            assertEquals(1L, stmt.getLong(2))
+                            found = true
+                        }
+                    }
+                    found
+                }
+            }
+            assertTrue("Expected unique idx_barcode_product_portions_barcode_sort", barcodePortionsIndexUnique)
+
+            // Verify idx_barcode_products_last_scanned sort order (DESC, ASC)
+            val barcodeScannedCols = db.useReaderConnection { conn ->
+                conn.usePrepared("PRAGMA index_xinfo('idx_barcode_products_last_scanned')") { stmt ->
+                    buildList {
+                        while (stmt.step()) {
+                            val keyCol = stmt.getLong(5)
+                            if (keyCol == 1L) {
+                                add(stmt.getText(2) to stmt.getLong(3))
+                            }
+                        }
+                    }
+                }
+            }
+            assertEquals(
+                listOf("last_scanned_at" to 1L, "barcode" to 0L),
+                barcodeScannedCols,
+            )
 
             // Verify idx_custom_foods_active_favorite column sort order (ASC, DESC, ASC)
             val customFoodIndexCols = db.useReaderConnection { conn ->
@@ -226,7 +264,7 @@ class UserDatabaseTest {
                 customFoodIndexCols,
             )
 
-            // Verify all 6 CASCADE foreign keys
+            // Verify all 9 CASCADE foreign keys
             val allForeignKeys = buildList {
                 listOf(
                     "custom_food_portions",
@@ -234,6 +272,8 @@ class UserDatabaseTest {
                     "food_log_custom_sources",
                     "food_log_portions",
                     "daily_goal_timeframe_plans",
+                    "barcode_product_portions",
+                    "barcode_custom_food_links",
                 ).forEach { childTable ->
                     db.useReaderConnection { conn ->
                         conn.usePrepared("PRAGMA foreign_key_list('$childTable')") { stmt ->
@@ -261,6 +301,9 @@ class UserDatabaseTest {
                     ForeignKeySpec("food_log_custom_sources", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
                     ForeignKeySpec("food_log_portions", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
                     ForeignKeySpec("daily_goal_timeframe_plans", "daily_goals", "effective_date_iso", "effective_date_iso", "NO ACTION", "CASCADE"),
+                    ForeignKeySpec("barcode_product_portions", "barcode_products", "barcode", "barcode", "NO ACTION", "CASCADE"),
+                    ForeignKeySpec("barcode_custom_food_links", "barcode_products", "barcode", "barcode", "NO ACTION", "CASCADE"),
+                    ForeignKeySpec("barcode_custom_food_links", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
                 ),
                 allForeignKeys.toSet(),
             )
@@ -273,11 +316,11 @@ class UserDatabaseTest {
             assertTrue(ftsCreateSql.contains("content=`custom_foods`"))
             assertTrue(ftsCreateSql.contains("content_rowid=`id`"))
 
-            // Verify room_master_table identity hash matches exported schema UserDatabase/2.json (fail explicitly if unreachable)
+            // Verify room_master_table identity hash matches exported schema UserDatabase/3.json (fail explicitly if unreachable)
             val runtimeIdentityHash = db.querySingleText(
                 "SELECT identity_hash FROM room_master_table WHERE id = 42",
             )
-            val schemaFile = TestCatalogAndUserDbFixtures.resolveUserSchemaFile(version = 2)
+            val schemaFile = TestCatalogAndUserDbFixtures.resolveUserSchemaFile(version = 3)
             val schemaIdentityHash = schemaJson.parseToJsonElement(schemaFile.readText())
                 .jsonObject["database"]!!
                 .jsonObject["identityHash"]!!
@@ -1042,19 +1085,22 @@ class UserDatabaseTest {
             rawConn.close()
         }
 
-        // Open existing populated v1 database through Room v2 holder (must NOT crash on dropAllTables/FTS5)
+        // Open existing populated v1 database through Room v3 holder (chains v1->v2->v3 without crashing on dropAllTables/FTS5)
         val db = UserDatabaseHolder.createFileUserDatabaseForTest(v1File.absolutePath)
         try {
-            assertEquals(2L, db.querySingleLong("PRAGMA user_version;"))
+            assertEquals(3L, db.querySingleLong("PRAGMA user_version;"))
             assertEquals(
                 UserDatabaseHolder.USER_DB_IDENTITY_HASH,
                 db.querySingleText("SELECT identity_hash FROM room_master_table WHERE id = 42"),
             )
 
-            // Clean empty v2 tables exist
+            // Clean empty v3 tables exist
             val tables = db.queryTextSet("SELECT name FROM sqlite_master WHERE type = 'table'")
             assertTrue("custom_food_portions" in tables)
             assertTrue("food_log_portions" in tables)
+            assertTrue("barcode_products" in tables)
+            assertTrue("barcode_product_portions" in tables)
+            assertTrue("barcode_custom_food_links" in tables)
             assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM custom_foods"))
             assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM custom_food_portions"))
             assertEquals(0L, db.querySingleLong("SELECT COUNT(*) FROM food_logs"))
@@ -1114,7 +1160,7 @@ class UserDatabaseTest {
 
         val db = UserDatabaseHolder.createFileUserDatabaseForTest(v1File.absolutePath)
         try {
-            assertEquals(2L, db.querySingleLong("PRAGMA user_version;"))
+            assertEquals(3L, db.querySingleLong("PRAGMA user_version;"))
             assertEquals(
                 UserDatabaseHolder.USER_DB_IDENTITY_HASH,
                 db.querySingleText("SELECT identity_hash FROM room_master_table WHERE id = 42"),

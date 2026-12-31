@@ -15,6 +15,7 @@ import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.local.user.entity.CustomFoodEntity
 import com.kcalio.app.data.local.user.entity.CustomFoodPortionEntity
 import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.data.repository.RoomBarcodeRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomFoodCatalogRepository
@@ -26,6 +27,8 @@ import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AppColorPalette
+import com.kcalio.app.domain.model.BarcodeProduct
+import com.kcalio.app.domain.model.BarcodeProductSource
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.GoalDirection
@@ -236,7 +239,9 @@ class JsonCsvExporterTest {
             val decoded = Json.decodeFromString(KcalioJsonExport.serializer(), jsonText)
             assertEquals(2, decoded.formatVersion)
             assertEquals("2026-12-28T10:15:30Z", decoded.exportedAtIso)
-            assertEquals(2, decoded.databaseSchemaVersion)
+            assertEquals(3, decoded.databaseSchemaVersion)
+            assertTrue(decoded.settings.barcodeOnlineLookupEnabled)
+            assertTrue(decoded.data.barcodeProducts.isEmpty())
 
             assertEquals("FEMALE", decoded.settings.sex)
             assertEquals(29, decoded.settings.ageYears)
@@ -479,12 +484,15 @@ class JsonCsvExporterTest {
             val jsonOut = ByteArrayOutputStream()
             assertEquals(ExportResult.Success, exporter.exportJsonBackupToStream(jsonOut))
             val decoded = Json.decodeFromString(KcalioJsonExport.serializer(), jsonOut.toString(Charsets.UTF_8.name()))
+            assertEquals(3, decoded.databaseSchemaVersion)
+            assertTrue(decoded.settings.barcodeOnlineLookupEnabled)
             assertTrue(decoded.data.customFoods.isEmpty())
             assertTrue(decoded.data.catalogFavorites.isEmpty())
             assertTrue(decoded.data.foodLogs.isEmpty())
             assertTrue(decoded.data.dailyGoals.isEmpty())
             assertTrue(decoded.data.weightLogs.isEmpty())
             assertTrue(decoded.data.aiUsageLogs.isEmpty())
+            assertTrue(decoded.data.barcodeProducts.isEmpty())
 
             val diaryWriter = StringWriter()
             assertEquals(ExportResult.Success, exporter.exportDiaryCsvToWriter(diaryWriter))
@@ -804,6 +812,114 @@ class JsonCsvExporterTest {
             assertEquals("https://claude-proxy.example.com", customDecoded.settings.aiProviderBaseUrl)
             assertFalse(customDecoded.settings.aiAllowLocalHttp)
             assertEquals("org/claude-sonnet-4-5:prod", customDecoded.settings.selectedModelId)
+        } finally {
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun jsonExport_exportsBarcodeOnlineLookupPreferenceAndCachedBarcodeProductsWithPortionsAndLinks() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "barcode_export_prefs.preferences_pb") },
+            ),
+        )
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-31T08:00:00Z"), ZoneOffset.UTC)
+
+        try {
+            prefsStore.setBarcodeOnlineLookupEnabled(false)
+
+            var clockMs = 1_735_600_000_000L
+            val barcodeRepo = RoomBarcodeRepository(userDb, nowEpochMs = { ++clockMs })
+
+            val linkedCustomFoodId = barcodeRepo.saveAsCustomFoodAndLink(
+                BarcodeProduct(
+                    barcode = "4006381333931",
+                    name = "Hazelnut Spread",
+                    brand = "Ferrero",
+                    kcalPer100g = 539.0,
+                    proteinPer100g = 6.3,
+                    carbsPer100g = 57.5,
+                    fatPer100g = 30.9,
+                    portions = listOf(
+                        FoodPortion(unitLabel = "tbsp", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 0),
+                    ),
+                    source = BarcodeProductSource.OPEN_FOOD_FACTS,
+                    cachedAt = 1_735_599_000_000L,
+                    lastScannedAt = 1_735_599_500_000L,
+                ),
+            )
+            barcodeRepo.cacheProduct(
+                BarcodeProduct(
+                    barcode = "012345678905",
+                    name = "Oat Milk",
+                    brand = "Oatly",
+                    kcalPer100g = 45.0,
+                    proteinPer100g = 1.0,
+                    carbsPer100g = 6.5,
+                    fatPer100g = 1.5,
+                    portions = listOf(
+                        FoodPortion(unitLabel = "cup", gramsPerUnit = 240.0, defaultQuantity = 1.0, sortOrder = 0),
+                    ),
+                    source = BarcodeProductSource.LABEL_OCR,
+                    cachedAt = 1_735_599_100_000L,
+                    lastScannedAt = 1_735_599_600_000L,
+                ),
+            )
+
+            val exporter = JsonCsvExporter(
+                customFoodDao = userDb.customFoodDao(),
+                catalogFavoriteDao = userDb.catalogFavoriteDao(),
+                foodLogDao = userDb.foodLogDao(),
+                goalDao = userDb.goalDao(),
+                weightDao = userDb.weightDao(),
+                aiUsageLogDao = userDb.aiUsageLogDao(),
+                userPreferencesStore = prefsStore,
+                clock = fixedClock,
+                barcodeProductDao = userDb.barcodeProductDao(),
+            )
+
+            val output = ByteArrayOutputStream()
+            assertEquals(ExportResult.Success, exporter.exportJsonBackupToStream(output))
+            val decoded = Json.decodeFromString(KcalioJsonExport.serializer(), output.toString(Charsets.UTF_8.name()))
+
+            assertEquals(3, decoded.databaseSchemaVersion)
+            assertFalse(decoded.settings.barcodeOnlineLookupEnabled)
+            assertEquals(2, decoded.data.barcodeProducts.size)
+
+            // Exported ordered by barcode ASC
+            val unlinked = decoded.data.barcodeProducts[0]
+            assertEquals("012345678905", unlinked.barcode)
+            assertEquals("Oat Milk", unlinked.name)
+            assertEquals("Oatly", unlinked.brand)
+            assertEquals(45.0, unlinked.kcalPer100g, 1e-6)
+            assertEquals(1.0, unlinked.proteinPer100g, 1e-6)
+            assertEquals(6.5, unlinked.carbsPer100g, 1e-6)
+            assertEquals(1.5, unlinked.fatPer100g, 1e-6)
+            assertEquals("LABEL_OCR", unlinked.source)
+            assertNull(unlinked.linkedCustomFoodId)
+            assertEquals(1_735_599_100_000L, unlinked.cachedAt)
+            assertEquals(1_735_599_600_000L, unlinked.lastScannedAt)
+            assertEquals(
+                listOf(ExportedFoodPortion(unitLabel = "cup", gramsPerUnit = 240.0, defaultQuantity = 1.0, sortOrder = 0)),
+                unlinked.portions,
+            )
+
+            val linked = decoded.data.barcodeProducts[1]
+            assertEquals("4006381333931", linked.barcode)
+            assertEquals("Hazelnut Spread", linked.name)
+            assertEquals("OPEN_FOOD_FACTS", linked.source)
+            assertEquals(linkedCustomFoodId, linked.linkedCustomFoodId)
+            assertEquals(1_735_599_000_000L, linked.cachedAt)
+            assertEquals(1_735_599_500_000L, linked.lastScannedAt)
+            assertEquals(
+                listOf(ExportedFoodPortion(unitLabel = "tbsp", gramsPerUnit = 15.0, defaultQuantity = 1.0, sortOrder = 0)),
+                linked.portions,
+            )
         } finally {
             prefsScope.coroutineContext.job.cancelAndJoin()
             userDb.close()

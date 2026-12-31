@@ -86,6 +86,8 @@ object TestCatalogAndUserDbFixtures {
                     OR (fl.ai_source = 'CATALOG' AND flcat.food_log_id IS NOT NULL AND typeof(flcat.catalog_food_id) = 'integer' AND flcat.catalog_food_id > 0 AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
                     OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
                     OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams >= 0.1)
+                    OR (fl.ai_source IN ('BARCODE', 'LABEL_OCR') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
+                    OR (fl.ai_source IN ('BARCODE', 'LABEL_OCR') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)
                 )
             ) IS NOT 1
         )
@@ -131,7 +133,7 @@ object TestCatalogAndUserDbFixtures {
             ?: error("Could not locate CatalogDatabase schema $version.json")
     }
 
-    fun resolveUserSchemaFile(version: Int = 2): File {
+    fun resolveUserSchemaFile(version: Int = 3): File {
         return listOf(
             File("schemas/com.kcalio.app.data.local.user.UserDatabase/$version.json"),
             File("app/schemas/com.kcalio.app.data.local.user.UserDatabase/$version.json"),

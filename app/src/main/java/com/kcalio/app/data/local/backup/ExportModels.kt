@@ -35,7 +35,7 @@ sealed interface ExportResult {
 data class KcalioJsonExport(
     val formatVersion: Int = 2,
     val exportedAtIso: String,
-    val databaseSchemaVersion: Int = 2,
+    val databaseSchemaVersion: Int = 3,
     val settings: ExportedNonSecretSettings,
     val data: ExportedUserData,
 )
@@ -58,6 +58,7 @@ data class ExportedNonSecretSettings(
     val aiProviderBaseUrl: String = AiProviderPreset.GEMINI.defaultBaseUrl,
     val aiAllowLocalHttp: Boolean = false,
     val selectedModelId: String = GeminiModelPreset.GEMINI_HELIUM.modelId,
+    val barcodeOnlineLookupEnabled: Boolean = true,
 )
 
 @Serializable
@@ -68,6 +69,7 @@ data class ExportedUserData(
     val dailyGoals: List<ExportedDailyGoal>,
     val weightLogs: List<ExportedWeightLog>,
     val aiUsageLogs: List<ExportedAiUsageLog>,
+    val barcodeProducts: List<ExportedBarcodeProduct> = emptyList(),
 )
 
 @Serializable
@@ -147,4 +149,20 @@ data class ExportedAiUsageLog(
     val timestampEpochMs: Long,
     val engine: String,
     val success: Boolean,
+)
+
+@Serializable
+data class ExportedBarcodeProduct(
+    val barcode: String,
+    val name: String,
+    val brand: String,
+    val kcalPer100g: Double,
+    val proteinPer100g: Double,
+    val carbsPer100g: Double,
+    val fatPer100g: Double,
+    val portions: List<ExportedFoodPortion> = emptyList(),
+    val source: String,
+    val linkedCustomFoodId: Long? = null,
+    val cachedAt: Long,
+    val lastScannedAt: Long,
 )

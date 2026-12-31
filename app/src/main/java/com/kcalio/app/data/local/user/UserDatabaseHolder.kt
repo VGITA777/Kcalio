@@ -19,8 +19,8 @@ import kotlinx.coroutines.sync.withLock
 object UserDatabaseHolder {
 
     const val DATABASE_NAME = "user.db"
-    const val USER_DB_IDENTITY_HASH = "3312295f8524a2aab31f367763a51c9d"
-    const val USER_DB_SCHEMA_VERSION = 2
+    const val USER_DB_IDENTITY_HASH = "238e3fa3b3fc3f7074ec963255107e26"
+    const val USER_DB_SCHEMA_VERSION = 3
     internal const val DEFAULT_AI_IMAGE_ORPHAN_MAX_AGE_MS = 60L * 60L * 1000L
 
     private val mutex = Mutex()
@@ -239,6 +239,29 @@ object UserDatabaseHolder {
         }
     }
 
+    internal val MIGRATION_2_3 = object : Migration(2, 3) {
+        override suspend fun migrate(connection: SQLiteConnection) {
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `barcode_products` (`barcode` TEXT NOT NULL, `name` TEXT NOT NULL COLLATE NOCASE, `brand` TEXT NOT NULL DEFAULT '', `kcal_per_100g` REAL NOT NULL, `protein_per_100g` REAL NOT NULL, `carbs_per_100g` REAL NOT NULL, `fat_per_100g` REAL NOT NULL, `source` TEXT NOT NULL, `cached_at` INTEGER NOT NULL, `last_scanned_at` INTEGER NOT NULL, PRIMARY KEY(`barcode`))",
+            )
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_barcode_products_last_scanned` ON `barcode_products` (`last_scanned_at` DESC, `barcode` ASC)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `barcode_product_portions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `barcode` TEXT NOT NULL, `unit_label` TEXT NOT NULL, `grams_per_unit` REAL NOT NULL, `default_quantity` REAL NOT NULL DEFAULT 1.0, `sort_order` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`barcode`) REFERENCES `barcode_products`(`barcode`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+            )
+            connection.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `idx_barcode_product_portions_barcode_sort` ON `barcode_product_portions` (`barcode`, `sort_order`)",
+            )
+            connection.execSQL(
+                "CREATE TABLE IF NOT EXISTS `barcode_custom_food_links` (`barcode` TEXT NOT NULL, `custom_food_id` INTEGER NOT NULL, PRIMARY KEY(`barcode`), FOREIGN KEY(`barcode`) REFERENCES `barcode_products`(`barcode`) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(`custom_food_id`) REFERENCES `custom_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+            )
+            connection.execSQL(
+                "CREATE INDEX IF NOT EXISTS `idx_barcode_custom_food_links_food_id` ON `barcode_custom_food_links` (`custom_food_id`, `barcode`)",
+            )
+        }
+    }
+
     @VisibleForTesting(otherwise = VisibleForTesting.NONE)
     internal fun createFileUserDatabaseForTest(dbPath: String): UserDatabase {
         return Room.databaseBuilder<UserDatabase>(
@@ -247,7 +270,7 @@ object UserDatabaseHolder {
         )
             .setDriver(BusyTimeoutSQLiteDriver(BundledSQLiteDriver()))
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-            .addMigrations(DESTRUCTIVE_MIGRATION_1_TO_2)
+            .addMigrations(DESTRUCTIVE_MIGRATION_1_TO_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }
@@ -260,7 +283,7 @@ object UserDatabaseHolder {
         )
             .setDriver(BusyTimeoutSQLiteDriver(BundledSQLiteDriver()))
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-            .addMigrations(DESTRUCTIVE_MIGRATION_1_TO_2)
+            .addMigrations(DESTRUCTIVE_MIGRATION_1_TO_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }

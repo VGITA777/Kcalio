@@ -5,6 +5,7 @@ import android.net.Uri
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.local.user.dao.AiUsageLogDao
+import com.kcalio.app.data.local.user.dao.BarcodeProductDao
 import com.kcalio.app.data.local.user.dao.CatalogFavoriteDao
 import com.kcalio.app.data.local.user.dao.CustomFoodDao
 import com.kcalio.app.data.local.user.dao.FoodLogDao
@@ -32,6 +33,7 @@ class JsonCsvExporter(
     private val clock: Clock = Clock.systemUTC(),
     private val contentResolver: ContentResolver? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val barcodeProductDao: BarcodeProductDao? = null,
 ) {
     private val exportJson = Json {
         encodeDefaults = true
@@ -178,6 +180,7 @@ class JsonCsvExporter(
         val profile = userPreferencesStore.getProfilePreferences()
         val aiPrefs = userPreferencesStore.getAiPreferences()
         val themePrefs = userPreferencesStore.getThemePreferences()
+        val barcodeOnlineLookupEnabled = userPreferencesStore.getBarcodeOnlineLookupEnabled()
         val customFoods = customFoodDao.getAllActiveOrderedById()
         val portionsByFoodId = if (customFoods.isEmpty()) {
             emptyMap()
@@ -193,6 +196,16 @@ class JsonCsvExporter(
         val goals = goalDao.getAllGoalsWithTimeframePlans()
         val weights = weightDao.getAllActiveWeights()
         val usageLogs = aiUsageLogDao.getAllUsageLogs()
+        val barcodeProducts = barcodeProductDao?.getAllOrderedByBarcode().orEmpty()
+        val portionsByBarcode = if (barcodeProducts.isEmpty() || barcodeProductDao == null) {
+            emptyMap()
+        } else {
+            barcodeProducts
+                .map { it.barcode }
+                .chunked(SQLITE_BIND_CHUNK_SIZE)
+                .flatMap { chunk -> barcodeProductDao.getPortionsForBarcodes(chunk) }
+                .groupBy { it.barcode }
+        }
 
         val exportPayload = KcalioJsonExport(
             formatVersion = JSON_FORMAT_VERSION,
@@ -215,6 +228,7 @@ class JsonCsvExporter(
                 aiProviderBaseUrl = aiPrefs.effectiveBaseUrl,
                 aiAllowLocalHttp = aiPrefs.effectiveAllowLocalHttp,
                 selectedModelId = aiPrefs.activeModelId,
+                barcodeOnlineLookupEnabled = barcodeOnlineLookupEnabled,
             ),
             data = ExportedUserData(
                 customFoods = customFoods.map { row ->
@@ -293,6 +307,29 @@ class JsonCsvExporter(
                         timestampEpochMs = row.timestampEpochMs,
                         engine = row.engine,
                         success = row.success,
+                    )
+                },
+                barcodeProducts = barcodeProducts.map { row ->
+                    ExportedBarcodeProduct(
+                        barcode = row.barcode,
+                        name = row.name,
+                        brand = row.brand,
+                        kcalPer100g = row.kcalPer100g,
+                        proteinPer100g = row.proteinPer100g,
+                        carbsPer100g = row.carbsPer100g,
+                        fatPer100g = row.fatPer100g,
+                        portions = portionsByBarcode[row.barcode].orEmpty().map { portion ->
+                            ExportedFoodPortion(
+                                unitLabel = portion.unitLabel,
+                                gramsPerUnit = portion.gramsPerUnit,
+                                defaultQuantity = portion.defaultQuantity,
+                                sortOrder = portion.sortOrder,
+                            )
+                        },
+                        source = row.source,
+                        linkedCustomFoodId = row.customFoodId,
+                        cachedAt = row.cachedAt,
+                        lastScannedAt = row.lastScannedAt,
                     )
                 },
             ),

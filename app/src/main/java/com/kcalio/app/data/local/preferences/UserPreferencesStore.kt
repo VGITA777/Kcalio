@@ -345,6 +345,18 @@ class UserPreferencesStore(
         }
     }
 
+    val barcodeOnlineLookupEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[KEY_BARCODE_ONLINE_LOOKUP_ENABLED] ?: true
+    }.distinctUntilChanged()
+
+    suspend fun getBarcodeOnlineLookupEnabled(): Boolean = barcodeOnlineLookupEnabled.first()
+
+    suspend fun setBarcodeOnlineLookupEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_BARCODE_ONLINE_LOOKUP_ENABLED] = enabled
+        }
+    }
+
     companion object {
         const val PREFERENCES_FILE_NAME = "kcalio_preferences"
 
@@ -366,6 +378,7 @@ class UserPreferencesStore(
 
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_THEME_PALETTE = stringPreferencesKey("theme_palette")
+        private val KEY_BARCODE_ONLINE_LOOKUP_ENABLED = booleanPreferencesKey("barcode_online_lookup_enabled")
 
         @Volatile
         private var instance: UserPreferencesStore? = null

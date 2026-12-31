@@ -628,6 +628,33 @@ class SqliteRestoreValidator(
             )
         }
 
+        val badBarcodeEquivalence = conn.prepare(BARCODE_PRODUCTS_EQUIVALENCE_CHECK_SQL).use { stmt ->
+            stmt.step()
+        }
+        if (badBarcodeEquivalence) {
+            return SqliteValidationResult.Invalid(
+                "barcode_products UPC-A/EAN-13 equivalence check (§6.5) failed.",
+            )
+        }
+
+        val badBarcodePortion = conn.prepare(BARCODE_PRODUCT_PORTIONS_CHECK_SQL).use { stmt ->
+            stmt.step()
+        }
+        if (badBarcodePortion) {
+            return SqliteValidationResult.Invalid(
+                "barcode_product_portions cross-table invariant check (§6.5) failed.",
+            )
+        }
+
+        val badBarcodeLink = conn.prepare(BARCODE_CUSTOM_FOOD_LINKS_CHECK_SQL).use { stmt ->
+            stmt.step()
+        }
+        if (badBarcodeLink) {
+            return SqliteValidationResult.Invalid(
+                "barcode_custom_food_links cross-table invariant check (§6.5) failed.",
+            )
+        }
+
         return null
     }
 
@@ -722,6 +749,7 @@ class SqliteRestoreValidator(
             "custom_food_portions",
             "food_logs",
             "ai_usage_logs",
+            "barcode_product_portions",
         )
 
         private val FTS5_SHADOW_TABLES = setOf(
@@ -746,6 +774,9 @@ class SqliteRestoreValidator(
             "daily_goal_timeframe_plans",
             "weight_logs",
             "ai_usage_logs",
+            "barcode_products",
+            "barcode_product_portions",
+            "barcode_custom_food_links",
             "room_master_table",
             "sqlite_sequence",
         ) + FTS5_SHADOW_TABLES
@@ -840,6 +871,30 @@ class SqliteRestoreValidator(
                 ExpectedColumn("engine", "TEXT", notNull = true, pk = 0, defaultValue = null),
                 ExpectedColumn("success", "INTEGER", notNull = true, pk = 0, defaultValue = null),
             ),
+            "barcode_products" to listOf(
+                ExpectedColumn("barcode", "TEXT", notNull = true, pk = 1, defaultValue = null),
+                ExpectedColumn("name", "TEXT", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("brand", "TEXT", notNull = true, pk = 0, defaultValue = "''"),
+                ExpectedColumn("kcal_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("protein_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("carbs_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("fat_per_100g", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("source", "TEXT", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("cached_at", "INTEGER", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("last_scanned_at", "INTEGER", notNull = true, pk = 0, defaultValue = null),
+            ),
+            "barcode_product_portions" to listOf(
+                ExpectedColumn("id", "INTEGER", notNull = true, pk = 1, defaultValue = null),
+                ExpectedColumn("barcode", "TEXT", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("unit_label", "TEXT", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("grams_per_unit", "REAL", notNull = true, pk = 0, defaultValue = null),
+                ExpectedColumn("default_quantity", "REAL", notNull = true, pk = 0, defaultValue = "1.0"),
+                ExpectedColumn("sort_order", "INTEGER", notNull = true, pk = 0, defaultValue = "0"),
+            ),
+            "barcode_custom_food_links" to listOf(
+                ExpectedColumn("barcode", "TEXT", notNull = true, pk = 1, defaultValue = null),
+                ExpectedColumn("custom_food_id", "INTEGER", notNull = true, pk = 0, defaultValue = null),
+            ),
         )
 
         private val EXPECTED_FOREIGN_KEYS = setOf(
@@ -849,6 +904,9 @@ class SqliteRestoreValidator(
             ExpectedForeignKey("food_log_custom_sources", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
             ExpectedForeignKey("food_log_portions", "food_logs", "food_log_id", "id", "NO ACTION", "CASCADE"),
             ExpectedForeignKey("daily_goal_timeframe_plans", "daily_goals", "effective_date_iso", "effective_date_iso", "NO ACTION", "CASCADE"),
+            ExpectedForeignKey("barcode_product_portions", "barcode_products", "barcode", "barcode", "NO ACTION", "CASCADE"),
+            ExpectedForeignKey("barcode_custom_food_links", "barcode_products", "barcode", "barcode", "NO ACTION", "CASCADE"),
+            ExpectedForeignKey("barcode_custom_food_links", "custom_foods", "custom_food_id", "id", "NO ACTION", "CASCADE"),
         )
 
         private val EXPECTED_INDEXES = mapOf(
@@ -881,6 +939,19 @@ class SqliteRestoreValidator(
                 tableName = "ai_usage_logs",
                 columns = listOf("engine" to false, "timestamp_epoch_ms" to false, "success" to false),
             ),
+            "idx_barcode_products_last_scanned" to ExpectedIndex(
+                tableName = "barcode_products",
+                columns = listOf("last_scanned_at" to true, "barcode" to false),
+            ),
+            "idx_barcode_product_portions_barcode_sort" to ExpectedIndex(
+                tableName = "barcode_product_portions",
+                columns = listOf("barcode" to false, "sort_order" to false),
+                unique = true,
+            ),
+            "idx_barcode_custom_food_links_food_id" to ExpectedIndex(
+                tableName = "barcode_custom_food_links",
+                columns = listOf("custom_food_id" to false, "barcode" to false),
+            ),
         )
 
         private fun isFiniteRange(col: String, minSql: String, maxSql: String = "1e9"): String =
@@ -893,7 +964,10 @@ class SqliteRestoreValidator(
             "typeof($col) = 'text' AND length($col) = 10 AND date($col) IS $col"
 
         private fun nonBlankText(col: String): String =
-            "typeof($col) = 'text' AND length(trim($col, char(9, 10, 11, 12, 13, 32))) > 0"
+            "typeof($col) = 'text' AND instr($col, char(0)) = 0 AND length(trim($col, char(9, 10, 11, 12, 13, 32))) > 0"
+
+        private fun isBarcode(col: String): String =
+            "typeof($col) = 'text' AND instr($col, char(0)) = 0 AND length($col) BETWEEN 8 AND 14 AND $col NOT GLOB '*[^0-9]*'"
 
         private fun nonBlankUnitNotGram(col: String): String =
             "${nonBlankText(col)} AND lower(trim($col, char(9, 10, 11, 12, 13, 32))) != 'g'"
@@ -943,7 +1017,7 @@ class SqliteRestoreValidator(
                 isFiniteRange("protein_g", "0.0"),
                 isFiniteRange("carbs_g", "0.0"),
                 isFiniteRange("fat_g", "0.0"),
-                "typeof(ai_source) = 'text' AND ai_source IN ('MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO')",
+                "typeof(ai_source) = 'text' AND ai_source IN ('MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO', 'BARCODE', 'LABEL_OCR')",
                 "typeof(notes) = 'text'",
                 isNonNegInt("created_at"),
                 isNonNegInt("updated_at"),
@@ -989,6 +1063,30 @@ class SqliteRestoreValidator(
                 "typeof(engine) = 'text' AND engine IN ('CLOUD_BYOK', 'ON_DEVICE_NANO')",
                 isBooleanInt("success"),
             ).joinToString(" AND "),
+            "barcode_products" to listOf(
+                isBarcode("barcode"),
+                nonBlankText("name"),
+                "typeof(brand) = 'text'",
+                isFiniteRange("kcal_per_100g", "0.0"),
+                isFiniteRange("protein_per_100g", "0.0"),
+                isFiniteRange("carbs_per_100g", "0.0"),
+                isFiniteRange("fat_per_100g", "0.0"),
+                "typeof(source) = 'text' AND source IN ('OPEN_FOOD_FACTS', 'LABEL_OCR', 'USER_MANUAL')",
+                isNonNegInt("cached_at"),
+                isNonNegInt("last_scanned_at"),
+            ).joinToString(" AND "),
+            "barcode_product_portions" to listOf(
+                isPositiveInt("id"),
+                isBarcode("barcode"),
+                nonBlankUnitNotGram("unit_label"),
+                isFiniteRange("grams_per_unit", "0.1"),
+                isFiniteGreaterThanZero("default_quantity"),
+                isNonNegInt("sort_order"),
+            ).joinToString(" AND "),
+            "barcode_custom_food_links" to listOf(
+                isBarcode("barcode"),
+                isPositiveInt("custom_food_id"),
+            ).joinToString(" AND "),
         )
 
         private val FOOD_LOGS_PROVENANCE_CHECK_SQL = """
@@ -1007,6 +1105,8 @@ class SqliteRestoreValidator(
                     OR (fl.ai_source = 'CATALOG' AND flcat.food_log_id IS NOT NULL AND typeof(flcat.catalog_food_id) = 'integer' AND flcat.catalog_food_id > 0 AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
                     OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
                     OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams >= 0.1)
+                    OR (fl.ai_source IN ('BARCODE', 'LABEL_OCR') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
+                    OR (fl.ai_source IN ('BARCODE', 'LABEL_OCR') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)
                 )
             ) IS NOT 1;
         """.trimIndent()
@@ -1047,8 +1147,64 @@ class SqliteRestoreValidator(
                 AND flp.quantity > 0.0
                 AND flp.quantity <= 1e9
                 AND typeof(flp.unit_label) = 'text'
+                AND instr(flp.unit_label, char(0)) = 0
                 AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
                 AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+            ) IS NOT 1;
+        """.trimIndent()
+
+        private val BARCODE_PRODUCTS_EQUIVALENCE_CHECK_SQL = """
+            SELECT bp1.barcode
+            FROM barcode_products bp1
+            JOIN barcode_products bp2 ON bp2.barcode = '0' || bp1.barcode
+            WHERE length(bp1.barcode) = 12 AND instr(bp1.barcode, char(0)) = 0;
+        """.trimIndent()
+
+        private val BARCODE_PRODUCT_PORTIONS_CHECK_SQL = """
+            SELECT bpp.id
+            FROM barcode_product_portions bpp
+            LEFT JOIN barcode_products bp ON bp.barcode = bpp.barcode
+            WHERE (
+                bp.barcode IS NOT NULL
+                AND typeof(bpp.id) = 'integer'
+                AND bpp.id > 0
+                AND typeof(bpp.barcode) = 'text'
+                AND instr(bpp.barcode, char(0)) = 0
+                AND length(bpp.barcode) BETWEEN 8 AND 14
+                AND bpp.barcode NOT GLOB '*[^0-9]*'
+                AND typeof(bpp.unit_label) = 'text'
+                AND instr(bpp.unit_label, char(0)) = 0
+                AND length(trim(bpp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+                AND lower(trim(bpp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+                AND typeof(bpp.grams_per_unit) IN ('integer', 'real')
+                AND bpp.grams_per_unit != 9e999
+                AND bpp.grams_per_unit != -9e999
+                AND bpp.grams_per_unit >= 0.1
+                AND bpp.grams_per_unit <= 1e9
+                AND typeof(bpp.default_quantity) IN ('integer', 'real')
+                AND bpp.default_quantity != 9e999
+                AND bpp.default_quantity != -9e999
+                AND bpp.default_quantity > 0.0
+                AND bpp.default_quantity <= 1e9
+                AND typeof(bpp.sort_order) = 'integer'
+                AND bpp.sort_order >= 0
+            ) IS NOT 1;
+        """.trimIndent()
+
+        private val BARCODE_CUSTOM_FOOD_LINKS_CHECK_SQL = """
+            SELECT l.barcode
+            FROM barcode_custom_food_links l
+            LEFT JOIN barcode_products bp ON bp.barcode = l.barcode
+            LEFT JOIN custom_foods cf ON cf.id = l.custom_food_id
+            WHERE (
+                bp.barcode IS NOT NULL
+                AND cf.id IS NOT NULL
+                AND typeof(l.barcode) = 'text'
+                AND instr(l.barcode, char(0)) = 0
+                AND length(l.barcode) BETWEEN 8 AND 14
+                AND l.barcode NOT GLOB '*[^0-9]*'
+                AND typeof(l.custom_food_id) = 'integer'
+                AND l.custom_food_id > 0
             ) IS NOT 1;
         """.trimIndent()
     }

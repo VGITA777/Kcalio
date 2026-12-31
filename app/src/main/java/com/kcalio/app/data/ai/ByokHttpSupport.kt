@@ -79,14 +79,40 @@ class ByokEndpointPolicyException(message: String) : IOException(message)
 
 internal data class EndpointPolicyTag(
     val allowLocalHttp: Boolean,
+    val allowQueryParameters: Boolean = false,
 )
+
+internal fun validateRequestEndpointPolicy(
+    url: okhttp3.HttpUrl,
+    allowLocalHttp: Boolean,
+    allowQueryParameters: Boolean,
+): EndpointValidationResult {
+    val rawUrl = url.toString()
+    if (!allowQueryParameters) {
+        return AiEndpointValidation.validate(rawUrl, allowLocalHttp)
+    }
+    if (rawUrl.any { it.isISOControl() || it.isWhitespace() }) {
+        return EndpointValidationResult.Invalid("Endpoint URL must not contain spaces or control characters.")
+    }
+    if (url.fragment != null || rawUrl.contains('#')) {
+        return EndpointValidationResult.Invalid("Endpoint URL must not include fragments.")
+    }
+    val urlWithoutQuery = url.newBuilder().query(null).build().toString()
+    return AiEndpointValidation.validate(urlWithoutQuery, allowLocalHttp)
+}
 
 internal class ByokEndpointNetworkInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val allowLocalHttp = request.tag(EndpointPolicyTag::class.java)?.allowLocalHttp ?: false
+        val policyTag = request.tag(EndpointPolicyTag::class.java)
+        val allowLocalHttp = policyTag?.allowLocalHttp ?: false
+        val allowQueryParameters = policyTag?.allowQueryParameters ?: false
         val validation = when (
-            val result = AiEndpointValidation.validate(request.url.toString(), allowLocalHttp)
+            val result = validateRequestEndpointPolicy(
+                url = request.url,
+                allowLocalHttp = allowLocalHttp,
+                allowQueryParameters = allowQueryParameters,
+            )
         ) {
             is EndpointValidationResult.Valid -> result
             is EndpointValidationResult.Invalid -> throw ByokEndpointPolicyException(result.message)
@@ -119,6 +145,7 @@ internal class ByokEndpointNetworkInterceptor : Interceptor {
 
 fun createNoRedirectOkHttpEngine(
     dnsLookup: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    allowQueryParameters: Boolean = false,
 ): HttpClientEngine = OkHttp.create {
     config {
         followRedirects(false)
@@ -142,11 +169,21 @@ fun createNoRedirectOkHttpEngine(
 
             val sanitizedRequest = original.newBuilder()
                 .removeHeader(INTERNAL_ALLOW_LOCAL_HTTP_HEADER)
-                .tag(EndpointPolicyTag::class.java, EndpointPolicyTag(allowLocalHttp))
+                .tag(
+                    EndpointPolicyTag::class.java,
+                    EndpointPolicyTag(
+                        allowLocalHttp = allowLocalHttp,
+                        allowQueryParameters = allowQueryParameters,
+                    ),
+                )
                 .build()
 
             val validation = when (
-                val result = AiEndpointValidation.validate(sanitizedRequest.url.toString(), allowLocalHttp)
+                val result = validateRequestEndpointPolicy(
+                    url = sanitizedRequest.url,
+                    allowLocalHttp = allowLocalHttp,
+                    allowQueryParameters = allowQueryParameters,
+                )
             ) {
                 is EndpointValidationResult.Valid -> result
                 is EndpointValidationResult.Invalid -> throw ByokEndpointPolicyException(result.message)

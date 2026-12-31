@@ -1,15 +1,15 @@
 # Kcalio — Database Schema (3NF / BCNF)
 
 > **Engine:** Local SQLite 3 with FTS5 (`unicode61` tokenizer, `remove_diacritics 2`)  
-> **Schema Version:** `PRAGMA user_version = 2` (both databases)  
-> **Normalization:** Verified **3NF** and **BCNF** across all 13 base tables (see §8)
+> **Schema Version:** `catalog.db` = `PRAGMA user_version = 2` · `user.db` = `PRAGMA user_version = 3`  
+> **Normalization:** Verified **3NF** and **BCNF** across all 16 base tables (see §8)
 
 Kcalio stores all structured data across **two local SQLite databases**:
 
 | Database File | Access Mode | Journal Mode | Schema Version | Objects |
 | :--- | :--- | :--- | :---: | :--- |
 | `catalog.db` | Read-Only | `DELETE` *(packaged single file, no sidecars)*; opened `TRUNCATE` *(non-WAL)* | `2` | 2 base tables (`catalog_foods`, `catalog_food_portions`), 1 FTS5 virtual table (`catalog_foods_fts`), 1 same-DB foreign key, 2 secondary indexes (1 unique) |
-| `user.db` | Read-Write | `WAL` *(snapshots via `VACUUM INTO` use `DELETE`)* | `2` | 11 base tables, 1 FTS5 virtual table (`custom_foods_fts`), 4 FTS5 sync triggers, 6 same-DB foreign keys, 7 secondary indexes (1 unique) |
+| `user.db` | Read-Write | `WAL` *(snapshots via `VACUUM INTO` use `DELETE`)* | `3` | 14 base tables, 1 FTS5 virtual table (`custom_foods_fts`), 4 FTS5 sync triggers, 9 same-DB foreign keys, 10 secondary indexes (2 unique) |
 
 ---
 
@@ -19,9 +19,10 @@ Kcalio stores all structured data across **two local SQLite databases**:
 * **Calendar Dates (`TEXT`):** Canonical ISO-8601 local calendar date strings `YYYY-MM-DD`, never Unix epoch timestamps.
 * **Timestamps (`INTEGER`):** UTC Unix epoch milliseconds (`>= 0`).
 * **Booleans (`INTEGER`):** `0` (`false`) or `1` (`true`).
-* **Soft Deletes (`INTEGER` nullable):** `custom_foods`, `food_logs`, and `weight_logs` use a nullable `deleted_at` UTC epoch-millisecond tombstone (`NULL` = active; non-null = soft-deleted). Active queries, aggregations, and FTS5 joins filter `deleted_at IS NULL`.
-* **Foreign Keys & Snapshot Immunity (`PRAGMA foreign_keys = ON`):** Same-database 1:0..1 subtype, link, and portion tables enforce SQLite `FOREIGN KEY` constraints (`ON UPDATE NO ACTION ON DELETE CASCADE`): `catalog_food_portions.catalog_food_id -> catalog_foods.id` (in `catalog.db`), and in `user.db`: `custom_food_portions.custom_food_id -> custom_foods.id`, `food_log_catalog_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.custom_food_id -> custom_foods.id`, `food_log_portions.food_log_id -> food_logs.id`, and `daily_goal_timeframe_plans.effective_date_iso -> daily_goals.effective_date_iso`. Because `food_logs` and `food_log_portions` store self-contained point-in-time nutrition and portion snapshots and hold **no** foreign keys to `catalog_food_portions` or `custom_food_portions`, editing, soft-deleting, or hard-deleting `custom_foods` or `custom_food_portions` NEVER mutates or deletes historical `food_logs` or `food_log_portions` rows (hard-deleting a `custom_foods` row cascades only to `custom_food_portions` and its optional link row in `food_log_custom_sources`). Cross-database references (`catalog_favorites.catalog_food_id` and `food_log_catalog_sources.catalog_food_id`, pointing from `user.db` to `catalog.db`) remain logical only because SQLite forbids cross-database foreign keys and newer `catalog.db` releases may retire older USDA `fdc_id`s.
-* **Singular `unit_label` & Default Portion Contract:** Portion tables (`catalog_food_portions`, `custom_food_portions`, `food_log_portions`) store strictly **singular** `unit_label` values (e.g., `'piece'`, `'slice'`, `'cup'`, `'bowl'`, `'tbsp'`, `'oz'`), never redundant `plural_label` columns (pluralization is computed deterministically in Kotlin) and never `'g'` (grams are universal on `food_logs.grams`). `sort_order = 0` in `catalog_food_portions` / `custom_food_portions` is the single source of truth for a food's default serving (falling back to `100g` when no portion rows exist).
+* **Normalized Barcodes (`TEXT`):** Strictly ASCII digit strings (`8..14` digits, `^[0-9]{8,14}$` covering EAN-8, UPC-E, UPC-A, EAN-13, and GTIN-14). Never store whitespace, hyphens, or non-ASCII digits.
+* **Soft Deletes (`INTEGER` nullable):** `custom_foods`, `food_logs`, and `weight_logs` use a nullable `deleted_at` UTC epoch-millisecond tombstone (`NULL` = active; non-null = soft-deleted). Active queries, aggregations, and FTS5 joins filter `deleted_at IS NULL`. `catalog_favorites` and `barcode_products` are hard-deleted (no `deleted_at`) so un-favoriting or clearing local barcode cache entries never leaves stale tombstones blocking re-inserts.
+* **Foreign Keys & Snapshot Immunity (`PRAGMA foreign_keys = ON`):** Same-database 1:0..1 subtype, link, and portion tables enforce SQLite `FOREIGN KEY` constraints (`ON UPDATE NO ACTION ON DELETE CASCADE`): `catalog_food_portions.catalog_food_id -> catalog_foods.id` (in `catalog.db`), and in `user.db`: `custom_food_portions.custom_food_id -> custom_foods.id`, `food_log_catalog_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.custom_food_id -> custom_foods.id`, `food_log_portions.food_log_id -> food_logs.id`, `daily_goal_timeframe_plans.effective_date_iso -> daily_goals.effective_date_iso`, `barcode_product_portions.barcode -> barcode_products.barcode`, `barcode_custom_food_links.barcode -> barcode_products.barcode`, and `barcode_custom_food_links.custom_food_id -> custom_foods.id`. Because `food_logs` and `food_log_portions` store self-contained point-in-time nutrition and portion snapshots and hold **no** foreign keys to `catalog_food_portions`, `custom_food_portions`, `barcode_products`, or `barcode_product_portions`, editing, soft-deleting, or hard-deleting `custom_foods`, `custom_food_portions`, `barcode_products`, or `barcode_product_portions` NEVER mutates or deletes historical `food_logs` or `food_log_portions` rows (hard-deleting a `custom_foods` row cascades only to `custom_food_portions`, `food_log_custom_sources`, and `barcode_custom_food_links`; deleting a `barcode_products` row cascades only to `barcode_product_portions` and `barcode_custom_food_links`, leaving `custom_foods` and `food_logs` untouched). Cross-database references (`catalog_favorites.catalog_food_id` and `food_log_catalog_sources.catalog_food_id`, pointing from `user.db` to `catalog.db`) remain logical only because SQLite forbids cross-database foreign keys and newer `catalog.db` releases may retire older USDA `fdc_id`s.
+* **Singular `unit_label` & Default Portion Contract:** Portion tables (`catalog_food_portions`, `custom_food_portions`, `barcode_product_portions`, `food_log_portions`) store strictly **singular** `unit_label` values (e.g., `'piece'`, `'slice'`, `'cup'`, `'bowl'`, `'tbsp'`, `'oz'`), never redundant `plural_label` columns (pluralization is computed deterministically in Kotlin) and never `'g'` (grams are universal on `food_logs.grams`). `sort_order = 0` in `catalog_food_portions` / `custom_food_portions` / `barcode_product_portions` is the single source of truth for a food's default serving (falling back to `100g` when no portion rows exist).
 * **External-Content FTS5:** Full-text search virtual tables bind to their base table via ``content=`<table>` `` and ``content_rowid=`id` `` with ``tokenize=`unicode61 remove_diacritics 2` `` (using backtick delimiters to match Room `3.0.3`'s `FtsTableInfo` option parser verbatim) so searchable text is not duplicated on disk.
 * **Third Normal Form (3NF / BCNF):** Every base table has strictly atomic homogeneous domains (no polymorphic foreign keys), no redundant cross-table default serving columns, no `unit_label -> plural_label` transitive dependencies, and zero conditional/subtype dependencies (formal verification in §8).
 
@@ -44,6 +45,9 @@ erDiagram
     CUSTOM_FOODS ||--o{ FOOD_LOG_CUSTOM_SOURCES : "FK (custom_food_id, CASCADE)"
     FOOD_LOGS ||--o| FOOD_LOG_PORTIONS : "FK (id = food_log_id, CASCADE)"
     DAILY_GOALS ||--o| DAILY_GOAL_TIMEFRAME_PLANS : "FK (effective_date_iso, CASCADE)"
+    BARCODE_PRODUCTS ||--o{ BARCODE_PRODUCT_PORTIONS : "FK (barcode, CASCADE)"
+    BARCODE_PRODUCTS ||--o| BARCODE_CUSTOM_FOOD_LINKS : "FK (barcode, CASCADE)"
+    CUSTOM_FOODS ||--o{ BARCODE_CUSTOM_FOOD_LINKS : "FK (custom_food_id, CASCADE)"
 
     CATALOG_FOODS {
         INTEGER id PK "USDA fdc_id or curated >= 90000000 (> 0)"
@@ -114,7 +118,7 @@ erDiagram
         REAL protein_g "snapshotted 0.0..1e9"
         REAL carbs_g "snapshotted 0.0..1e9"
         REAL fat_g "snapshotted 0.0..1e9"
-        TEXT ai_source "MANUAL|CATALOG|CLOUD_BYOK|ON_DEVICE_NANO"
+        TEXT ai_source "MANUAL|CATALOG|CLOUD_BYOK|ON_DEVICE_NANO|BARCODE|LABEL_OCR"
         TEXT notes "default ''"
         INTEGER created_at "UTC epoch ms >= 0"
         INTEGER updated_at "UTC epoch ms >= 0"
@@ -167,6 +171,33 @@ erDiagram
         TEXT engine "CLOUD_BYOK|ON_DEVICE_NANO"
         INTEGER success "0 or 1"
     }
+
+    BARCODE_PRODUCTS {
+        TEXT barcode PK "ASCII digits 8..14"
+        TEXT name "COLLATE NOCASE"
+        TEXT brand "default ''"
+        REAL kcal_per_100g "0.0..1e9"
+        REAL protein_per_100g "0.0..1e9"
+        REAL carbs_per_100g "0.0..1e9"
+        REAL fat_per_100g "0.0..1e9"
+        TEXT source "OPEN_FOOD_FACTS|LABEL_OCR|USER_MANUAL"
+        INTEGER cached_at "UTC epoch ms >= 0"
+        INTEGER last_scanned_at "UTC epoch ms >= 0"
+    }
+
+    BARCODE_PRODUCT_PORTIONS {
+        INTEGER id PK "AUTOINCREMENT"
+        TEXT barcode FK "-> barcode_products.barcode (CASCADE)"
+        TEXT unit_label "NON_BLANK singular, lower != 'g'"
+        REAL grams_per_unit "0.1..1e9"
+        REAL default_quantity "> 0.0..1e9, default 1.0"
+        INTEGER sort_order ">= 0, UNIQUE(barcode, sort_order)"
+    }
+
+    BARCODE_CUSTOM_FOOD_LINKS {
+        TEXT barcode PK,FK "-> barcode_products.barcode (CASCADE)"
+        INTEGER custom_food_id FK "-> custom_foods.id (CASCADE)"
+    }
 ```
 
 ### Relationship Summary
@@ -184,6 +215,9 @@ erDiagram
 | `food_log_custom_sources.custom_food_id` | `custom_foods.id` | Physical FK (`ON DELETE CASCADE`) | `0..N : 1` | Same DB (`user.db`); edits or soft-deletes on `custom_foods` leave both link and log intact; hard-deletes remove only the link row, leaving `food_logs` immutable. |
 | `food_log_portions.food_log_id` | `food_logs.id` | Physical FK (`ON DELETE CASCADE`) | `0..1 : 1` | Same DB (`user.db`); stores snapshotted non-gram portion `(quantity, unit_label)` for any `food_logs` row; no FK to `*_food_portions`. |
 | `daily_goal_timeframe_plans.effective_date_iso` | `daily_goals.effective_date_iso` | Physical FK (`ON DELETE CASCADE`) | `0..1 : 1` | Same DB (`user.db`); exists iff `goal_mode = 'TIMEFRAME_PLAN'` and `goal_direction IN ('LOSE', 'GAIN')`. |
+| `barcode_product_portions.barcode` | `barcode_products.barcode` | Physical FK (`ON DELETE CASCADE`) | `0..N : 1` | Same DB (`user.db`); `UNIQUE (barcode, sort_order)` where `sort_order = 0` is default serving for the cached barcode product. |
+| `barcode_custom_food_links.barcode` | `barcode_products.barcode` | Physical FK (`ON DELETE CASCADE`) | `0..1 : 1` | Same DB (`user.db`); optional promotion link from a cached barcode product to a `custom_foods` entry (e.g., user toggled *Save to My Foods* or created via Nutrition Label OCR). |
+| `barcode_custom_food_links.custom_food_id` | `custom_foods.id` | Physical FK (`ON DELETE CASCADE`) | `0..N : 1` | Same DB (`user.db`); multiple variant-packaging barcodes may map to the same `custom_foods` entry; hard-deleting `custom_foods` removes only this link row while preserving `barcode_products`. |
 | `weight_logs`, `ai_usage_logs` | *(none)* | Standalone | — | Independent tables in `user.db` with no inbound or outbound references. |
 
 ---
@@ -195,10 +229,11 @@ All enumerated columns store uppercase `TEXT` values:
 | Database | Table.Column | Nullable | Allowed Values |
 | :--- | :--- | :---: | :--- |
 | `user.db` | `food_logs.meal_slot` | No | `'BREAKFAST'`, `'LUNCH'`, `'DINNER'`, `'SNACKS'` |
-| `user.db` | `food_logs.ai_source` | No | `'MANUAL'`, `'CATALOG'`, `'CLOUD_BYOK'`, `'ON_DEVICE_NANO'` |
+| `user.db` | `food_logs.ai_source` | No | `'MANUAL'`, `'CATALOG'`, `'CLOUD_BYOK'`, `'ON_DEVICE_NANO'`, `'BARCODE'`, `'LABEL_OCR'` |
 | `user.db` | `daily_goals.goal_mode` | No | `'TIMEFRAME_PLAN'`, `'MANUAL'` |
 | `user.db` | `daily_goals.goal_direction` | No | `'LOSE'`, `'MAINTAIN'`, `'GAIN'` |
 | `user.db` | `ai_usage_logs.engine` | No | `'CLOUD_BYOK'`, `'ON_DEVICE_NANO'` |
+| `user.db` | `barcode_products.source` | No | `'OPEN_FOOD_FACTS'`, `'LABEL_OCR'`, `'USER_MANUAL'` |
 
 ---
 
@@ -288,7 +323,7 @@ PRAGMA user_version = 2;
 
 ---
 
-## 5. `user.db` Schema (Read-Write, Version 2)
+## 5. `user.db` Schema (Read-Write, Version 3)
 
 ### 5.1 `custom_foods`
 
@@ -364,7 +399,7 @@ Diary ledger storing immutable point-in-time snapshotted nutrition entries. Opti
 | `protein_g` | `REAL` | No | — | Finite, `0.0..1e9` (snapshotted). |
 | `carbs_g` | `REAL` | No | — | Finite, `0.0..1e9` (snapshotted). |
 | `fat_g` | `REAL` | No | — | Finite, `0.0..1e9` (snapshotted). |
-| `ai_source` | `TEXT` | No | — | `'MANUAL'`, `'CATALOG'`, `'CLOUD_BYOK'`, or `'ON_DEVICE_NANO'`. |
+| `ai_source` | `TEXT` | No | — | `'MANUAL'`, `'CATALOG'`, `'CLOUD_BYOK'`, `'ON_DEVICE_NANO'`, `'BARCODE'`, or `'LABEL_OCR'`. |
 | `notes` | `TEXT` | No | `''` | Optional entry notes or estimation assumptions. |
 | `created_at` | `INTEGER` | No | — | UTC epoch ms (`>= 0`). |
 | `updated_at` | `INTEGER` | No | — | UTC epoch ms (`>= 0`). |
@@ -385,7 +420,7 @@ Diary ledger storing immutable point-in-time snapshotted nutrition entries. Opti
 
 ### 5.7 `food_log_custom_sources`
 
-1:0..1 subtype link table recording the originating `custom_foods` entry for custom-food-sourced or cached-AI `food_logs` rows (`ai_source IN ('MANUAL', 'CLOUD_BYOK', 'ON_DEVICE_NANO')`). Mutually exclusive with `food_log_catalog_sources`.
+1:0..1 subtype link table recording the originating `custom_foods` entry for custom-food-sourced, cached-AI, saved-barcode, or label-OCR `food_logs` rows (`ai_source IN ('MANUAL', 'CLOUD_BYOK', 'ON_DEVICE_NANO', 'BARCODE', 'LABEL_OCR')`). Mutually exclusive with `food_log_catalog_sources`.
 
 | Column | SQLite Type | Nullable | Default | Constraints & Notes |
 | :--- | :--- | :---: | :--- | :--- |
@@ -461,15 +496,60 @@ Append-only telemetry table tracking AI request counts and outcomes (contains ze
 
 * **Index:** `idx_ai_usage_engine_time` on `ai_usage_logs (engine, timestamp_epoch_ms, success)` — covering index for all-time and time-windowed per-engine count/success aggregations without temporary sorting or base-table lookups.
 
-### 5.13 Internal SQLite & Schema-Metadata Tables
+### 5.13 `barcode_products`
 
-In addition to the 12 user tables/virtual tables above (11 base tables + `custom_foods_fts`), `sqlite_master` (`type = 'table'`) in `user.db` contains:
-* `sqlite_sequence` — SQLite internal `AUTOINCREMENT` sequence tracker (`custom_foods`, `custom_food_portions`, `food_logs`, `ai_usage_logs`).
+Local on-device barcode cache storing retail packaged product nutrition metadata fetched from Open Food Facts, created via Nutrition Label OCR, or entered manually for a scanned barcode. Enables instant offline repeat scans without polluting `custom_foods` unless promoted via `barcode_custom_food_links` (§5.15). Hard-deleted on cache clear (no `deleted_at`).
+
+| Column | SQLite Type | Nullable | Default | Constraints & Notes |
+| :--- | :--- | :---: | :--- | :--- |
+| `barcode` | `TEXT` | No | — | **PRIMARY KEY**. Normalized ASCII digits (`8..14` chars, `^[0-9]{8,14}$` covering EAN-8, UPC-E, UPC-A, EAN-13, GTIN-14). |
+| `name` | `TEXT COLLATE NOCASE` | No | — | Non-blank product display name. |
+| `brand` | `TEXT` | No | `''` | Optional brand label (`''` when absent). |
+| `kcal_per_100g` | `REAL` | No | — | Finite, `0.0..1e9`. |
+| `protein_per_100g` | `REAL` | No | — | Finite, `0.0..1e9`. |
+| `carbs_per_100g` | `REAL` | No | — | Finite, `0.0..1e9`. |
+| `fat_per_100g` | `REAL` | No | — | Finite, `0.0..1e9`. |
+| `source` | `TEXT` | No | — | `'OPEN_FOOD_FACTS'`, `'LABEL_OCR'`, or `'USER_MANUAL'`. |
+| `cached_at` | `INTEGER` | No | — | UTC epoch ms (`>= 0`). Timestamp when product metadata was cached or last refreshed. |
+| `last_scanned_at` | `INTEGER` | No | — | UTC epoch ms (`>= 0`). Updated on every scan hit for recent-scans ordering. |
+
+* **Indexes:** Primary key auto-index (`sqlite_autoindex_barcode_products_1`) on `barcode` serves point and UPC-A/EAN-13 equivalence lookups (`WHERE barcode IN (?, ?)`); secondary index `idx_barcode_products_last_scanned` on `barcode_products (last_scanned_at DESC, barcode ASC)` serves deterministic recent-scans lists (`ORDER BY last_scanned_at DESC, barcode ASC LIMIT ?`) with zero temporary sort.
+
+### 5.14 `barcode_product_portions`
+
+Normalized multi-unit portion definitions per cached `barcode_products` entry (mirroring `custom_food_portions`). Single source of truth for default servings (`sort_order = 0`, parsed from Open Food Facts `serving_size` / `serving_quantity` or Nutrition Label OCR) and selectable units.
+
+| Column | SQLite Type | Nullable | Default | Constraints & Notes |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `INTEGER` | No | *(auto)* | **PRIMARY KEY `AUTOINCREMENT`**. |
+| `barcode` | `TEXT` | No | — | **FOREIGN KEY** -> `barcode_products(barcode)` `ON UPDATE NO ACTION ON DELETE CASCADE`. Normalized ASCII digits (`8..14` chars). |
+| `unit_label` | `TEXT` | No | — | Singular non-blank unit label; `lower(WS_TRIM(unit_label)) != 'g'`. |
+| `grams_per_unit` | `REAL` | No | — | Finite, `0.1..1e9`. |
+| `default_quantity` | `REAL` | No | `1.0` | Finite, `> 0.0` and `<= 1e9`. |
+| `sort_order` | `INTEGER` | No | `0` | Integer `>= 0`; `sort_order = 0` is the default serving for `barcode`. |
+
+* **Index:** `idx_barcode_product_portions_barcode_sort` (`UNIQUE`) on `barcode_product_portions (barcode, sort_order)` — guarantees `1:0..1` default serving joins (`sort_order = 0`), serves ordered portion lists (`ORDER BY sort_order ASC`), and accelerates `ON DELETE CASCADE` lookups with zero temporary sort.
+
+### 5.15 `barcode_custom_food_links`
+
+1:0..1 subtype link table associating a cached `barcode_products` entry with a promoted `custom_foods` item (created when the user toggles *Save to My Foods* on a barcode scan or saves a Nutrition Label OCR scan). Eliminates nullable FK columns on `barcode_products` and allows multiple variant-packaging barcodes to reference the same `custom_foods` entry (`0..N : 1`).
+
+| Column | SQLite Type | Nullable | Default | Constraints & Notes |
+| :--- | :--- | :---: | :--- | :--- |
+| `barcode` | `TEXT` | No | — | **PRIMARY KEY**, **FOREIGN KEY** -> `barcode_products(barcode)` `ON UPDATE NO ACTION ON DELETE CASCADE`. Normalized ASCII digits (`8..14` chars). |
+| `custom_food_id` | `INTEGER` | No | — | **FOREIGN KEY** -> `custom_foods(id)` `ON UPDATE NO ACTION ON DELETE CASCADE` (`> 0`). |
+
+* **Indexes:** Primary key auto-index (`sqlite_autoindex_barcode_custom_food_links_1`) on `barcode` serves `1:0..1` `LEFT JOIN` lookups from `barcode_products`; covering secondary index `idx_barcode_custom_food_links_food_id` on `barcode_custom_food_links (custom_food_id, barcode)` serves both `custom_foods` `ON DELETE CASCADE` maintenance and reverse barcode lookups by `custom_food_id` without base-table lookups.
+
+### 5.16 Internal SQLite & Schema-Metadata Tables
+
+In addition to the 15 user tables/virtual tables above (14 base tables + `custom_foods_fts`), `sqlite_master` (`type = 'table'`) in `user.db` contains:
+* `sqlite_sequence` — SQLite internal `AUTOINCREMENT` sequence tracker (`custom_foods`, `custom_food_portions`, `food_logs`, `ai_usage_logs`, `barcode_product_portions`).
 * `custom_foods_fts_data`, `custom_foods_fts_idx`, `custom_foods_fts_docsize`, `custom_foods_fts_config` — SQLite FTS5 internal shadow tables.
 * `room_master_table` (`id INTEGER PRIMARY KEY, identity_hash TEXT`) — schema identity checksum table (`id = 42`).
 * *(Optional planner/platform metadata tables)* `sqlite_stat1`, `sqlite_stat4` (created when `ANALYZE` or `PRAGMA optimize` runs under `BundledSQLiteDriver`'s `ENABLE_STAT4` build), and `android_metadata`.
 
-### 5.14 SQLite DDL (`user.db`, Version 2)
+### 5.17 SQLite DDL (`user.db`, Version 3)
 
 > Every connection to `user.db` MUST execute `PRAGMA foreign_keys = ON;` and `PRAGMA busy_timeout = 5000;` (or higher) on open, **outside** any transaction (SQLite silently ignores `PRAGMA foreign_keys = ON` inside a transaction; Room `3.0.3` enables foreign keys automatically when entities declare `@ForeignKey`, but defaults `BUSY_TIMEOUT_MS = 3000` and invokes `RoomDatabase.Callback.onOpen` only on the first connection — wrap `BundledSQLiteDriver` to apply `busy_timeout >= 5000` across all pooled connections).
 
@@ -635,8 +715,95 @@ CREATE TABLE IF NOT EXISTS `ai_usage_logs` (
 CREATE INDEX IF NOT EXISTS `idx_ai_usage_engine_time`
     ON `ai_usage_logs` (`engine`, `timestamp_epoch_ms`, `success`);
 
-PRAGMA user_version = 2;
+-- 11. barcode_products
+CREATE TABLE IF NOT EXISTS `barcode_products` (
+    `barcode` TEXT NOT NULL,
+    `name` TEXT NOT NULL COLLATE NOCASE,
+    `brand` TEXT NOT NULL DEFAULT '',
+    `kcal_per_100g` REAL NOT NULL,
+    `protein_per_100g` REAL NOT NULL,
+    `carbs_per_100g` REAL NOT NULL,
+    `fat_per_100g` REAL NOT NULL,
+    `source` TEXT NOT NULL,
+    `cached_at` INTEGER NOT NULL,
+    `last_scanned_at` INTEGER NOT NULL,
+    PRIMARY KEY(`barcode`)
+);
+CREATE INDEX IF NOT EXISTS `idx_barcode_products_last_scanned`
+    ON `barcode_products` (`last_scanned_at` DESC, `barcode` ASC);
+
+-- 11b. barcode_product_portions
+CREATE TABLE IF NOT EXISTS `barcode_product_portions` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    `barcode` TEXT NOT NULL,
+    `unit_label` TEXT NOT NULL,
+    `grams_per_unit` REAL NOT NULL,
+    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+    `sort_order` INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(`barcode`) REFERENCES `barcode_products`(`barcode`) ON UPDATE NO ACTION ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS `idx_barcode_product_portions_barcode_sort`
+    ON `barcode_product_portions` (`barcode`, `sort_order`);
+
+-- 11c. barcode_custom_food_links
+CREATE TABLE IF NOT EXISTS `barcode_custom_food_links` (
+    `barcode` TEXT NOT NULL,
+    `custom_food_id` INTEGER NOT NULL,
+    PRIMARY KEY(`barcode`),
+    FOREIGN KEY(`barcode`) REFERENCES `barcode_products`(`barcode`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    FOREIGN KEY(`custom_food_id`) REFERENCES `custom_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `idx_barcode_custom_food_links_food_id`
+    ON `barcode_custom_food_links` (`custom_food_id`, `barcode`);
+
+PRAGMA user_version = 3;
 ```
+
+### 5.18 Non-Destructive Schema Migration (`user.db`, Version 2 -> Version 3)
+
+Upgrading an existing `user.db` from `PRAGMA user_version = 2` to `PRAGMA user_version = 3` (`MIGRATION_2_3`) is **strictly additive and non-destructive**, preserving all existing v2 `custom_foods`, `custom_food_portions`, `custom_foods_fts`, `catalog_favorites`, `food_logs`, `food_log_*`, `daily_goals`, `daily_goal_timeframe_plans`, `weight_logs`, and `ai_usage_logs` rows intact:
+
+```sql
+CREATE TABLE IF NOT EXISTS `barcode_products` (
+    `barcode` TEXT NOT NULL,
+    `name` TEXT NOT NULL COLLATE NOCASE,
+    `brand` TEXT NOT NULL DEFAULT '',
+    `kcal_per_100g` REAL NOT NULL,
+    `protein_per_100g` REAL NOT NULL,
+    `carbs_per_100g` REAL NOT NULL,
+    `fat_per_100g` REAL NOT NULL,
+    `source` TEXT NOT NULL,
+    `cached_at` INTEGER NOT NULL,
+    `last_scanned_at` INTEGER NOT NULL,
+    PRIMARY KEY(`barcode`)
+);
+CREATE INDEX IF NOT EXISTS `idx_barcode_products_last_scanned`
+    ON `barcode_products` (`last_scanned_at` DESC, `barcode` ASC);
+
+CREATE TABLE IF NOT EXISTS `barcode_product_portions` (
+    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    `barcode` TEXT NOT NULL,
+    `unit_label` TEXT NOT NULL,
+    `grams_per_unit` REAL NOT NULL,
+    `default_quantity` REAL NOT NULL DEFAULT 1.0,
+    `sort_order` INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(`barcode`) REFERENCES `barcode_products`(`barcode`) ON UPDATE NO ACTION ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS `idx_barcode_product_portions_barcode_sort`
+    ON `barcode_product_portions` (`barcode`, `sort_order`);
+
+CREATE TABLE IF NOT EXISTS `barcode_custom_food_links` (
+    `barcode` TEXT NOT NULL,
+    `custom_food_id` INTEGER NOT NULL,
+    PRIMARY KEY(`barcode`),
+    FOREIGN KEY(`barcode`) REFERENCES `barcode_products`(`barcode`) ON UPDATE NO ACTION ON DELETE CASCADE,
+    FOREIGN KEY(`custom_food_id`) REFERENCES `custom_foods`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS `idx_barcode_custom_food_links_food_id`
+    ON `barcode_custom_food_links` (`custom_food_id`, `barcode`);
+```
+
+*(Room `3.0.3` executes `MIGRATION_2_3` inside its migration transaction, updates `room_master_table.identity_hash`, sets `PRAGMA user_version = 3`, and validates every table, column, foreign key, and index via `onValidateSchema`. Databases upgrading from v1 chain `DESTRUCTIVE_MIGRATION_1_TO_2` -> `MIGRATION_2_3`.)*
 
 ---
 
@@ -650,15 +817,16 @@ PRAGMA user_version = 2;
 | :--- | :--- | :--- |
 | **Finite `REAL` & Overflow Ceiling** | `typeof(col) IN ('integer', 'real') AND col != 9e999 AND col != -9e999` *(plus `col <= 1e9` on nutrition/gram/plan columns and `1.0..700.0` on `weight_kg`)* | SQLite coerces IEEE-754 `NaN` to `NULL`, stores `±Infinity` verbatim, and overflows `SUM()` / per-100g scaling to `+Infinity` on near-`DBL_MAX` (`1e308`) inputs; capping domain `REAL` values at `<= 1e9` prevents IEEE-754 overflow across $10^8+$ rows. |
 | **Canonical ISO-8601 Date** | `typeof(col) = 'text' AND length(col) = 10 AND date(col) IS col` | Enforces valid `YYYY-MM-DD` calendar dates (rejects non-leap `02-29`, month `13`, unpadded dates, and timestamps). |
-| **Non-Blank Required Text** | `typeof(col) = 'text' AND length(trim(col, char(9, 10, 11, 12, 13, 32))) > 0` | Prevents empty or ASCII-whitespace-only names and serving labels (SQLite's bare `trim(col)` strips only space `0x20` and misses `\t`, `\n`, `\r`; app validation also enforces full Unicode `String.isNotBlank()`). |
+| **Non-Blank Required Text** | `typeof(col) = 'text' AND instr(col, char(0)) = 0 AND length(trim(col, char(9, 10, 11, 12, 13, 32))) > 0` | Prevents empty, NUL-smuggled, or ASCII-whitespace-only names and serving labels (SQLite's bare `trim(col)` strips only space `0x20` and misses `\t`, `\n`, `\r`, while `length()` stops at `0x00`; app validation also enforces full Unicode `String.isNotBlank()`). |
 | **Strict `INTEGER`** | `typeof(col) = 'integer'` | Prevents SQLite dynamic typing from storing fractional floats or numeric strings in `INTEGER` columns (`id`, `food_log_id`, `catalog_food_id`, `custom_food_id`, `timeframe_weeks`, `*_target*`, `is_favorite`, `success`, timestamps) — critical because SQLite sorts `TEXT > INTEGER` (so `'abc' >= 1` would otherwise evaluate to true). |
 | **Non-Negative Timestamp** | `typeof(col) = 'integer' AND col >= 0` | Enforces valid UTC epoch milliseconds (`created_at`, `updated_at`, non-null `deleted_at`, `timestamp_epoch_ms`). |
 | **Boolean Integer** | `typeof(col) = 'integer' AND col IN (0, 1)` | Enforces strict SQLite integer booleans (`is_favorite`, `success`). |
 | **Positive Identifiers** | `typeof(col) = 'integer' AND col > 0` | Required on all explicit integer keys (`id`, `food_log_id`, `catalog_food_id`, `custom_food_id`). |
+| **Normalized Barcode (`TEXT`)** | `typeof(col) = 'text' AND instr(col, char(0)) = 0 AND length(col) BETWEEN 8 AND 14 AND col NOT GLOB '*[^0-9]*'` | Enforces strictly ASCII-digit GTIN/EAN/UPC strings (`8..14` chars, rejecting letters, whitespace, hyphens, NULs, and non-ASCII digits without needing a `REGEXP` SQLite extension; `instr(col, char(0)) = 0` is required because SQLite's `length(TEXT)` and `GLOB` stop scanning at the first `0x00` NUL byte). |
 
 ### 6.2 Per-Table Check Predicates
 
-Let `IS_FINITE(x)` denote `typeof(x) IN ('integer', 'real') AND x != 9e999 AND x != -9e999`, `IS_INT(x)` denote `typeof(x) = 'integer'`, `IS_ISO_DATE(d)` denote `typeof(d) = 'text' AND length(d) = 10 AND date(d) IS d`, and `NON_BLANK(s)` denote `typeof(s) = 'text' AND length(trim(s, char(9, 10, 11, 12, 13, 32))) > 0`. All integer range, boolean, identifier, and timestamp checks below MUST combine with `IS_INT(col)` (per §6.1). When auditing untrusted/restored `.sqlite` files via SQL queries, negate row-validity predicates with `WHERE (...) IS NOT 1` (never bare `WHERE NOT (...)`) so SQLite three-valued `NULL` cannot silently hide malformed rows on schemas lacking `NOT NULL`.
+Let `IS_FINITE(x)` denote `typeof(x) IN ('integer', 'real') AND x != 9e999 AND x != -9e999`, `IS_INT(x)` denote `typeof(x) = 'integer'`, `IS_ISO_DATE(d)` denote `typeof(d) = 'text' AND length(d) = 10 AND date(d) IS d`, `IS_BARCODE(b)` denote `typeof(b) = 'text' AND instr(b, char(0)) = 0 AND length(b) BETWEEN 8 AND 14 AND b NOT GLOB '*[^0-9]*'`, and `NON_BLANK(s)` denote `typeof(s) = 'text' AND instr(s, char(0)) = 0 AND length(trim(s, char(9, 10, 11, 12, 13, 32))) > 0`. All integer range, boolean, identifier, and timestamp checks below MUST combine with `IS_INT(col)` (per §6.1). When auditing untrusted/restored `.sqlite` files via SQL queries, negate row-validity predicates with `WHERE (...) IS NOT 1` (never bare `WHERE NOT (...)`) so SQLite three-valued `NULL` cannot silently hide malformed rows on schemas lacking `NOT NULL`.
 
 | Table | Mandatory Row Checks |
 | :--- | :--- |
@@ -667,7 +835,7 @@ Let `IS_FINITE(x)` denote `typeof(x) IN ('integer', 'real') AND x != 9e999 AND x
 | **`custom_foods`** | `id > 0` · `NON_BLANK(name)` · `typeof(brand) = 'text'` · `IS_FINITE(kcal_per_100g) AND kcal_per_100g >= 0.0 AND kcal_per_100g <= 1e9` · `IS_FINITE(protein_per_100g) AND protein_per_100g >= 0.0 AND protein_per_100g <= 1e9` · `IS_FINITE(carbs_per_100g) AND carbs_per_100g >= 0.0 AND carbs_per_100g <= 1e9` · `IS_FINITE(fat_per_100g) AND fat_per_100g >= 0.0 AND fat_per_100g <= 1e9` · `is_favorite IN (0, 1)` · `created_at >= 0` · `updated_at >= 0` · `(deleted_at IS NULL OR deleted_at >= 0)` |
 | **`custom_food_portions`** | `id > 0` · `custom_food_id > 0` · `NON_BLANK(unit_label) AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'` · `IS_FINITE(grams_per_unit) AND grams_per_unit >= 0.1 AND grams_per_unit <= 1e9` · `IS_FINITE(default_quantity) AND default_quantity > 0.0 AND default_quantity <= 1e9` · `IS_INT(sort_order) AND sort_order >= 0` · FK `custom_food_id -> custom_foods.id` · `UNIQUE (custom_food_id, sort_order)` |
 | **`catalog_favorites`** | `catalog_food_id > 0` · `created_at >= 0` |
-| **`food_logs`** | `id > 0` · `IS_ISO_DATE(date_iso)` · `typeof(meal_slot) = 'text' AND meal_slot IN ('BREAKFAST', 'LUNCH', 'DINNER', 'SNACKS')` · `NON_BLANK(food_name)` · `IS_FINITE(grams) AND grams >= 0.0 AND grams <= 1e9` · `IS_FINITE(kcal) AND kcal >= 0.0 AND kcal <= 1e9` · `IS_FINITE(protein_g) AND protein_g >= 0.0 AND protein_g <= 1e9` · `IS_FINITE(carbs_g) AND carbs_g >= 0.0 AND carbs_g <= 1e9` · `IS_FINITE(fat_g) AND fat_g >= 0.0 AND fat_g <= 1e9` · `typeof(ai_source) = 'text' AND ai_source IN ('MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO')` · `typeof(notes) = 'text'` · `created_at >= 0` · `updated_at >= 0` · `(deleted_at IS NULL OR deleted_at >= 0)` · Cross-Table Provenance Check (§6.3) |
+| **`food_logs`** | `id > 0` · `IS_ISO_DATE(date_iso)` · `typeof(meal_slot) = 'text' AND meal_slot IN ('BREAKFAST', 'LUNCH', 'DINNER', 'SNACKS')` · `NON_BLANK(food_name)` · `IS_FINITE(grams) AND grams >= 0.0 AND grams <= 1e9` · `IS_FINITE(kcal) AND kcal >= 0.0 AND kcal <= 1e9` · `IS_FINITE(protein_g) AND protein_g >= 0.0 AND protein_g <= 1e9` · `IS_FINITE(carbs_g) AND carbs_g >= 0.0 AND carbs_g <= 1e9` · `IS_FINITE(fat_g) AND fat_g >= 0.0 AND fat_g <= 1e9` · `typeof(ai_source) = 'text' AND ai_source IN ('MANUAL', 'CATALOG', 'CLOUD_BYOK', 'ON_DEVICE_NANO', 'BARCODE', 'LABEL_OCR')` · `typeof(notes) = 'text'` · `created_at >= 0` · `updated_at >= 0` · `(deleted_at IS NULL OR deleted_at >= 0)` · Cross-Table Provenance Check (§6.3) |
 | **`food_log_catalog_sources`** | `food_log_id > 0` · `catalog_food_id > 0` · FK `food_log_id -> food_logs.id` · Cross-Table Provenance Check (§6.3) |
 | **`food_log_custom_sources`** | `food_log_id > 0` · `custom_food_id > 0` · FK `food_log_id -> food_logs.id` · FK `custom_food_id -> custom_foods.id` · Cross-Table Provenance Check (§6.3) |
 | **`food_log_portions`** | `food_log_id > 0` · `IS_FINITE(quantity) AND quantity > 0.0 AND quantity <= 1e9` · `NON_BLANK(unit_label) AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'` · FK `food_log_id -> food_logs.id` · Cross-Table Portion Check (§6.3) |
@@ -675,8 +843,11 @@ Let `IS_FINITE(x)` denote `typeof(x) IN ('integer', 'real') AND x != 9e999 AND x
 | **`daily_goal_timeframe_plans`** | `IS_ISO_DATE(effective_date_iso)` · `IS_FINITE(target_weight_change_kg) AND target_weight_change_kg > 0.0 AND target_weight_change_kg <= 1e9` · `timeframe_weeks >= 1` · FK `effective_date_iso -> daily_goals.effective_date_iso` · Cross-Table Subtype Check (§6.4) |
 | **`weight_logs`** | `IS_ISO_DATE(date_iso)` · `IS_FINITE(weight_kg) AND weight_kg >= 1.0 AND weight_kg <= 700.0` · `updated_at >= 0` · `(deleted_at IS NULL OR deleted_at >= 0)` |
 | **`ai_usage_logs`** | `id > 0` · `timestamp_epoch_ms >= 0` · `typeof(engine) = 'text' AND engine IN ('CLOUD_BYOK', 'ON_DEVICE_NANO')` · `success IN (0, 1)` |
+| **`barcode_products`** | `IS_BARCODE(barcode)` · `NON_BLANK(name)` · `typeof(brand) = 'text'` · `IS_FINITE(kcal_per_100g) AND kcal_per_100g >= 0.0 AND kcal_per_100g <= 1e9` · `IS_FINITE(protein_per_100g) AND protein_per_100g >= 0.0 AND protein_per_100g <= 1e9` · `IS_FINITE(carbs_per_100g) AND carbs_per_100g >= 0.0 AND carbs_per_100g <= 1e9` · `IS_FINITE(fat_per_100g) AND fat_per_100g >= 0.0 AND fat_per_100g <= 1e9` · `typeof(source) = 'text' AND source IN ('OPEN_FOOD_FACTS', 'LABEL_OCR', 'USER_MANUAL')` · `cached_at >= 0` · `last_scanned_at >= 0` |
+| **`barcode_product_portions`** | `id > 0` · `IS_BARCODE(barcode)` · `NON_BLANK(unit_label) AND lower(trim(unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'` · `IS_FINITE(grams_per_unit) AND grams_per_unit >= 0.1 AND grams_per_unit <= 1e9` · `IS_FINITE(default_quantity) AND default_quantity > 0.0 AND default_quantity <= 1e9` · `IS_INT(sort_order) AND sort_order >= 0` · FK `barcode -> barcode_products.barcode` · `UNIQUE (barcode, sort_order)` · Cross-Table Portion Check (§6.5) |
+| **`barcode_custom_food_links`** | `IS_BARCODE(barcode)` · `custom_food_id > 0` · FK `barcode -> barcode_products.barcode` · FK `custom_food_id -> custom_foods.id` · Cross-Table Link Check (§6.5) |
 
-*(Note: `updated_at >= created_at` is intentionally not enforced because device wall-clock epoch milliseconds (`System.currentTimeMillis()`) are non-monotonic across NTP or manual clock adjustments.)*
+*(Note: `updated_at >= created_at` and `last_scanned_at >= cached_at` are intentionally not enforced because device wall-clock epoch milliseconds (`System.currentTimeMillis()`) are non-monotonic across NTP or manual clock adjustments.)*
 
 ### 6.3 `food_logs` Cross-Table Provenance & `food_log_portions` Matrix
 
@@ -689,6 +860,10 @@ Every `food_logs` row (together with its optional 1:0..1 link rows in `food_log_
 | Catalog food log / unmodified AI catalog match | `'CATALOG'` | Present (`catalog_food_id > 0`) | Absent | `> 0.0` (`<= 1e9`) | Optional (`0..1`, present iff unit != `'g'`) |
 | AI estimate / edited catalog match (not cached to `custom_foods`) | `'CLOUD_BYOK'` \| `'ON_DEVICE_NANO'` | Absent | Absent | `> 0.0` (`<= 1e9`) | Optional (`0..1`, present iff unit != `'g'`) |
 | AI estimate / edited catalog match (cached to `custom_foods`) | `'CLOUD_BYOK'` \| `'ON_DEVICE_NANO'` | Absent | Present (`custom_food_id > 0`) | `0.1..1e9` | Optional (`0..1`, present iff unit != `'g'`) |
+| Barcode scan log (local cache / Open Food Facts, not saved to `custom_foods`, or linked `custom_foods` later hard-deleted) | `'BARCODE'` | Absent | Absent | `> 0.0` (`<= 1e9`) | Optional (`0..1`, present iff unit != `'g'`) |
+| Barcode scan log (linked / saved to `custom_foods`) | `'BARCODE'` | Absent | Present (`custom_food_id > 0`) | `> 0.0` (`<= 1e9`) | Optional (`0..1`, present iff unit != `'g'`) |
+| Nutrition Label OCR log (saved to `custom_foods`) | `'LABEL_OCR'` | Absent | Present (`custom_food_id > 0`) | `> 0.0` (`<= 1e9`) | Optional (`0..1`, present iff unit != `'g'`) |
+| Nutrition Label OCR log (linked `custom_foods` later hard-deleted) | `'LABEL_OCR'` | Absent | Absent | `> 0.0` (`<= 1e9`) | Optional (`0..1`, present iff unit != `'g'`) |
 
 Provenance verification query (MUST return zero rows; hardened against SQLite dynamic typing, `±Infinity`, overflow values, invalid child IDs, and 3-valued `NULL`):
 
@@ -708,6 +883,8 @@ WHERE (
         OR (fl.ai_source = 'CATALOG' AND flcat.food_log_id IS NOT NULL AND typeof(flcat.catalog_food_id) = 'integer' AND flcat.catalog_food_id > 0 AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
         OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
         OR (fl.ai_source IN ('CLOUD_BYOK', 'ON_DEVICE_NANO') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams >= 0.1)
+        OR (fl.ai_source IN ('BARCODE', 'LABEL_OCR') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NULL AND fl.grams > 0.0)
+        OR (fl.ai_source IN ('BARCODE', 'LABEL_OCR') AND flcat.food_log_id IS NULL AND flcust.food_log_id IS NOT NULL AND typeof(flcust.custom_food_id) = 'integer' AND flcust.custom_food_id > 0 AND fl.grams > 0.0)
     )
 ) IS NOT 1;
 ```
@@ -728,6 +905,7 @@ WHERE (
     AND flp.quantity > 0.0
     AND flp.quantity <= 1e9
     AND typeof(flp.unit_label) = 'text'
+    AND instr(flp.unit_label, char(0)) = 0
     AND length(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
     AND lower(trim(flp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
 ) IS NOT 1;
@@ -767,14 +945,85 @@ WHERE (
 ) IS NOT 1;
 ```
 
-### 6.5 Relational, Snapshot, Foreign Key, Trigger & Concurrency Invariants
+### 6.5 `barcode_products` Cross-Table Cache, Portion & Custom-Food Link Invariants
 
-* **Snapshot Immunity:** Updates or soft-deletes on `custom_foods` or `custom_food_portions`, or replacements of `catalog.db` (`catalog_foods` / `catalog_food_portions`), NEVER mutate existing `food_logs` or `food_log_portions` rows. `food_log_portions` holds a foreign key **only** to `food_logs(id)`, never to `catalog_food_portions` or `custom_food_portions`. If a `custom_foods` row is hard-deleted, `ON DELETE CASCADE` deletes only its `custom_food_portions` rows and its optional link row in `food_log_custom_sources`, leaving historical `food_logs` and `food_log_portions` rows intact (still valid under §6.3 because `'MANUAL'`, `'CLOUD_BYOK'`, and `'ON_DEVICE_NANO'` all permit unlinked snapshots).
-* **Atomic Portion Replacement (`BEGIN IMMEDIATE`):** Updating a `custom_foods` row and its `custom_food_portions` list MUST execute inside a single `BEGIN IMMEDIATE` transaction (`UPDATE custom_foods ...` -> `DELETE FROM custom_food_portions WHERE custom_food_id = ?` -> `INSERT INTO custom_food_portions ...` with contiguous `sort_order = 0, 1, ...`), never via `INSERT OR REPLACE` / `UPDATE OR REPLACE` on `custom_foods`.
-* **Soft-Delete Consistency:** Active reads, aggregations, exports, and `custom_foods_fts` joins filter `deleted_at IS NULL`. Recent custom-food queries join `food_log_custom_sources` to `food_logs` and `custom_foods` filtering `fl.deleted_at IS NULL AND cf.deleted_at IS NULL`; recent catalog-food queries join `food_log_catalog_sources` to `food_logs` filtering `fl.deleted_at IS NULL`. Upserting a previously soft-deleted `weight_logs.date_iso` clears `deleted_at = NULL` and updates `updated_at`.
+Every `barcode_product_portions` and `barcode_custom_food_links` row MUST reference valid parent rows (`barcode_products.barcode`, and `custom_foods.id` for links). Writes to `barcode_products`, `barcode_product_portions`, and `barcode_custom_food_links` MUST execute inside a single `BEGIN IMMEDIATE` transaction.
+
+* **Resolution Precedence on Scan Hit:** When a `barcode_custom_food_links` row exists for a scanned barcode and its referenced `custom_foods` row is active (`deleted_at IS NULL`), the application resolves display/logging nutrition and portions from the active `custom_foods` + `custom_food_portions` rows (so user edits in *My Foods* are reflected on future barcode scans). If no link exists or the linked `custom_foods` row is archived (`deleted_at IS NOT NULL`), the application falls back to `barcode_products` + `barcode_product_portions`.
+* **UPC-A / EAN-13 Equivalence:** Normalized 12-digit UPC-A codes (`XXXXXXXXXXXX`) and leading-zero 13-digit EAN-13 equivalents (`0XXXXXXXXXXXX`) are queried together (`WHERE bp.barcode IN (?, ?)`) so scanning either representation hits the same local cache entry without duplicate network lookups. On cache upsert (inside `BEGIN IMMEDIATE`), query `WHERE barcode IN (?, ?)` first; if an equivalence peer already exists in `barcode_products`, update that existing row **in place under its existing `barcode` primary key** (`WHERE barcode = :existingPeerBarcode` — never mutating the `barcode` primary key column, which `barcode_product_portions` and `barcode_custom_food_links` protect with `ON UPDATE NO ACTION`) rather than inserting a duplicate sibling.
+* **Clear Unlinked Cache Semantics:** Clearing cached barcodes in Settings removes only unlinked cache rows (`DELETE FROM barcode_products WHERE barcode NOT IN (SELECT barcode FROM barcode_custom_food_links)`), keeping user-promoted *My Foods* links (including Nutrition Label OCR items) and all historical `food_logs` untouched.
+
+Verification queries (MUST each return zero rows):
+
+```sql
+-- barcode_products UPC-A / EAN-13 duplicate equivalence peer check
+SELECT bp1.barcode
+FROM barcode_products bp1
+JOIN barcode_products bp2 ON bp2.barcode = '0' || bp1.barcode
+WHERE length(bp1.barcode) = 12 AND instr(bp1.barcode, char(0)) = 0;
+```
+
+```sql
+-- barcode_product_portions integrity check
+SELECT bpp.id
+FROM barcode_product_portions bpp
+LEFT JOIN barcode_products bp ON bp.barcode = bpp.barcode
+WHERE (
+    bp.barcode IS NOT NULL
+    AND typeof(bpp.id) = 'integer'
+    AND bpp.id > 0
+    AND typeof(bpp.barcode) = 'text'
+    AND instr(bpp.barcode, char(0)) = 0
+    AND length(bpp.barcode) BETWEEN 8 AND 14
+    AND bpp.barcode NOT GLOB '*[^0-9]*'
+    AND typeof(bpp.unit_label) = 'text'
+    AND instr(bpp.unit_label, char(0)) = 0
+    AND length(trim(bpp.unit_label, char(9, 10, 11, 12, 13, 32))) > 0
+    AND lower(trim(bpp.unit_label, char(9, 10, 11, 12, 13, 32))) != 'g'
+    AND typeof(bpp.grams_per_unit) IN ('integer', 'real')
+    AND bpp.grams_per_unit != 9e999
+    AND bpp.grams_per_unit != -9e999
+    AND bpp.grams_per_unit >= 0.1
+    AND bpp.grams_per_unit <= 1e9
+    AND typeof(bpp.default_quantity) IN ('integer', 'real')
+    AND bpp.default_quantity != 9e999
+    AND bpp.default_quantity != -9e999
+    AND bpp.default_quantity > 0.0
+    AND bpp.default_quantity <= 1e9
+    AND typeof(bpp.sort_order) = 'integer'
+    AND bpp.sort_order >= 0
+) IS NOT 1;
+```
+
+```sql
+-- barcode_custom_food_links integrity check
+SELECT l.barcode
+FROM barcode_custom_food_links l
+LEFT JOIN barcode_products bp ON bp.barcode = l.barcode
+LEFT JOIN custom_foods cf ON cf.id = l.custom_food_id
+WHERE (
+    bp.barcode IS NOT NULL
+    AND cf.id IS NOT NULL
+    AND typeof(l.barcode) = 'text'
+    AND instr(l.barcode, char(0)) = 0
+    AND length(l.barcode) BETWEEN 8 AND 14
+    AND l.barcode NOT GLOB '*[^0-9]*'
+    AND typeof(l.custom_food_id) = 'integer'
+    AND l.custom_food_id > 0
+) IS NOT 1;
+```
+
+### 6.6 Relational, Snapshot, Foreign Key, Trigger & Concurrency Invariants
+
+* **Snapshot Immunity:** Updates or soft-deletes on `custom_foods` or `custom_food_portions`, updates or deletions on `barcode_products` or `barcode_product_portions`, or replacements of `catalog.db` (`catalog_foods` / `catalog_food_portions`), NEVER mutate existing `food_logs` or `food_log_portions` rows. `food_log_portions` holds a foreign key **only** to `food_logs(id)`, never to `catalog_food_portions`, `custom_food_portions`, or `barcode_product_portions`. If a `custom_foods` row is hard-deleted, `ON DELETE CASCADE` deletes only its `custom_food_portions` rows, its optional link row in `food_log_custom_sources`, and its optional link row(s) in `barcode_custom_food_links`, leaving historical `food_logs`, `food_log_portions`, and `barcode_products` rows intact (still valid under §6.3 because `'MANUAL'`, `'CLOUD_BYOK'`, `'ON_DEVICE_NANO'`, `'BARCODE'`, and `'LABEL_OCR'` all permit unlinked snapshots). Deleting a `barcode_products` row cascades only to `barcode_product_portions` and `barcode_custom_food_links`, never deleting `custom_foods` or `food_logs`.
+* **Atomic Portion Replacement (`BEGIN IMMEDIATE`):** Updating a `custom_foods` row and its `custom_food_portions` list — or upserting/refreshing a `barcode_products` row and its `barcode_product_portions` list — MUST execute inside a single `BEGIN IMMEDIATE` transaction (`UPDATE` or `INSERT ... ON CONFLICT(barcode) DO UPDATE ...` -> `DELETE FROM *_portions WHERE <parent_fk> = ?` -> `INSERT INTO *_portions ...` with contiguous `sort_order = 0, 1, ...`), never via `INSERT OR REPLACE` / `UPDATE OR REPLACE` on `custom_foods` or `barcode_products`.
+* **Soft-Delete Consistency:** Active reads, aggregations, exports, and `custom_foods_fts` joins filter `deleted_at IS NULL`. Recent custom-food queries join `food_log_custom_sources` to `food_logs` and `custom_foods` filtering `fl.deleted_at IS NULL AND cf.deleted_at IS NULL`; recent catalog-food queries join `food_log_catalog_sources` to `food_logs` filtering `fl.deleted_at IS NULL`. Barcode cache lookups joining `barcode_custom_food_links` to `custom_foods` check `cf.deleted_at IS NULL` before overriding cached nutrition with `custom_foods`. Upserting a previously soft-deleted `weight_logs.date_iso` clears `deleted_at = NULL` and updates `updated_at`.
 * **Cross-DB Logical References:** Retired `catalog_foods.id` keys in `catalog_favorites` or `food_log_catalog_sources` are structurally valid because cross-database SQLite foreign keys are unsupported and `catalog.db` is replaceable across releases.
-* **Topological Import & Bulk-Purge Order (`clearAllTables()` FTS5 Double-Delete Hazard):** With `PRAGMA foreign_keys = ON`, parent tables (`custom_foods`, `food_logs`, `daily_goals`) MUST be inserted before their child tables (`custom_food_portions`, `food_log_custom_sources`, `food_log_catalog_sources`, `food_log_portions`, `daily_goal_timeframe_plans`). During Replace-All clears or purges, **never** execute `DELETE FROM custom_foods_fts` before `DELETE FROM custom_foods` while sync triggers exist: clearing the FTS5 index first deletes `custom_foods_fts_docsize` entries while rows remain in `custom_foods`, causing the subsequent `BEFORE DELETE ON custom_foods` trigger (`DELETE FROM custom_foods_fts WHERE rowid=OLD.id`) to immediately fail or corrupt `custom_foods_fts` with `SQLITE_CORRUPT_VTAB` (`267: database disk image is malformed`). Delete from `custom_foods` directly (which clears `custom_foods_fts` via triggers), and declare `CustomFoodEntity::class` **before** `CustomFoodFts::class` in `@Database(entities = [...])` so Room `3.0.3`'s `EntityDeleteComparator` tie-break never deletes `custom_foods_fts` ahead of `custom_foods` during `clearAllTables()`.
-* **FTS5 Trigger, Cascade & `@Upsert` Safety (`INSERT OR REPLACE` / `UPDATE OR REPLACE` Hazard):** Never execute `INSERT OR REPLACE` or `UPDATE OR REPLACE` against `custom_foods`, `food_logs`, or `daily_goals` (and never use Room `@Insert(onConflict = REPLACE)` or `@Update(onConflict = REPLACE)` on them): with `PRAGMA recursive_triggers = OFF` (default on raw `BundledSQLiteDriver` connections), conflict replacement on `custom_foods` deletes the existing row without firing `DELETE` triggers (leaving stale ghost tokens in `custom_foods_fts`) AND triggers `ON DELETE CASCADE` on `custom_food_portions` and `food_log_custom_sources`; even with `PRAGMA recursive_triggers = ON` (enabled on Room-managed writer connections by `InvalidationTracker`), conflict replacement on `custom_foods`, `food_logs`, or `daily_goals` still fires `ON DELETE CASCADE` on child subtype and portion tables. Use explicit `INSERT`, `UPDATE`, or SQL `INSERT ... ON CONFLICT(...) DO UPDATE` instead; if using Room's `@Upsert` (`EntityUpsertAdapter`, which executes `INSERT` then catches uniqueness errors to run a separate `UPDATE`), wrap contended upserts inside an `IMMEDIATE` transaction so concurrent delete/upsert interleavings cannot lose updates.
+* **Topological Import & Bulk-Purge Order (`clearAllTables()` FTS5 Double-Delete Hazard):** With `PRAGMA foreign_keys = ON`, parent tables (`custom_foods`, `food_logs`, `daily_goals`, `barcode_products`) MUST be inserted before their child tables (`custom_food_portions`, `food_log_custom_sources`, `food_log_catalog_sources`, `food_log_portions`, `daily_goal_timeframe_plans`, `barcode_product_portions`, `barcode_custom_food_links`). During Replace-All clears or purges, **never** execute `DELETE FROM custom_foods_fts` before `DELETE FROM custom_foods` while sync triggers exist: clearing the FTS5 index first deletes `custom_foods_fts_docsize` entries while rows remain in `custom_foods`, causing the subsequent `BEFORE DELETE ON custom_foods` trigger (`DELETE FROM custom_foods_fts WHERE rowid=OLD.id`) to immediately fail or corrupt `custom_foods_fts` with `SQLITE_CORRUPT_VTAB` (`267: database disk image is malformed`). Delete from `custom_foods` directly (which clears `custom_foods_fts` via triggers), and declare `CustomFoodEntity::class` **before** `CustomFoodFts::class` in `@Database(entities = [...])` so Room `3.0.3`'s `EntityDeleteComparator` tie-break never deletes `custom_foods_fts` ahead of `custom_foods` during `clearAllTables()`.
+* **FTS5 Trigger, Cascade & `@Upsert` Safety (`REPLACE` / `UPDATE OR IGNORE` / `UPDATE OR FAIL` Hazards):**
+  * Never execute `INSERT OR REPLACE` or `UPDATE OR REPLACE` against `custom_foods`, `food_logs`, `daily_goals`, or `barcode_products` (and never use Room `@Insert(onConflict = REPLACE)` or `@Update(onConflict = REPLACE)` on them): with `PRAGMA recursive_triggers = OFF` (default on raw `BundledSQLiteDriver` connections), conflict replacement on `custom_foods` deletes the existing row without firing `DELETE` triggers (leaving stale ghost tokens in `custom_foods_fts`) AND triggers `ON DELETE CASCADE` on `custom_food_portions`, `food_log_custom_sources`, and `barcode_custom_food_links`; even with `PRAGMA recursive_triggers = ON` (enabled on Room-managed writer connections by `InvalidationTracker`), conflict replacement on `custom_foods`, `food_logs`, `daily_goals`, or `barcode_products` still fires `ON DELETE CASCADE` on child subtype and portion tables (silently deleting `barcode_product_portions` and severing `barcode_custom_food_links` on barcode cache refresh!).
+  * Never execute `UPDATE OR IGNORE` or `UPDATE OR FAIL` against `custom_foods` (and never use Room `@Update(onConflict = IGNORE)` on `CustomFoodEntity`): SQLite fires `room_fts_content_sync_custom_foods_fts_BEFORE_UPDATE` (`DELETE FROM custom_foods_fts WHERE rowid=OLD.id`) *before* constraint checks, so any `NOT NULL`, `PRIMARY KEY`, or `UNIQUE` violation under `OR IGNORE` / `OR FAIL` skips `AFTER UPDATE` without rolling back the FTS5 deletion — silently dropping the row from search while `PRAGMA integrity_check` still reports `'ok'`, failing FTS5 `'integrity-check'` (`rank = 1`) with `SQLITE_CORRUPT_VTAB` (`267: database disk image is malformed`), and crashing subsequent normal `UPDATE` or `DELETE` statements on that row with error `267`. Only default `ABORT` (or `ROLLBACK`) conflict resolution safely rolls back `BEFORE UPDATE`.
+  * Use explicit `INSERT`, `UPDATE` (default `ABORT`), or SQL `INSERT ... ON CONFLICT(...) DO UPDATE` instead; if using Room's `@Upsert` (`EntityUpsertAdapter`, which executes `INSERT` then catches uniqueness errors to run a separate `UPDATE`), wrap contended upserts inside an `IMMEDIATE` transaction so concurrent delete/upsert interleavings cannot lose updates.
 * **FTS5 Query Sanitization:** Never pass raw user input directly to `MATCH ?`. Unsanitized food names containing hyphens (`Coca-Cola` -> `no such column: cola`), apostrophes (`O'Brien's` -> syntax error), colons (`10:00` -> `no such column: 10`), unmatched quotes, or FTS5 operators (`AND`/`OR`/`NOT`/`NEAR`/`*`) throw `SQLITE_ERROR`. Tokenize user queries into sanitized double-quoted prefix terms (`"token"*` with internal `"` escaped as `""`) before binding to `MATCH ?`.
 * **Subtype Transition Cleanup (`ON CONFLICT DO UPDATE` Hazard):** Because `UPDATE` and `INSERT ... ON CONFLICT(...) DO UPDATE` do **not** fire `ON DELETE CASCADE`, transitioning an existing `daily_goals` row from `('TIMEFRAME_PLAN', 'LOSE' | 'GAIN')` to `('MANUAL', *)` or `('TIMEFRAME_PLAN', 'MAINTAIN')` MUST explicitly `DELETE FROM daily_goal_timeframe_plans WHERE effective_date_iso = ?` inside the same transaction. Likewise, if a `food_logs` row's provenance ever changes on update, any obsolete row in `food_log_catalog_sources` or `food_log_custom_sources` MUST be explicitly deleted inside the same transaction so §6.3 and §6.4 remain satisfied.
 * **Concurrency, Locking & Deadlock Prevention:**
@@ -809,6 +1058,11 @@ WHERE (
 | `user.db` | `daily_goal_timeframe_plans` | Primary Key (`sqlite_autoindex_daily_goal_timeframe_plans_1`) | `(effective_date_iso)` | No | 1:0..1 `LEFT JOIN` from `daily_goals` & `ON DELETE CASCADE` lookup | `SEARCH p USING INDEX sqlite_autoindex_daily_goal_timeframe_plans_1 (effective_date_iso=?) LEFT-JOIN` |
 | `user.db` | `weight_logs` | `idx_weight_logs_active_date` | `(deleted_at, date_iso, weight_kg)` | **Yes** *(for `date_iso`, `weight_kg`)* | 7-day rolling `AVG(weight_kg)` (`BETWEEN ? AND ?`), latest `weight_kg` (`date_iso <= ? ORDER BY date_iso DESC LIMIT 1`), and chronological `date_iso, weight_kg` exports | `SEARCH weight_logs USING COVERING INDEX idx_weight_logs_active_date` *(zero base-table lookups or temp sort)* |
 | `user.db` | `ai_usage_logs` | `idx_ai_usage_engine_time` | `(engine, timestamp_epoch_ms, success)` | **Yes** | Per-engine or `GROUP BY engine` counts & `SUM(success)` (all-time or `timestamp_epoch_ms >= ?`) | `SEARCH` / `SCAN ai_usage_logs USING COVERING INDEX idx_ai_usage_engine_time` *(zero `USE TEMP B-TREE FOR GROUP BY`)* |
+| `user.db` | `barcode_products` | Primary Key (`sqlite_autoindex_barcode_products_1`) | `(barcode)` | No | `WHERE barcode = ?` and UPC-A/EAN-13 equivalence `WHERE barcode IN (?, ?)` | `SEARCH barcode_products USING INDEX sqlite_autoindex_barcode_products_1 (barcode=?)` |
+| `user.db` | `barcode_products` | `idx_barcode_products_last_scanned` | `(last_scanned_at DESC, barcode ASC)` | No | `SELECT bp.*, l.custom_food_id, p.unit_label, p.grams_per_unit, p.default_quantity FROM barcode_products bp LEFT JOIN barcode_custom_food_links l ON l.barcode = bp.barcode LEFT JOIN barcode_product_portions p ON p.barcode = bp.barcode AND p.sort_order = 0 ORDER BY bp.last_scanned_at DESC, bp.barcode ASC LIMIT ?` | `SCAN bp USING INDEX idx_barcode_products_last_scanned` + `SEARCH l USING INDEX sqlite_autoindex_barcode_custom_food_links_1 (barcode=?) LEFT-JOIN` + `SEARCH p USING INDEX idx_barcode_product_portions_barcode_sort (barcode=? AND sort_order=?) LEFT-JOIN` *(zero temp sort)* |
+| `user.db` | `barcode_product_portions` | `idx_barcode_product_portions_barcode_sort` *(UNIQUE)* | `(barcode, sort_order)` | No | `WHERE barcode = ? ORDER BY sort_order ASC`, `1:0..1` `sort_order = 0` join, and `barcode_products` `ON DELETE CASCADE` lookup | `SEARCH barcode_product_portions USING INDEX idx_barcode_product_portions_barcode_sort (barcode=?)` *(zero `USE TEMP B-TREE FOR ORDER BY`)* |
+| `user.db` | `barcode_custom_food_links` | Primary Key (`sqlite_autoindex_barcode_custom_food_links_1`) | `(barcode)` | No | `1:0..1` `LEFT JOIN` from `barcode_products` & `barcode_products` `ON DELETE CASCADE` lookup | `SEARCH l USING INDEX sqlite_autoindex_barcode_custom_food_links_1 (barcode=?) LEFT-JOIN` |
+| `user.db` | `barcode_custom_food_links` | `idx_barcode_custom_food_links_food_id` | `(custom_food_id, barcode)` | **Yes** *(for `barcode` by `custom_food_id`)* | `SELECT barcode FROM barcode_custom_food_links WHERE custom_food_id = ?` & `custom_foods` `ON DELETE CASCADE` lookup | `SEARCH barcode_custom_food_links USING COVERING INDEX idx_barcode_custom_food_links_food_id (custom_food_id=?)` |
 
 ### 7.2 FTS5 Index Integrity & Rebuild Checks
 
@@ -837,21 +1091,21 @@ INSERT INTO `custom_foods_fts`(`custom_foods_fts`, rank) VALUES('integrity-check
    * `PRAGMA integrity_check;` MUST return a single row `'ok'` (do not substitute `PRAGMA quick_check;`, which skips secondary B-tree index checks).
    * On `user.db`, `PRAGMA foreign_keys = ON;` MUST be active on every connection and `PRAGMA foreign_key_check;` MUST return zero rows.
 3. **Schema Version Check:**
-   * `PRAGMA user_version;` MUST equal `current_schema_version` (`user_version == 2` for v2; `0`, `1`, and `> 2` are rejected because v2 is a clean schema reset whose `TableInfo`/`identity_hash` is incompatible with v1 backups).
+   * `PRAGMA user_version;` MUST equal `current_schema_version` (`user_version == 3` for v3 `user.db` backups; `0`, `1`, `2`, and `> 3` are rejected on direct `.sqlite` restore unless migrated, whereas live on-device v2 databases upgrade automatically via `MIGRATION_2_3`). `catalog.db` remains at `user_version == 2`.
 4. **Catalog Single-File & Room `FtsTableInfo` Check (`catalog.db`):**
    * `SELECT name FROM sqlite_master WHERE type = 'table'` contains `catalog_foods`, `catalog_food_portions`, and `catalog_foods_fts` (verified as a virtual FTS5 table using backtick-delimited options ``tokenize=`unicode61 remove_diacritics 2`, content=`catalog_foods`, content_rowid=`id` `` so Room `3.0.3`'s `FtsTableInfo` validation passes without quote mismatch); `PRAGMA user_version` = `2`; `PRAGMA journal_mode` = `'delete'`; `PRAGMA integrity_check` = `'ok'`; `PRAGMA foreign_key_check` is empty; `idx_catalog_foods_name` (`unique = 0`) and `idx_catalog_food_portions_food_sort` (`unique = 1`) exist; FTS5 `'integrity-check'` with `rank = 1` succeeds during the offline writable build pipeline; and zero `-wal`, `-shm`, or `-journal` sidecars exist after `VACUUM`. At runtime, strictly read-only connections (`SQLITE_OPEN_READONLY`) accept `PRAGMA journal_mode = TRUNCATE` without mutating the file; when copied via Room `createFromAsset()` into writable app storage, either pre-seed `room_master_table` with the exact compiled `identity_hash` (zero first-open writes) or allow Room's one-time `checkIdentity` transaction (`onValidateSchema` + `onPostMigrate` sync triggers + `room_master_table` insert).
 5. **Exact `sqlite_master` Allowlist, `TableInfo`/`FtsTableInfo` Parity, `sqlite_sequence` Watermark & Domain Checks (`user.db`):**
    * **Exact `sqlite_master` Object Allowlist (Zero Trojan Triggers / Rogue Objects):**
      * `SELECT name FROM sqlite_master WHERE type = 'view'` MUST return **zero rows**.
      * `SELECT name FROM sqlite_master WHERE type = 'trigger'` MUST equal **only** the exact 4 Room FTS5 sync triggers (`room_fts_content_sync_custom_foods_fts_BEFORE_UPDATE`, `..._BEFORE_DELETE`, `..._AFTER_UPDATE`, `..._AFTER_INSERT`) — rejecting any extra/Trojan trigger.
-     * `SELECT name FROM sqlite_master WHERE type = 'table'` MUST contain all 18 required tables (`food_logs`, `food_log_catalog_sources`, `food_log_custom_sources`, `food_log_portions`, `custom_foods`, `custom_food_portions`, `custom_foods_fts`, `catalog_favorites`, `daily_goals`, `daily_goal_timeframe_plans`, `weight_logs`, `ai_usage_logs`, `room_master_table`, plus FTS5's 4 shadow tables `custom_foods_fts_config`, `..._data`, `..._docsize`, `..._idx`, and `sqlite_sequence`), permitting only optional SQLite/Android metadata tables (`sqlite_stat1`, `sqlite_stat4`, `android_metadata`) and rejecting any unknown table or `WITHOUT ROWID` base table.
+     * `SELECT name FROM sqlite_master WHERE type = 'table'` MUST contain all 21 required tables (`food_logs`, `food_log_catalog_sources`, `food_log_custom_sources`, `food_log_portions`, `custom_foods`, `custom_food_portions`, `custom_foods_fts`, `catalog_favorites`, `daily_goals`, `daily_goal_timeframe_plans`, `weight_logs`, `ai_usage_logs`, `barcode_products`, `barcode_product_portions`, `barcode_custom_food_links`, `room_master_table`, plus FTS5's 4 shadow tables `custom_foods_fts_config`, `..._data`, `..._docsize`, `..._idx`, and `sqlite_sequence`), permitting only optional SQLite/Android metadata tables (`sqlite_stat1`, `sqlite_stat4`, `android_metadata`) and rejecting any unknown table or `WITHOUT ROWID` base table.
      * `custom_foods_fts` MUST be a genuine FTS5 virtual table whose parsed FTS options match Room `3.0.3`'s `FtsTableInfo` (``tokenize=`unicode61 remove_diacritics 2` ``, ``content=`custom_foods` ``, ``content_rowid=`id` ``).
    * **Full Column, Foreign Key & Index Metadata Parity (`RoomOpenDelegate.onValidateSchema`):**
-     * `PRAGMA table_info(...)` MUST confirm exact column set, normalized type affinity (`INTEGER`/`REAL`/`TEXT`), `notnull` flag, `pk` rank, and default values across all 11 base tables + `room_master_table` (`id`, `identity_hash`, with `id = 42` matching `expectedIdentityHash` at `user_version == 2`).
-     * `PRAGMA foreign_key_list(...)` MUST confirm the exact 6 `ON UPDATE NO ACTION ON DELETE CASCADE` foreign keys across `user.db` (`custom_food_portions.custom_food_id -> custom_foods.id`, `food_log_catalog_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.custom_food_id -> custom_foods.id`, `food_log_portions.food_log_id -> food_logs.id`, `daily_goal_timeframe_plans.effective_date_iso -> daily_goals.effective_date_iso`), with zero missing or altered FK rules.
-     * `PRAGMA index_list(...)` and `PRAGMA index_xinfo(...)` MUST confirm all 7 user-created secondary indexes (`origin = 'c'`): `idx_custom_foods_active_favorite` (`unique = 0`), `idx_custom_food_portions_food_sort` (**`unique = 1`**, cols `[('custom_food_id', 0), ('sort_order', 0)]`), `idx_food_logs_active_date` (`unique = 0`), `idx_food_log_catalog_sources_food_id` (`unique = 0`), `idx_food_log_custom_sources_food_id` (`unique = 0`), `idx_weight_logs_active_date` (`unique = 0`), and `idx_ai_usage_engine_time` (`unique = 0`), rejecting any `origin = 'u'` autoindex on secondary columns or mismatched `unique` flags.
-   * **`sqlite_sequence` `AUTOINCREMENT` Watermark Check:** Every row in `sqlite_sequence` MUST satisfy `name IN ('custom_foods', 'custom_food_portions', 'food_logs', 'ai_usage_logs')`, `typeof(seq) = 'integer'`, and `COALESCE(MAX(id), 0) <= seq <= 9000000000000000000` (and every non-empty `AUTOINCREMENT` table MUST have a `sqlite_sequence` entry) — preventing crafted `INT64_MAX` (`9223372036854775807`) sequences from permanently bricking post-restore inserts with `SQLITE_FULL` and preventing stale watermarks from reusing historical IDs.
-   * **Pre-Swap FTS5 Rebuild & Full Domain/Invariant Audit:** On the writable staging copy (`user.db.staging`, *before* closing or replacing live `user.db`), execute FTS5 `'rebuild'` + `'integrity-check'` (`rank = 1`), and verify that all §6.2 per-table domain checks AND all cross-table invariant verification queries (§6.3 provenance, §6.3 `food_log_portions`, and §6.4 goal subtype) return zero rows.
+     * `PRAGMA table_info(...)` MUST confirm exact column set, normalized type affinity (`INTEGER`/`REAL`/`TEXT`), `notnull` flag, `pk` rank, and default values across all 14 base tables + `room_master_table` (`id`, `identity_hash`, with `id = 42` matching `expectedIdentityHash` at `user_version == 3`).
+     * `PRAGMA foreign_key_list(...)` MUST confirm the exact 9 `ON UPDATE NO ACTION ON DELETE CASCADE` foreign keys across `user.db` (`custom_food_portions.custom_food_id -> custom_foods.id`, `food_log_catalog_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.food_log_id -> food_logs.id`, `food_log_custom_sources.custom_food_id -> custom_foods.id`, `food_log_portions.food_log_id -> food_logs.id`, `daily_goal_timeframe_plans.effective_date_iso -> daily_goals.effective_date_iso`, `barcode_product_portions.barcode -> barcode_products.barcode`, `barcode_custom_food_links.barcode -> barcode_products.barcode`, `barcode_custom_food_links.custom_food_id -> custom_foods.id`), with zero missing or altered FK rules.
+     * `PRAGMA index_list(...)` and `PRAGMA index_xinfo(...)` MUST confirm all 10 user-created secondary indexes (`origin = 'c'`): `idx_custom_foods_active_favorite` (`unique = 0`), `idx_custom_food_portions_food_sort` (**`unique = 1`**, cols `[('custom_food_id', 0), ('sort_order', 0)]`), `idx_food_logs_active_date` (`unique = 0`), `idx_food_log_catalog_sources_food_id` (`unique = 0`), `idx_food_log_custom_sources_food_id` (`unique = 0`), `idx_weight_logs_active_date` (`unique = 0`), `idx_ai_usage_engine_time` (`unique = 0`), `idx_barcode_products_last_scanned` (`unique = 0`, cols `[('last_scanned_at', 1), ('barcode', 0)]`), `idx_barcode_product_portions_barcode_sort` (**`unique = 1`**, cols `[('barcode', 0), ('sort_order', 0)]`), and `idx_barcode_custom_food_links_food_id` (`unique = 0`, cols `[('custom_food_id', 0), ('barcode', 0)]`), rejecting any `origin = 'u'` autoindex on secondary columns or mismatched `unique` flags.
+   * **`sqlite_sequence` `AUTOINCREMENT` Watermark Check:** Every row in `sqlite_sequence` MUST satisfy `name IN ('custom_foods', 'custom_food_portions', 'food_logs', 'ai_usage_logs', 'barcode_product_portions')`, `typeof(seq) = 'integer'`, and `COALESCE(MAX(id), 0) <= seq <= 9000000000000000000` (and every non-empty `AUTOINCREMENT` table MUST have a `sqlite_sequence` entry) — preventing crafted `INT64_MAX` (`9223372036854775807`) sequences from permanently bricking post-restore inserts with `SQLITE_FULL` and preventing stale watermarks from reusing historical IDs.
+   * **Pre-Swap FTS5 Rebuild & Full Domain/Invariant Audit:** On the writable staging copy (`user.db.staging`, *before* closing or replacing live `user.db`), execute FTS5 `'rebuild'` + `'integrity-check'` (`rank = 1`), and verify that all §6.2 per-table domain checks AND all cross-table invariant verification queries (§6.3 provenance, §6.3 `food_log_portions`, §6.4 goal subtype, §6.5 `barcode_products` UPC-A/EAN-13 equivalence, §6.5 `barcode_product_portions`, and §6.5 `barcode_custom_food_links`) return zero rows.
 
 ---
 
@@ -876,6 +1130,9 @@ A relation schema $R$ is in **Third Normal Form (3NF)** with respect to function
 | `user.db` | `daily_goal_timeframe_plans` | `{effective_date_iso}` | `effective_date_iso -> {target_weight_change_kg, timeframe_weeks}` | Pass | Pass | Pass | Pass |
 | `user.db` | `weight_logs` | `{date_iso}` | `date_iso -> {weight_kg, updated_at, deleted_at}` | Pass | Pass | Pass | Pass |
 | `user.db` | `ai_usage_logs` | `{id}` | `id -> {timestamp_epoch_ms, engine, success}` | Pass | Pass | Pass | Pass |
+| `user.db` | `barcode_products` | `{barcode}` | `barcode -> {name, brand, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, source, cached_at, last_scanned_at}` | Pass | Pass | Pass | Pass |
+| `user.db` | `barcode_product_portions` | `{id}`, `{barcode, sort_order}` | `{id} -> all`, `{barcode, sort_order} -> {id, unit_label, grams_per_unit, default_quantity}` | Pass | Pass | Pass | Pass |
+| `user.db` | `barcode_custom_food_links` | `{barcode}` | `barcode -> custom_food_id` | Pass | Pass | Pass | Pass |
 
 *(External-content FTS5 virtual tables `catalog_foods_fts` and `custom_foods_fts` are physical inverted indexes over their backing base tables, not logical base relations.)*
 
@@ -931,13 +1188,36 @@ A relation schema $R$ is in **Third Normal Form (3NF)** with respect to function
          ON p.custom_food_id = cf.id AND p.sort_order = 0;
      ```
 
+4. **`barcode_products` Decomposition -> `barcode_products` + `barcode_product_portions` + `barcode_custom_food_links`:**
+   * **Violations Eliminated:**
+     * *Coupled Optional `NULL`s & Redundant Default Serving Columns:* Storing `default_serving_label`, `default_serving_grams`, or a nullable `custom_food_id` directly on `barcode_products` would either duplicate `sort_order = 0` in `barcode_product_portions` or carry an optional `0..1` promotion pointer across unlinked cache rows. Separating `barcode_product_portions` (matching `custom_food_portions`) and `barcode_custom_food_links` (matching `food_log_custom_sources`) keeps all three tables free of nullable columns and gives `barcode_products` atomic per-100g cache semantics while allowing multiple variant-packaging barcodes (`0..N`) to link cleanly to a single `custom_foods` entry.
+     * *Snapshot Decoupling from `custom_foods`:* Keeping `barcode_products` distinct from `custom_foods` avoids polluting *My Foods* with transient barcode inspections while ensuring that hard-deleting a `custom_foods` item cascades only the link row in `barcode_custom_food_links` without erasing the local barcode cache.
+   * **Lossless-Join Cache & Active Custom-Food Resolution:**
+     ```sql
+     SELECT
+         bp.*,
+         CASE
+             WHEN cf.id IS NOT NULL AND cf.deleted_at IS NULL THEN cf.id
+             ELSE NULL
+         END AS active_custom_food_id,
+         bpp.unit_label AS cached_default_unit_label,
+         bpp.grams_per_unit AS cached_default_grams_per_unit,
+         bpp.default_quantity AS cached_default_quantity
+     FROM barcode_products bp
+     LEFT JOIN barcode_custom_food_links l ON l.barcode = bp.barcode
+     LEFT JOIN custom_foods cf ON cf.id = l.custom_food_id
+     LEFT JOIN barcode_product_portions bpp
+         ON bpp.barcode = bp.barcode AND bpp.sort_order = 0;
+     ```
+
 ### 8.3 Verified Non-Dependencies (Explicit Counterexamples)
 
 The following attribute groups were audited and proved **not** to be functional dependencies (therefore requiring no decomposition):
 
-* **`(protein_per_100g, carbs_per_100g, fat_per_100g) -/-> kcal_per_100g`** (`catalog_foods`, `custom_foods`) and **`(protein_g, carbs_g, fat_g) -/-> kcal`** (`food_logs`): USDA FoodData Central uses food-specific Atwater factors (not fixed 4/4/9), and energy includes alcohol (~7 kcal/g), organic acids, sugar alcohols, insoluble fiber adjustments, and Nutrition Facts label rounding (e.g., 80-proof vodka and water both have `(0, 0, 0)` macros with `231` vs `0` kcal/100g; Quick Add allows `kcal > 0` with `0` macros).
-* **`(catalog_food_id | custom_food_id, grams) -/-> (food_name, kcal, protein_g, carbs_g, fat_g)`** (`food_logs`): `food_logs` records immutable **point-in-time historical snapshots**. Editing a `custom_foods` entry or updating `catalog.db` legitimately produces different `food_name` and macro values across logs sharing the same source food ID and `grams` (exact relational analogue of `order_items.unit_price_at_purchase`).
-* **`unit_label -/-> grams_per_unit` and vice versa** (`catalog_food_portions`, `custom_food_portions`): Serving weights are food-specific (`'slice'` of bread = `32g` vs `'slice'` of pizza = `95g`; `'cup'` of raw spinach = `30g` vs `'cup'` of cooked rice = `158g`; `100.0g` maps to `'fillet'`, `'bowl'`, `'cup'`, etc.).
+* **`(protein_per_100g, carbs_per_100g, fat_per_100g) -/-> kcal_per_100g`** (`catalog_foods`, `custom_foods`, `barcode_products`) and **`(protein_g, carbs_g, fat_g) -/-> kcal`** (`food_logs`): USDA FoodData Central, Open Food Facts, and packaged Nutrition Facts labels use food-specific Atwater factors (not fixed 4/4/9), and energy includes alcohol (~7 kcal/g), organic acids, sugar alcohols, insoluble fiber adjustments, and regulatory Nutrition Facts rounding (e.g., 80-proof vodka and water both have `(0, 0, 0)` macros with `231` vs `0` kcal/100g; Quick Add allows `kcal > 0` with `0` macros).
+* **`(catalog_food_id | custom_food_id, grams) -/-> (food_name, kcal, protein_g, carbs_g, fat_g)`** (`food_logs`): `food_logs` records immutable **point-in-time historical snapshots**. Editing a `custom_foods` entry, refreshing a `barcode_products` row, or updating `catalog.db` legitimately produces different `food_name` and macro values across logs sharing the same source food ID and `grams` (exact relational analogue of `order_items.unit_price_at_purchase`).
+* **`custom_food_id -/-> barcode_products.(name, brand, kcal_per_100g, ...)`** (`barcode_custom_food_links ⋈ barcode_products`): `barcode_products` stores the independently cached packaging/API snapshot (e.g., Open Food Facts or initial Nutrition Label OCR capture) while `custom_foods` stores the user's independently editable *My Foods* entry; editing `custom_foods` legitimately diverges from the cached barcode row, and multiple variant barcodes may share one `custom_food_id`.
+* **`unit_label -/-> grams_per_unit` and vice versa** (`catalog_food_portions`, `custom_food_portions`, `barcode_product_portions`): Serving weights are food-specific (`'slice'` of bread = `32g` vs `'slice'` of pizza = `95g`; `'cup'` of raw spinach = `30g` vs `'cup'` of cooked rice = `158g`; `100.0g` maps to `'fillet'`, `'bowl'`, `'cup'`, etc.).
 * **`(quantity, unit_label) -/-> grams`** (`food_log_portions ⋈ food_logs`): Historical diary entries record point-in-time snapshots across changing portion definitions, food-specific unit weights, rounded unit conversions (`3 oz` = `85.0g` vs exact `85.049g`), and weightless Quick Adds (`grams = 0.0` with `2 slices`).
 * **`(protein_target_g, carbs_target_g, fat_target_g) -/-> kcal_target`** (`daily_goals`): Targets are independently editable rounded integers; manual mode allows setting `kcal_target >= 1` with `0` macro targets.
-* **Closed-Domain Text Columns & `brand`:** `meal_slot`, `ai_source`, `goal_mode`, `goal_direction`, `engine`, and `brand` are atomic scalar attributes with zero dependent attributes in their tables; extracting single-column lookup tables is neither required by 3NF nor compatible with external-content FTS5 indexing on `brand`.
+* **Closed-Domain Text Columns & `brand`:** `meal_slot`, `ai_source`, `goal_mode`, `goal_direction`, `engine`, `source`, and `brand` are atomic scalar attributes with zero dependent attributes in their tables; extracting single-column lookup tables is neither required by 3NF nor compatible with external-content FTS5 indexing on `brand`.
