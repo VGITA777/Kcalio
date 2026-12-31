@@ -1,7 +1,18 @@
 # Keep rules specific to the full flavor (ML Kit GenAI / Firebase components).
--keep class com.kcalio.app.data.ai.NanoParsedMealResult { *; }
--keep class com.kcalio.app.data.ai.NanoParsedFoodItem { *; }
--keep class * implements com.google.mlkit.genai.schema.guided.GenerableProvider { *; }
+# ML Kit GenAI Prompt API reflects on @Generable fields (names + generic Signatures)
+# and constructors when deserializing structured output from Gemini Nano.
+-keep class com.kcalio.app.data.ai.NanoParsedMealResult {
+    <fields>;
+    <init>(...);
+}
+-keep class com.kcalio.app.data.ai.NanoParsedFoodItem {
+    <fields>;
+    <init>(...);
+}
+# Loaded via java.util.ServiceLoader in mlkit:genai-prompt.
+-keep class * implements com.google.mlkit.genai.schema.guided.GenerableProvider {
+    <init>();
+}
 # firebase-components:16.1.0 (used by mlkit:common) omits <init>() in its consumer rule,
 # causing R8 full mode to strip CommonComponentRegistrar.<init>() and break MlKitContext init.
 -keep class * implements com.google.firebase.components.ComponentRegistrar {

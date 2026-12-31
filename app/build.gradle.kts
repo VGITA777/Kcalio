@@ -77,6 +77,26 @@ android {
         includeInBundle = false
     }
 
+    androidResources {
+        localeFilters += "en"
+    }
+
+    packaging {
+        jniLibs {
+            // Compress .so libraries in directly distributed multi-ABI APKs (GitHub Releases / F-Droid).
+            // Cuts both APK download size and installed storage footprint (only one ABI is extracted).
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "META-INF/*.version",
+                "META-INF/androidx/**",
+                "META-INF/native-image/**",
+            )
+        }
+    }
+
     flavorDimensions += "distribution"
     productFlavors {
         create("foss") {
@@ -109,7 +129,12 @@ android {
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("debug")
             signingConfigs.findByName("release")?.let { signingConfig = it }
+            ndk {
+                // Keep ARM ABIs for real Android 11+ devices; debug builds keep x86/x86_64 for emulators.
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
             optimization {
                 enable = true
             }
@@ -350,7 +375,6 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.compose)
-    implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)

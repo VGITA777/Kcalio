@@ -11,11 +11,47 @@
 #   public *;
 #}
 
--keep class * implements io.ktor.serialization.kotlinx.KotlinxSerializationExtensionProvider { *; }
+-keep class * implements io.ktor.serialization.kotlinx.KotlinxSerializationExtensionProvider {
+    <init>();
+}
 
-# ONNX Runtime Android (1.32.0) uses JNI callbacks into ai.onnxruntime.** classes.
-# (io.github.zxing-cpp:android:3.2.2 bundles its own consumer proguard.txt for zxingcpp.**.)
--keep class ai.onnxruntime.** { *; }
+# Surgical JNI keep rules for ONNX Runtime Android (libonnxruntime4j_jni.so).
+# Replaces package-wide `-keep class ai.onnxruntime.** { *; }` so R8 can shrink,
+# optimize, and obfuscate unused ONNX Runtime Java APIs. Native methods are already
+# preserved by AGP defaults, and telemetry classes by onnxruntime-android's consumer rules.
+-keep class ai.onnxruntime.OrtException {
+    <init>(int, java.lang.String);
+}
+-keep class ai.onnxruntime.ValueInfo
+-keep class ai.onnxruntime.NodeInfo {
+    <init>(java.lang.String, ai.onnxruntime.ValueInfo);
+}
+-keep class ai.onnxruntime.TensorInfo {
+    <init>(long[], java.lang.String[], int);
+}
+-keep class ai.onnxruntime.MapInfo {
+    <init>(int, int, int);
+}
+-keep class ai.onnxruntime.SequenceInfo {
+    <init>(int, int);
+    <init>(int, ai.onnxruntime.MapInfo);
+}
+-keep class ai.onnxruntime.OnnxValue
+-keep class ai.onnxruntime.OnnxTensor {
+    <init>(long, long, ai.onnxruntime.TensorInfo);
+}
+-keep class ai.onnxruntime.OnnxSparseTensor {
+    <init>(long, long, int, ai.onnxruntime.TensorInfo);
+}
+-keep class ai.onnxruntime.OnnxSequence {
+    <init>(long, long, ai.onnxruntime.SequenceInfo);
+}
+-keep class ai.onnxruntime.OnnxMap {
+    <init>(long, long, ai.onnxruntime.MapInfo);
+}
+-keep class ai.onnxruntime.OnnxModelMetadata {
+    <init>(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, long, java.lang.String[]);
+}
 
 -assumenosideeffects class android.util.Log {
     public static int v(...);

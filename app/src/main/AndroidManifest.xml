@@ -30,6 +30,13 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Prevent onnxruntime-android's Microsoft 1DS telemetry provider from eagerly loading
+             libonnxruntime.so on the main thread at cold start and failing with UnsatisfiedLinkError. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
