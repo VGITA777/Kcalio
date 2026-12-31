@@ -271,10 +271,11 @@ jobs:
           FOSS_VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$FOSS_APK_OUTPUT")"
           printf '%s\n' "$FOSS_VERIFY_OUT"
 
-          FULL_CERT_SHA256="$(sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p; T; q' <<< "$FULL_VERIFY_OUT" | tr '[:upper:]' '[:lower:]')"
-          FOSS_CERT_SHA256="$(sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p; T; q' <<< "$FOSS_VERIFY_OUT" | tr '[:upper:]' '[:lower:]')"
+          CERT_SED_EXPR='s/^(V[0-9.]+[[:space:]]+)?Signer([[:space:]]+#1)?([[:space:]]+\([^)]*\))?:?[[:space:]]+certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\4/p; T; q'
+          FULL_CERT_SHA256="$(sed -nE "$CERT_SED_EXPR" <<< "$FULL_VERIFY_OUT" | tr '[:upper:]' '[:lower:]')"
+          FOSS_CERT_SHA256="$(sed -nE "$CERT_SED_EXPR" <<< "$FOSS_VERIFY_OUT" | tr '[:upper:]' '[:lower:]')"
           if [ -z "$FULL_CERT_SHA256" ] || [ -z "$FOSS_CERT_SHA256" ]; then
-            echo "::error::Could not extract Signer #1 certificate SHA-256 digest from apksigner output."
+            echo "::error::Could not extract primary signer certificate SHA-256 digest from apksigner output."
             exit 1
           fi
           if [ "$FULL_CERT_SHA256" != "$FOSS_CERT_SHA256" ]; then
