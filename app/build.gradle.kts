@@ -15,6 +15,7 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -53,6 +54,13 @@ if (missingSigningEntries.isNotEmpty() && (missingSigningEntries.size < 4)) {
         "Incomplete release signing configuration. Missing: ${missingSigningEntries.joinToString(", ")}",
     )
 }
+
+// Opt-in flag for local release testing without a release keystore: -PdebugSignRelease=true.
+// Left false by default so release builds without signing credentials emit clean unsigned APKs.
+val debugSignRelease = providers.gradleProperty("debugSignRelease")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+    .get()
 
 android {
     namespace = "com.kcalio.app"
@@ -129,8 +137,12 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            vcsInfo {
+                // Omit META-INF/version-control-info.textproto for clean, deterministic release APKs.
+                include = false
+            }
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (debugSignRelease) signingConfigs.getByName("debug") else null
             ndk {
                 // Keep ARM ABIs for real Android 11+ devices; debug builds keep x86/x86_64 for emulators.
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -168,6 +180,11 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_21)
     }
+}
+
+tasks.withType<AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
 }
 
 @CacheableTask

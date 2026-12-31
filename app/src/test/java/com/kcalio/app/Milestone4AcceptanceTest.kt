@@ -133,8 +133,35 @@ class Milestone4AcceptanceTest {
         assertTrue(buildGradle.contains("dependenciesInfo"))
         assertTrue(buildGradle.contains("includeInApk = false"))
         assertTrue(buildGradle.contains("includeInBundle = false"))
+        assertTrue(buildGradle.contains("vcsInfo"))
+        assertTrue(buildGradle.contains("include = false"))
+        assertTrue(buildGradle.contains("isPreserveFileTimestamps = false"))
+        assertTrue(buildGradle.contains("isReproducibleFileOrder = true"))
+        assertFalse(
+            "release buildType must not unconditionally sign with debug keystore",
+            buildGradle.contains("signingConfig = signingConfigs.getByName(\"debug\")\n            signingConfigs.findByName(\"release\")") ||
+                buildGradle.contains("signingConfig = signingConfigs.getByName(\"debug\")\r\n            signingConfigs.findByName(\"release\")"),
+        )
         assertTrue(buildGradle.contains("verifyFossDependencies"))
         assertTrue(buildGradle.contains("schemaDirectory("))
+
+        val releaseWorkflow = resolveProjectFile(".github/workflows/release.yml").readText()
+        assertTrue(
+            "release.yml must build with JDK 21 matching JavaVersion.VERSION_21 / JvmTarget.JVM_21",
+            releaseWorkflow.contains("java-version: \"21\""),
+        )
+        assertTrue(
+            "release.yml must pin TZ: UTC for deterministic release builds",
+            releaseWorkflow.contains("TZ: UTC"),
+        )
+        assertTrue(
+            "release.yml must verify META-INF/version-control-info.textproto is absent from release APKs",
+            releaseWorkflow.contains("META-INF/version-control-info.textproto"),
+        )
+        assertTrue(
+            "release.yml must verify full and foss APKs share the same signing certificate SHA-256",
+            releaseWorkflow.contains("FULL_CERT_SHA256") && releaseWorkflow.contains("FOSS_CERT_SHA256"),
+        )
 
         val settingsGradle = resolveProjectFile("settings.gradle.kts").readText()
         assertFalse(

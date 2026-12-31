@@ -27,6 +27,7 @@ jobs:
       version_code: ${{ steps.version.outputs.version_code }}
       has_notes: ${{ steps.changelog.outputs.has_notes }}
       notes_source: ${{ steps.changelog.outputs.notes_source }}
+      signing_cert_sha256: ${{ steps.verify.outputs.signing_cert_sha256 }}
 
     steps:
       - name: Checkout repository
@@ -180,12 +181,12 @@ jobs:
             fi
           fi
 
-      - name: Set up JDK 25
+      - name: Set up JDK 21
         if: steps.version.outputs.should_build == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: "21"
 
       - name: Set up Gradle
         if: steps.version.outputs.should_build == 'true'
@@ -218,22 +219,28 @@ jobs:
       - name: Build signed release APKs (FOSS and Full)
         if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         env:
+          TZ: UTC
+          LC_ALL: C.UTF-8
+          LANG: C.UTF-8
           RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleFossRelease :app:assembleFullRelease -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" --stacktrace
+          ./gradlew :app:assembleFossRelease :app:assembleFullRelease --no-build-cache -Dorg.gradle.jvmargs="-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8" --stacktrace
 
       - name: Clean up keystore
         if: always() && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Verify signatures, inspect FOSS APK, and prepare release assets
+        id: verify
         if: (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && steps.version.outputs.should_build == 'true'
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
           FULL_APK_OUTPUT="app/build/outputs/apk/full/release/app-full-release.apk"
           FOSS_APK_OUTPUT="app/build/outputs/apk/foss/release/app-foss-release.apk"
@@ -250,14 +257,40 @@ jobs:
             echo "::error::apksigner not found under $SDK_ROOT/build-tools"
             exit 1
           fi
-          "$APKSIGNER" verify --verbose --print-certs "$FULL_APK_OUTPUT"
-          "$APKSIGNER" verify --verbose --print-certs "$FOSS_APK_OUTPUT"
+          FULL_VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$FULL_APK_OUTPUT")"
+          printf '%s\n' "$FULL_VERIFY_OUT"
+          FOSS_VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$FOSS_APK_OUTPUT")"
+          printf '%s\n' "$FOSS_VERIFY_OUT"
+
+          FULL_CERT_SHA256="$(printf '%s\n' "$FULL_VERIFY_OUT" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          FOSS_CERT_SHA256="$(printf '%s\n' "$FOSS_VERIFY_OUT" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$FULL_CERT_SHA256" ] || [ -z "$FOSS_CERT_SHA256" ]; then
+            echo "::error::Could not extract Signer #1 certificate SHA-256 digest from apksigner output."
+            exit 1
+          fi
+          if [ "$FULL_CERT_SHA256" != "$FOSS_CERT_SHA256" ]; then
+            echo "::error::Signing certificate mismatch between full ($FULL_CERT_SHA256) and foss ($FOSS_CERT_SHA256) APKs!"
+            exit 1
+          fi
+          echo "signing_cert_sha256=$FOSS_CERT_SHA256" >> "$GITHUB_OUTPUT"
+          echo "Verified matching release signing certificate SHA-256: $FOSS_CERT_SHA256"
 
           AAPT2="$(find "$SDK_ROOT/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$AAPT2" ]; then
             echo "::error::aapt2 not found under $SDK_ROOT/build-tools"
             exit 1
           fi
+
+          for apk in "$FULL_APK_OUTPUT" "$FOSS_APK_OUTPUT"; do
+            BADGING="$("$AAPT2" dump badging "$apk")"
+            PKG_LINE="$(printf '%s\n' "$BADGING" | grep '^package: ' | head -n 1)"
+            if ! printf '%s' "$PKG_LINE" | grep -Fq "name='com.kcalio.app'" || \
+               ! printf '%s' "$PKG_LINE" | grep -Fq "versionCode='${EXPECTED_VERSION_CODE}'" || \
+               ! printf '%s' "$PKG_LINE" | grep -Fq "versionName='${EXPECTED_VERSION_NAME}'"; then
+              echo "::error::Unexpected package metadata in $apk: $PKG_LINE (expected com.kcalio.app / $EXPECTED_VERSION_CODE / $EXPECTED_VERSION_NAME)"
+              exit 1
+            fi
+          done
 
           MANIFEST_DUMP="$("$AAPT2" dump xmltree "$FOSS_APK_OUTPUT" --file AndroidManifest.xml)"
           if printf '%s' "$MANIFEST_DUMP" | grep -Eiq 'mlkit|MlKitInitProvider|aicore|com\.google\.android\.gms|com\.google\.android\.datatransport|com\.google\.firebase'; then
@@ -266,12 +299,23 @@ jobs:
             exit 1
           fi
 
-          python3 - "$FOSS_APK_OUTPUT" <<'PY_EOF'
+          python3 - "$FOSS_APK_OUTPUT" "$FULL_APK_OUTPUT" <<'PY_EOF'
           import struct
           import sys
           import zipfile
 
           apk_path = sys.argv[1]
+          full_apk_path = sys.argv[2]
+
+          # Verify vcsInfo (META-INF/version-control-info.textproto) is absent from both release APKs
+          for path in (apk_path, full_apk_path):
+              with zipfile.ZipFile(path, "r") as zf:
+                  if "META-INF/version-control-info.textproto" in zf.namelist():
+                      raise SystemExit(
+                          f"Release APK {path} contains META-INF/version-control-info.textproto (vcsInfo.include must be false)!"
+                      )
+          print("Verified META-INF/version-control-info.textproto absent from both FOSS and Full release APKs.")
+
           with open(apk_path, "rb") as f:
               data = f.read()
 
@@ -385,6 +429,15 @@ jobs:
           (cd "$ASSETS_DIR" && sha256sum "$FULL_APK_NAME" > "${FULL_APK_NAME}.sha256" && sha256sum "$FOSS_APK_NAME" > "${FOSS_APK_NAME}.sha256")
           cat "$ASSETS_DIR/${FULL_APK_NAME}.sha256"
           cat "$ASSETS_DIR/${FOSS_APK_NAME}.sha256"
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            {
+              echo "### Manual build verification (${RELEASE_TAG})"
+              echo "- Signing Cert SHA-256: \`${FOSS_CERT_SHA256}\`"
+              echo "- Full SHA-256: \`$(cat "$ASSETS_DIR/${FULL_APK_NAME}.sha256")\`"
+              echo "- FOSS SHA-256: \`$(cat "$ASSETS_DIR/${FOSS_APK_NAME}.sha256")\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Extract release notes from CHANGELOG.md
         id: changelog
@@ -827,6 +880,7 @@ jobs:
           VERSION_CODE: ${{ needs.build.outputs.version_code }}
           HAS_NOTES: ${{ needs.build.outputs.has_notes }}
           NOTES_SOURCE: ${{ needs.build.outputs.notes_source }}
+          SIGNING_CERT_SHA256: ${{ needs.build.outputs.signing_cert_sha256 }}
         run: |
           BUNDLE_DIR="$RUNNER_TEMP/publish-bundle"
           FULL_APK_PATH="$BUNDLE_DIR/Kcalio-${RELEASE_TAG}.apk"
@@ -873,6 +927,7 @@ jobs:
             echo "- Tag: \`${RELEASE_TAG}\`"
             echo "- Version: \`${VERSION_NAME}\` (\`versionCode=${VERSION_CODE}\`)"
             echo "- Notes source: \`${SUMMARY_NOTES_SOURCE}\`"
+            echo "- Signing Cert SHA-256: \`${SIGNING_CERT_SHA256}\`"
             echo "- Full SHA-256: \`$(cat "$FULL_SHA_PATH")\`"
             echo "- FOSS SHA-256: \`$(cat "$FOSS_SHA_PATH")\`"
           } >> "$GITHUB_STEP_SUMMARY"
