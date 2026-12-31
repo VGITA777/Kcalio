@@ -60,7 +60,7 @@ Kcalio bundles three variable/static font files under `app/src/main/res/font/`:
 | `app/src/main/res/font/google_sans_code.ttf` | Google Sans Code | [SIL Open Font License 1.1 (SIL OFL 1.1)](https://openfontlicense.org/) |
 | `app/src/main/res/font/google_sans_flex.ttf` | Google Sans Flex | [SIL Open Font License 1.1 (SIL OFL 1.1)](https://openfontlicense.org/) |
 
-All bundled font files are open-source fonts licensed under the SIL Open Font License, Version 1.1, compatible with F-Droid and IzzyOnDroid distribution.
+All bundled font files are open-source fonts licensed under the SIL Open Font License, Version 1.1.
 
 ---
 

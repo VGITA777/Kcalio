@@ -18,7 +18,7 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 ### Added
 - Added support for more AI providers when estimating meals, including **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **Ollama (Local)**, and custom servers.
 - Added separate encrypted API key storage for each AI provider so switching providers keeps your saved keys intact.
-- Added a fully open-source edition of Kcalio without Google AI components for F-Droid and privacy-focused installs.
+- Added a fully open-source edition of Kcalio without Google AI components for privacy-focused installs.
 - Added a **Scanner** for packaged food barcodes with manual entry, recent scans, optional Open Food Facts lookups, and offline caching.
 - Added an offline **Nutrition label** scanner with crop and rotate controls, review before saving, and optional **Enhance with AI** when details are missing.
 - Added **Scan barcode** and **Scan nutrition label** shortcuts in **Diary**, **Food catalog**, and custom foods.

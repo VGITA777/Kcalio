@@ -110,7 +110,7 @@ When `.github/workflows/release.yml` builds a release for `versionName` (e.g. `1
 4. **(Optional) Dry-run preview:**
    - In GitHub → **Actions** → **Release APK** → **Run workflow** (`workflow_dispatch`), run a manual build.
    - It builds the signed APK artifact **without publishing a GitHub Release** and renders a **Release notes preview** right in the workflow summary so you can inspect the exact extracted Markdown.
-5. **Publish:** Commit and push to `master`. The workflow runs unit tests, builds and signs the APK, extracts your `CHANGELOG.md` section, and publishes `Kcalio v1.1` automatically.
+5. **Publish:** Commit and push to `master`. The workflow runs unit tests, builds and signs both `full` and `foss` APKs with JDK 21, verifies package metadata and signing certificate parity, extracts your `CHANGELOG.md` section, and publishes `Kcalio v1.1` automatically.
 
 ---
 

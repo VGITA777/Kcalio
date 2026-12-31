@@ -42,7 +42,7 @@ Kcalio ships two distribution flavors sharing `applicationId = "com.kcalio.app"`
 
 | Flavor | Target Distribution | Proprietary Google Dependencies | AI Capabilities |
 | :--- | :--- | :--- | :--- |
-| **`foss`** | F-Droid, IzzyOnDroid, privacy-focused installs | **None** (zero `com.google.mlkit`, `com.google.android.gms`, `com.google.android.datatransport`, or `com.google.firebase`; `DependencyInfoBlock` omitted) | Multi-provider BYOK (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama Local, Custom endpoints) over open-source Ktor + OkHttp |
+| **`foss`** | GitHub Releases (privacy-focused installs) | **None** (zero `com.google.mlkit`, `com.google.android.gms`, `com.google.android.datatransport`, or `com.google.firebase`; `DependencyInfoBlock` omitted) | Multi-provider BYOK (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama Local, Custom endpoints) over open-source Ktor + OkHttp |
 | **`full`** | GitHub Releases (standard Android) | Includes `com.google.mlkit:genai-prompt` & `genai-schema` for Android AICore | All multi-provider BYOK features **plus** optional on-device **Gemini Nano** inference and `Auto` failover |
 
 ---
@@ -77,9 +77,12 @@ cd Kcalio
 # Run unit tests for both flavors
 ./gradlew :app:testFossDebugUnitTest :app:testFullDebugUnitTest
 
-# Build APKs (debug or release)
+# Build APKs (debug or release; release builds are unsigned by default when no keystore is configured)
 ./gradlew :app:assembleFossDebug :app:assembleFullDebug
 ./gradlew :app:assembleFossRelease :app:assembleFullRelease
+
+# Optional: build a locally installable debug-signed release APK without keystore.properties
+./gradlew :app:assembleFossRelease -PdebugSignRelease=true
 ```
 
 ---

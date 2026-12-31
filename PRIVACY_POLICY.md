@@ -18,7 +18,7 @@ Kcalio is an offline-first, open-source Android nutrition and calorie tracking a
 
 ## 1. Overview
 
-Kcalio is distributed in two build flavors sharing `com.kcalio.app`: **`foss`** (100% open-source build for F-Droid and IzzyOnDroid, omitting Google ML Kit, GMS, Firebase, DataTransport, and on-device Gemini Nano) and **`full`** (includes optional on-device Gemini Nano via ML Kit GenAI Prompt API).
+Kcalio is distributed in two build flavors sharing `com.kcalio.app`: **`foss`** (100% open-source build omitting Google ML Kit, GMS, Firebase, DataTransport, and on-device Gemini Nano) and **`full`** (includes optional on-device Gemini Nano via ML Kit GenAI Prompt API).
 
 Data leaves your device **only** in the following circumstances:
 1. You explicitly choose to use the optional **Cloud BYOK (Bring Your Own Key)** or self-hosted **AI meal estimation** feature (or tap **Test connection** in Settings), which sends requests directly from your device to the AI provider or local endpoint you select (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, Ollama Local, or a Custom endpoint);
