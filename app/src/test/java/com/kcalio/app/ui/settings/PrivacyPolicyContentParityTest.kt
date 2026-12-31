@@ -77,6 +77,26 @@ class PrivacyPolicyContentParityTest {
             "com.google.android.datatransport.events",
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.CAMERA",
+            "android.hardware.camera",
+            "android.hardware.camera.autofocus",
+            "android:required=\"false\"",
+            "barcode_products",
+            "barcode_product_portions",
+            "barcode_custom_food_links",
+            "barcode_online_lookup_enabled",
+            "world.openfoodfacts.org",
+            "ODbL 1.0",
+            "ch_PP-OCRv5_det_mobile.onnx",
+            "latin_PP-OCRv5_rec_mobile.onnx",
+            "filesDir/ocr_models/ppocr_v5_latin/",
+            "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+            "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a",
+            "com.microsoft.onnxruntime:onnxruntime-android",
+            "BARCODE",
+            "LABEL_OCR",
+            "OPEN_FOOD_FACTS",
+            "USER_MANUAL",
             "com.google.android.apps.aicore.service.BIND_SERVICE",
             "com.google.android.aicore",
             "com.kcalio.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
@@ -150,10 +170,23 @@ class PrivacyPolicyContentParityTest {
             documentedPermissions,
             manifestPermissions,
         )
+        assertTrue(
+            "Expected android.permission.CAMERA in AndroidManifest.xml",
+            "android.permission.CAMERA" in manifestPermissions,
+        )
+        assertTrue(
+            "Expected optional android.hardware.camera feature in AndroidManifest.xml",
+            Regex("""<uses-feature\s+android:name="android\.hardware\.camera"\s+android:required="false"\s*/>""")
+                .containsMatchIn(manifest),
+        )
+        assertTrue(
+            "Expected optional android.hardware.camera.autofocus feature in AndroidManifest.xml",
+            Regex("""<uses-feature\s+android:name="android\.hardware\.camera\.autofocus"\s+android:required="false"\s*/>""")
+                .containsMatchIn(manifest),
+        )
 
         // Forbidden permissions documented in Section 6 must never appear in AndroidManifest.xml
         val neverRequestedPermissions = listOf(
-            "CAMERA",
             "READ_EXTERNAL_STORAGE",
             "WRITE_EXTERNAL_STORAGE",
             "READ_MEDIA_IMAGES",

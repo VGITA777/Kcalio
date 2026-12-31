@@ -61,3 +61,25 @@ Kcalio bundles three variable/static font files under `app/src/main/res/font/`:
 | `app/src/main/res/font/google_sans_flex.ttf` | Google Sans Flex | [SIL Open Font License 1.1 (SIL OFL 1.1)](https://openfontlicense.org/) |
 
 All bundled font files are open-source fonts licensed under the SIL Open Font License, Version 1.1, compatible with F-Droid and IzzyOnDroid distribution.
+
+---
+
+## 5. Online Barcode Lookup Dataset
+
+### 5.1 Open Food Facts (`world.openfoodfacts.org`)
+- **Usage in Kcalio:** Optional online barcode lookup (`OpenFoodFactsClient`, API v2, enabled by default and toggleable in **Settings → Barcode & label scanner**; responses cached locally in `user.db`). Not bundled inside the APK.
+- **Database License:** [Open Database License (ODbL) v1.0](https://opendatacommons.org/licenses/odbl/1-0/) (with database contents under [Database Contents License (DbCL) v1.0](https://opendatacommons.org/licenses/dbcl/1-0/))
+- **Attribution:** Product nutrition data is contributed by [Open Food Facts](https://world.openfoodfacts.org/) contributors.
+
+---
+
+## 6. Barcode Scanning, Camera & On-Device OCR Libraries
+
+Kcalio's barcode scanner and on-device nutrition label OCR pipeline use 100% open-source libraries shared across both `foss` and `full` distribution flavors:
+
+| Component | Artifact / Upstream Source | License |
+| :--- | :--- | :--- |
+| **Jetpack CameraX** | `androidx.camera:camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-compose` (`1.7.0`) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| **ZXing-C++** | `io.github.zxing-cpp:android:3.2.2` | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| **ONNX Runtime Android** | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` | [MIT License](https://opensource.org/licenses/MIT) |
+| **RapidOCR / PaddleOCR PP-OCRv5 Mobile Latin ONNX Models** | Optional user-triggered download (`ch_PP-OCRv5_det_mobile.onnx` SHA-256 `4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae`, `latin_PP-OCRv5_rec_mobile.onnx` SHA-256 `b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a`) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |

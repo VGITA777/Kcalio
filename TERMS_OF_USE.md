@@ -11,7 +11,7 @@
 Kcalio is a free, open-source personal nutrition diary. Please understand these key boundaries before relying on calorie targets, catalog data, or AI estimates:
 
 - **Not medical advice:** Kcalio is not a medical device and never replaces a physician, registered dietitian, or clinical care.
-- **Estimates & AI require your review:** Catalog values, Mifflin-St Jeor formulas, and AI meal estimates are rough approximations—always verify before logging.
+- **Estimates, barcodes & OCR require your review:** Catalog values, Open Food Facts crowd-sourced entries, Nutrition Label OCR readings, Mifflin-St Jeor formulas, and AI meal estimates are approximations—always verify against packaging before logging.
 - **Use at your own risk — no liability:** You assume full risk for dietary and health decisions. To the maximum extent permitted by law, the developer is not liable for health issues, data loss, or API fees.
 
 ---
@@ -50,7 +50,17 @@ Nutrition values and estimates in Kcalio are approximations and may contain erro
 - AI models can misidentify dishes, miss hidden ingredients (such as cooking oils, sauces, dressings, or sugars), misjudge portion weights from text or photos, or generate inaccurate calorie and macronutrient values.
 - Kcalio never logs AI outputs automatically: every result opens in an editable **Review & Confirm** sheet. You are solely responsible for reviewing, correcting, or discarding any AI estimate before logging or relying on it.
 
-### 3.3 Goal Formulas & Weight Trends
+### 3.3 Barcode Scanning & Open Food Facts Crowd-Sourced Data
+- Optional online barcode lookup queries [Open Food Facts](https://world.openfoodfacts.org/) (`world.openfoodfacts.org`, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)), a **crowd-sourced**, community-maintained food database.
+- Because Open Food Facts records are contributed and edited by volunteers worldwide, product entries may be incomplete, outdated, misentered, vary across regional SKUs or manufacturer reformulations, or contain mismatched serving weights and per-100g values.
+- You must verify scanned product names, serving sizes, calories, and macronutrients against the physical nutrition label on your food packaging before logging or saving to My Foods.
+
+### 3.4 On-Device Nutrition Label OCR (Mandatory User Review)
+- On-device **Nutrition Label OCR** (powered by ONNX Runtime using the optional Apache-2.0 PP-OCRv5 Mobile Latin model pack `ch_PP-OCRv5_det_mobile.onnx` + `latin_PP-OCRv5_rec_mobile.onnx`, plus optional AI label enhancement) attempts to read nutrition facts panels from camera captures or selected photos.
+- Optical character recognition can misread curved or glossy packaging, shadows, glare, small print, decimal points, fractions, serving units, or dual-column tables (`per serving` vs. `per 100g`).
+- Kcalio never saves or logs Nutrition Label OCR results automatically: **mandatory user review** is required in the editable review sheet before saving a food to My Foods or logging it to your diary. You are solely responsible for checking and correcting every parsed field before confirming.
+
+### 3.5 Goal Formulas & Weight Trends
 - Calculated BMR, TDEE, daily calorie and macro targets, 7-day rolling weight averages, streaks, and projected finish dates are simplified mathematical projections based on self-entered data.
 - Individual metabolism, body composition, hydration, and health factors vary widely. Kcalio does not guarantee any weight loss, weight gain, body-composition change, or health outcome.
 
@@ -68,7 +78,7 @@ Nutrition values and estimates in Kcalio are approximations and may contain erro
 
 Consistent with Sections 15–17 of the [GNU General Public License v3.0](https://github.com/VGITA777/Kcalio/blob/master/LICENSE), Kcalio is provided **"AS IS"** and **"AS AVAILABLE"**, without warranty of any kind, whether express, implied, or statutory, including without limitation implied warranties of merchantability, fitness for a particular purpose, accuracy, reliability, uninterrupted availability, or non-infringement.
 
-The developer makes no guarantee that Kcalio will be free of bugs or calculation defects, remain compatible with every Android device or OS update, or continue working with third-party APIs, self-hosted endpoints, or system services (such as Google Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama, or Android AICore in the `full` build).
+The developer makes no guarantee that Kcalio will be free of bugs or calculation defects, remain compatible with every Android device or OS update, or continue working with third-party APIs, external food databases, self-hosted endpoints, or system services (such as Open Food Facts, upstream RapidOCR PP-OCRv5 model hosts, Google Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama, or Android AICore in the `full` build).
 
 ---
 
@@ -76,7 +86,8 @@ The developer makes no guarantee that Kcalio will be free of bugs or calculation
 
 - **Multi-Provider BYOK (Bring Your Own Key) & Local Endpoints:** If you choose to supply an API key or configure a local/custom endpoint, Kcalio sends meal estimation requests directly from your device using pure open-source Ktor and OkHttp (with HTTP redirects disabled) to your selected provider—such as Google's Gemini API (`generativelanguage.googleapis.com`), OpenAI (`api.openai.com/v1`), Anthropic (`api.anthropic.com`), OpenRouter (`openrouter.ai/api/v1`), Groq (`api.groq.com/openai/v1`), Ollama (Local), or a Custom endpoint. API keys are stored per provider in `keysByProvider` inside `encrypted_api_key.pb`. Remote endpoints must use `https://`; cleartext `http://` is permitted solely for verified local or private LAN hosts when **Allow local HTTP** is enabled (`network_security_config.xml` paired with fail-closed endpoint and socket validation). You are solely responsible for safeguarding your API keys, securing any local/custom server you operate, complying with your chosen provider's terms (including Google's [Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/terms), [Google Privacy Policy](https://policies.google.com/privacy), [OpenAI Terms of Use](https://openai.com/policies/terms-of-use), [Anthropic Commercial/Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [OpenRouter Terms of Service](https://openrouter.ai/terms), and [Groq Terms of Use](https://groq.com/terms-of-use)), and paying any usage fees, billing charges, or quota overages incurred on your provider accounts.
 - **On-device Gemini Nano & Android AICore (`full` build only):** In the `full` build flavor, optional on-device AI inference depends on Android AICore and Google Play services (`com.google.mlkit:genai-prompt`), which are operated and updated by Google and your device manufacturer under their respective terms. The **`foss`** build flavor excludes ML Kit, GMS, Firebase, and DataTransport entirely and does not support on-device Gemini Nano.
-- **External links:** Kcalio includes optional links to third-party websites (such as GitHub and supported AI provider portals/documentation). The developer does not control and is not responsible for the content, availability, policies, or practices of any external website.
+- **Open Food Facts & Optional OCR Model Pack:** When **Online barcode lookup** is enabled in Settings, barcode queries are sent to [Open Food Facts](https://world.openfoodfacts.org/) (`world.openfoodfacts.org`), whose database is licensed under the [Open Database License (ODbL 1.0)](https://opendatacommons.org/licenses/odbl/1-0/) (see Open Food Facts' [Terms of Use](https://world.openfoodfacts.org/terms-of-use)). Optional one-time downloads of the Apache-2.0 PP-OCRv5 Mobile Latin ONNX models (`ch_PP-OCRv5_det_mobile.onnx` and `latin_PP-OCRv5_rec_mobile.onnx`) are fetched over HTTPS from RapidOCR's upstream ModelScope release (with fallback to a pinned Hugging Face mirror) and verified by SHA-256 checksum.
+- **External links:** Kcalio includes optional links to third-party websites (such as GitHub, Open Food Facts, and supported AI provider portals/documentation). The developer does not control and is not responsible for the content, availability, policies, or practices of any external website.
 
 ---
 
