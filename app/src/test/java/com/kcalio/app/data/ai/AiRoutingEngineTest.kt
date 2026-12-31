@@ -9,12 +9,16 @@ import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.domain.model.AiEstimateOutcome
 import com.kcalio.app.domain.model.AiFallbackReason
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
+import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.NanoFeatureStatus
-import com.google.mlkit.genai.common.GenAiException
+import com.kcalio.app.domain.model.ParsedFoodItem
+import com.kcalio.app.domain.model.ParsedMealResult
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.network.sockets.ConnectTimeoutException
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -159,7 +164,6 @@ class AiRoutingEngineTest {
 
     @Test
     fun imagePreprocessorErrorsAndCancellation_behaveProperlyAcrossCloudAndNanoPaths() = runBlocking {
-        // 1. AUTO cloud imagePreprocessor error -> Failure without cloud/nano/usage calls
         val cloudErrorHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -178,7 +182,6 @@ class AiRoutingEngineTest {
             cloudErrorHarness.close()
         }
 
-        // 2. AUTO cloud imagePreprocessor CancellationException -> rethrows
         val cloudCancelHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -190,13 +193,11 @@ class AiRoutingEngineTest {
                 cloudCancelHarness.engine.estimateMeal("Lunch", imageUri = "content://photo/cancel")
                 fail("Expected CancellationException to propagate")
             } catch (_: CancellationException) {
-                // Expected
             }
         } finally {
             cloudCancelHarness.close()
         }
 
-        // 3. BYOK_ONLY cloud imagePreprocessor error -> Failure without cloud/usage calls
         val byokErrorHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -213,7 +214,6 @@ class AiRoutingEngineTest {
             byokErrorHarness.close()
         }
 
-        // 4. Nano imagePreprocessor error in AUTO offline fallback -> preserves fallbackReason
         val nanoErrorHarness = createHarness(
             initialOnline = false,
             initialApiKey = "AIzaValidCloudKey123",
@@ -231,7 +231,6 @@ class AiRoutingEngineTest {
             nanoErrorHarness.close()
         }
 
-        // 5. Nano imagePreprocessor CancellationException -> rethrows
         val nanoCancelHarness = createHarness(
             initialOnline = false,
             initialApiKey = "AIzaValidCloudKey123",
@@ -243,7 +242,6 @@ class AiRoutingEngineTest {
                 nanoCancelHarness.engine.estimateMeal("Lunch", imageUri = "content://photo/cancel")
                 fail("Expected CancellationException to propagate")
             } catch (_: CancellationException) {
-                // Expected
             }
         } finally {
             nanoCancelHarness.close()
@@ -252,7 +250,6 @@ class AiRoutingEngineTest {
 
     @Test
     fun autoMode_offlineAndMissingKey_fallBackToNanoWithoutNetworkCalls() = runBlocking {
-        // 1. Offline -> OFFLINE
         val offlineHarness = createHarness(
             initialOnline = false,
             initialApiKey = "AIzaValidCloudKey123",
@@ -276,7 +273,6 @@ class AiRoutingEngineTest {
             offlineHarness.close()
         }
 
-        // 2. Online + missing key -> MISSING_API_KEY
         val missingKeyHarness = createHarness(
             initialOnline = true,
             initialApiKey = null,
@@ -299,9 +295,10 @@ class AiRoutingEngineTest {
     }
 
     @Test
-    fun autoMode_transientCloudErrors_429_5xx_andTimeoutOrIo_fallBackToNano() = runBlocking {
+    fun autoMode_transientCloudErrors_429_5xx_529_andTimeoutOrIo_fallBackToNano() = runBlocking {
         data class CloudFailureCase(
             val label: String,
+            val preset: AiProviderPreset,
             val expectedReason: AiFallbackReason,
             val responder: suspend io.ktor.client.engine.mock.MockRequestHandleScope.() -> io.ktor.client.request.HttpResponseData,
         )
@@ -309,6 +306,7 @@ class AiRoutingEngineTest {
         val cases = listOf(
             CloudFailureCase(
                 label = "HTTP 429",
+                preset = AiProviderPreset.GEMINI,
                 expectedReason = AiFallbackReason.RATE_LIMITED_429,
                 responder = {
                     respond(
@@ -320,6 +318,7 @@ class AiRoutingEngineTest {
             ),
             CloudFailureCase(
                 label = "HTTP 503",
+                preset = AiProviderPreset.GEMINI,
                 expectedReason = AiFallbackReason.SERVER_ERROR_5XX,
                 responder = {
                     respond(
@@ -330,14 +329,28 @@ class AiRoutingEngineTest {
                 },
             ),
             CloudFailureCase(
+                label = "Anthropic HTTP 529",
+                preset = AiProviderPreset.ANTHROPIC,
+                expectedReason = AiFallbackReason.SERVER_ERROR_5XX,
+                responder = {
+                    respond(
+                        content = """{"error":{"type":"overloaded_error","message":"Anthropic overloaded"}}""",
+                        status = HttpStatusCode(529, "Overloaded"),
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                },
+            ),
+            CloudFailureCase(
                 label = "ConnectTimeout",
+                preset = AiProviderPreset.GEMINI,
                 expectedReason = AiFallbackReason.TIMEOUT_OR_NETWORK,
                 responder = {
-                    throw ConnectTimeoutException("Timed out connecting to Gemini")
+                    throw ConnectTimeoutException("Timed out connecting to provider")
                 },
             ),
             CloudFailureCase(
                 label = "IOException",
+                preset = AiProviderPreset.GEMINI,
                 expectedReason = AiFallbackReason.TIMEOUT_OR_NETWORK,
                 responder = {
                     throw IOException("Connection reset by peer")
@@ -352,6 +365,8 @@ class AiRoutingEngineTest {
                 cloudHandler = { case.responder(this) },
             )
             try {
+                harness.preferencesStore.selectProviderPreset(case.preset)
+                harness.apiKeyStore.saveApiKey(case.preset, "AIzaValidCloudKey123")
                 val outcome = harness.engine.estimateMeal("Chicken salad")
                 assertTrue("[${case.label}] Expected Success, got $outcome", outcome is AiEstimateOutcome.Success)
                 val success = outcome as AiEstimateOutcome.Success
@@ -375,7 +390,6 @@ class AiRoutingEngineTest {
 
     @Test
     fun autoMode_nonFallbackCloudErrors_badRequestAndMalformedResponse_doNotCallNano() = runBlocking {
-        // 1. HTTP 400 BadRequest
         val badReqHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -408,7 +422,6 @@ class AiRoutingEngineTest {
             badReqHarness.close()
         }
 
-        // 2. MalformedResponse
         val malformedHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -436,7 +449,6 @@ class AiRoutingEngineTest {
 
     @Test
     fun autoMode_failoverToNano_unavailableAndFailure_preserveFallbackReasonAndUsageCounts() = runBlocking {
-        // 1. 429 -> Nano DOWNLOADABLE (Unavailable) => requiresSettingsAction=true, zero Nano usage recorded
         val unavailableHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -469,7 +481,6 @@ class AiRoutingEngineTest {
             unavailableHarness.close()
         }
 
-        // 2. 503 -> Nano inference Failure => records Nano failure and combines error message
         val failureHarness = createHarness(
             initialOnline = true,
             initialApiKey = "AIzaValidCloudKey123",
@@ -483,10 +494,9 @@ class AiRoutingEngineTest {
         )
         try {
             failureHarness.gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
-            failureHarness.gateway.structuredException = GenAiException(
+            failureHarness.gateway.structuredException = NanoGatewayException(
+                NanoGatewayErrorReason.BUSY,
                 "Nano busy",
-                null,
-                GenAiException.ErrorCode.BUSY,
             )
             val outcome = failureHarness.engine.estimateMeal("Rice bowl")
             assertTrue(outcome is AiEstimateOutcome.Failure)
@@ -530,7 +540,6 @@ class AiRoutingEngineTest {
                 assertEquals(status.value, unauth.statusCode)
                 assertTrue(unauth.canFallbackToNano)
 
-                // Must NOT automatically invoke Nano inference on 401/403
                 assertEquals(0, harness.gateway.structuredCalls.get())
                 assertEquals(0, harness.gateway.textCalls.get())
                 assertEquals(
@@ -542,7 +551,6 @@ class AiRoutingEngineTest {
                     withTimeout(5.seconds) { harness.usageRepository.observeUsage(AiSource.ON_DEVICE_NANO).first() },
                 )
 
-                // Explicit user tap invokes Nano and logs ON_DEVICE_NANO separately
                 val explicitOutcome = harness.engine.estimateWithExplicitNanoFallback("Oatmeal")
                 assertTrue(explicitOutcome is AiEstimateOutcome.Success)
                 val explicitSuccess = explicitOutcome as AiEstimateOutcome.Success
@@ -557,12 +565,10 @@ class AiRoutingEngineTest {
                     withTimeout(5.seconds) { harness.usageRepository.observeUsage(AiSource.ON_DEVICE_NANO).first() },
                 )
 
-                // When Nano is UNAVAILABLE, canFallbackToNano == false
                 harness.gateway.statusToReturn = NanoFeatureStatus.UNAVAILABLE
                 val unauthUnavailable = harness.engine.estimateMeal("Oatmeal") as AiEstimateOutcome.UnauthorizedKeyError
                 assertFalse(unauthUnavailable.canFallbackToNano)
 
-                // When Nano is DOWNLOADABLE, canFallbackToNano == false (not ready for immediate fallback)
                 harness.gateway.statusToReturn = NanoFeatureStatus.DOWNLOADABLE
                 val unauthDownloadable = harness.engine.estimateMeal("Oatmeal") as AiEstimateOutcome.UnauthorizedKeyError
                 assertFalse(unauthDownloadable.canFallbackToNano)
@@ -580,12 +586,10 @@ class AiRoutingEngineTest {
             cloudHandler = { error("Explicit Nano fallback must never call cloud") },
         )
         try {
-            // 1. Blank prompt + null image -> Failure without invoking Nano
             val emptyOutcome = harness.engine.estimateWithExplicitNanoFallback("  ", null)
             assertTrue(emptyOutcome is AiEstimateOutcome.Failure)
             assertEquals(0, harness.gateway.structuredCalls.get())
 
-            // 2. Non-null image -> passes NanoMealImage and closes it cleanly
             harness.gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
             val imageOutcome = harness.engine.estimateWithExplicitNanoFallback("   ", "content://photo/2")
             assertTrue(imageOutcome is AiEstimateOutcome.Success)
@@ -594,8 +598,10 @@ class AiRoutingEngineTest {
             assertEquals(AiFallbackReason.EXPLICIT_USER_AFTER_UNAUTHORIZED, imageSuccess.fallbackReason)
             assertEquals(1, harness.nanoImagesClosed.get())
 
-            // 3. Nano failure -> returns Failure with EXPLICIT_USER_AFTER_UNAUTHORIZED and records Nano failure
-            harness.gateway.structuredException = GenAiException("Busy", null, GenAiException.ErrorCode.BUSY)
+            harness.gateway.structuredException = NanoGatewayException(
+                NanoGatewayErrorReason.BUSY,
+                "Busy",
+            )
             val errorOutcome = harness.engine.estimateWithExplicitNanoFallback("Soup")
             assertTrue(errorOutcome is AiEstimateOutcome.Failure)
             assertEquals(
@@ -632,20 +638,17 @@ class AiRoutingEngineTest {
             harness.preferencesStore.setGoogleSearchGroundingEnabled(true)
             harness.gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
 
-            // 1. Missing key -> Failure requiring Settings, zero Nano calls
             val missingOutcome = harness.engine.estimateMeal("Toast")
             assertTrue(missingOutcome is AiEstimateOutcome.Failure)
             assertTrue((missingOutcome as AiEstimateOutcome.Failure).requiresSettingsAction)
             assertEquals(0, harness.gateway.structuredCalls.get())
 
-            // 2. Offline with key -> Failure without Nano
-            harness.apiKeyStore.saveApiKey("AIzaKey12345")
+            harness.apiKeyStore.saveApiKey(AiProviderPreset.GEMINI, "AIzaKey12345")
             val offlineOutcome = harness.engine.estimateMeal("Toast")
             assertTrue(offlineOutcome is AiEstimateOutcome.Failure)
             assertEquals(0, harness.gateway.structuredCalls.get())
             assertEquals(0, harness.cloudRequestCount.get())
 
-            // 3. Online + Success -> CLOUD_BYOK with modelId and groundingUsed
             harness.networkMonitor.setOnline(true)
             val successOutcome = harness.engine.estimateMeal("Steak")
             assertTrue(successOutcome is AiEstimateOutcome.Success)
@@ -655,7 +658,6 @@ class AiRoutingEngineTest {
             assertTrue(success.groundingUsed)
             assertNull(success.fallbackReason)
 
-            // 4. Online + 429 -> Failure (never falls back to Nano)
             responder = {
                 respond(
                     content = """{"error":{"code":429,"message":"Too many requests"}}""",
@@ -668,7 +670,6 @@ class AiRoutingEngineTest {
             assertFalse((rateLimited as AiEstimateOutcome.Failure).requiresSettingsAction)
             assertTrue(rateLimited.suggestManualEntry)
 
-            // 5. Online + 5xx -> Failure (never falls back to Nano)
             responder = {
                 respond(
                     content = """{"error":{"code":500,"message":"Internal error"}}""",
@@ -679,12 +680,10 @@ class AiRoutingEngineTest {
             val serverError = harness.engine.estimateMeal("Steak")
             assertTrue(serverError is AiEstimateOutcome.Failure)
 
-            // 6. Online + Network IOException -> Failure (never falls back to Nano)
             responder = { throw IOException("Socket closed") }
             val networkError = harness.engine.estimateMeal("Steak")
             assertTrue(networkError is AiEstimateOutcome.Failure)
 
-            // 7. Online + 401 -> UnauthorizedKeyError with canFallbackToNano = false
             responder = {
                 respond(
                     content = """{"error":{"code":401,"message":"Invalid API key"}}""",
@@ -720,7 +719,6 @@ class AiRoutingEngineTest {
         try {
             harness.preferencesStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
 
-            // 1. AVAILABLE -> runs Nano cleanly
             harness.gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
             val successOutcome = harness.engine.estimateMeal("Grilled salmon")
             assertTrue(successOutcome is AiEstimateOutcome.Success)
@@ -728,27 +726,26 @@ class AiRoutingEngineTest {
             assertNull(successOutcome.fallbackReason)
             assertEquals(0, harness.cloudRequestCount.get())
 
-            // 2. UNAVAILABLE -> degrades to Failure(suggestManualEntry = true) without logging failed inference
             harness.gateway.statusToReturn = NanoFeatureStatus.UNAVAILABLE
             val unavailableOutcome = harness.engine.estimateMeal("Grilled salmon") as AiEstimateOutcome.Failure
             assertTrue(unavailableOutcome.suggestManualEntry)
             assertFalse(unavailableOutcome.requiresSettingsAction)
 
-            // 3. DOWNLOADABLE -> sets requiresSettingsAction = true without logging failed inference
             harness.gateway.statusToReturn = NanoFeatureStatus.DOWNLOADABLE
             val downloadableOutcome = harness.engine.estimateMeal("Grilled salmon") as AiEstimateOutcome.Failure
             assertTrue(downloadableOutcome.requiresSettingsAction)
             assertTrue(downloadableOutcome.suggestManualEntry)
 
-            // 4. DOWNLOADING -> requiresSettingsAction = false, suggestManualEntry = true, no failed usage log
             harness.gateway.statusToReturn = NanoFeatureStatus.DOWNLOADING
             val downloadingOutcome = harness.engine.estimateMeal("Grilled salmon") as AiEstimateOutcome.Failure
             assertFalse(downloadingOutcome.requiresSettingsAction)
             assertTrue(downloadingOutcome.suggestManualEntry)
 
-            // 5. AVAILABLE + inference Failure -> logs ON_DEVICE_NANO failure
             harness.gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
-            harness.gateway.structuredException = GenAiException("Quota hit", null, GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED)
+            harness.gateway.structuredException = NanoGatewayException(
+                NanoGatewayErrorReason.BATTERY_QUOTA_EXCEEDED,
+                "Quota hit",
+            )
             val failureOutcome = harness.engine.estimateMeal("Grilled salmon") as AiEstimateOutcome.Failure
             assertTrue(failureOutcome.suggestManualEntry)
             assertFalse(failureOutcome.requiresSettingsAction)
@@ -795,6 +792,141 @@ class AiRoutingEngineTest {
         }
     }
 
+    @Test
+    fun fossFlavor_normalizesAutoToByokOnly_andNanoOnlyToDisabled_withoutTouchingNano() = runBlocking {
+        var nextStatus = HttpStatusCode.TooManyRequests
+        val harness = createHarness(
+            initialOnline = true,
+            initialApiKey = "AIzaFossKey123",
+            onDeviceNanoSupported = false,
+            cloudHandler = {
+                respond(
+                    content = """{"error":{"code":${nextStatus.value},"message":"Cloud error ${nextStatus.value}"}}""",
+                    status = nextStatus,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        try {
+            // 1. AUTO in FOSS normalizes to BYOK_ONLY: 429, 503, 401 never touch Nano
+            harness.preferencesStore.setAiRoutingMode(AiRoutingMode.AUTO)
+            harness.gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
+
+            nextStatus = HttpStatusCode.TooManyRequests
+            val rateLimited = harness.engine.estimateMeal("Salad")
+            assertTrue(rateLimited is AiEstimateOutcome.Failure)
+            assertNull((rateLimited as AiEstimateOutcome.Failure).fallbackReason)
+
+            nextStatus = HttpStatusCode.ServiceUnavailable
+            val serverErr = harness.engine.estimateMeal("Salad")
+            assertTrue(serverErr is AiEstimateOutcome.Failure)
+            assertNull((serverErr as AiEstimateOutcome.Failure).fallbackReason)
+
+            nextStatus = HttpStatusCode.Unauthorized
+            val unauth = harness.engine.estimateMeal("Salad")
+            assertTrue(unauth is AiEstimateOutcome.UnauthorizedKeyError)
+            assertFalse((unauth as AiEstimateOutcome.UnauthorizedKeyError).canFallbackToNano)
+
+            // 2. Explicit Nano fallback in FOSS returns Failure without calling gateway
+            val explicit = harness.engine.estimateWithExplicitNanoFallback("Salad")
+            assertTrue(explicit is AiEstimateOutcome.Failure)
+
+            // 3. NANO_ONLY in FOSS normalizes to Disabled
+            harness.preferencesStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+            val nanoOnlyInFoss = harness.engine.estimateMeal("Salad")
+            assertTrue(nanoOnlyInFoss is AiEstimateOutcome.Disabled)
+
+            assertEquals(0, harness.gateway.structuredCalls.get())
+            assertEquals(0, harness.gateway.textCalls.get())
+            assertEquals(0, withTimeout(5.seconds) { harness.usageRepository.observeUsage(AiSource.ON_DEVICE_NANO).first().totalCount })
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun keylessLocalAndCustomEndpoints_succeedWithoutApiKeyAndBypassOfflineCheck() = runBlocking {
+        var capturedUrl = ""
+        val harness = createHarness(
+            initialOnline = false, // Device reports offline
+            initialApiKey = null, // No API key configured
+            onDeviceNanoSupported = false,
+            cloudHandler = { request ->
+                capturedUrl = request.url.toString()
+                respond(
+                    content = """{"choices":[{"message":{"content":"{\"items\":[{\"name\":\"Local Tofu\",\"estimatedGrams\":150,\"kcal\":140,\"proteinG\":14,\"carbsG\":4,\"fatG\":8,\"assumptions\":\"local\",\"confidence\":\"HIGH\"}]}"}}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        try {
+            // 1. OLLAMA_LOCAL bypasses offline check and succeeds without API key
+            harness.preferencesStore.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+            harness.preferencesStore.setAiRoutingMode(AiRoutingMode.AUTO)
+            val ollamaRes = harness.engine.estimateMeal("Tofu")
+            assertTrue("Expected Ollama success while offline & keyless, got $ollamaRes", ollamaRes is AiEstimateOutcome.Success)
+            assertEquals("http://127.0.0.1:11434/v1/chat/completions", capturedUrl)
+            assertEquals("Local Tofu", (ollamaRes as AiEstimateOutcome.Success).result.items.single().name)
+
+            // 2. CUSTOM private LAN HTTPS endpoint also bypasses offline check & succeeds without API key
+            harness.preferencesStore.selectProviderPreset(AiProviderPreset.CUSTOM)
+            harness.preferencesStore.updateEndpointConfig(
+                baseUrl = "https://192.168.1.50:8443/v1",
+                allowLocalHttp = false,
+                protocol = AiProviderProtocol.OPENAI_COMPATIBLE,
+            )
+            harness.preferencesStore.setCustomModel("llama3.2-vision:11b")
+            val customRes = harness.engine.estimateMeal("Tofu")
+            assertTrue("Expected Custom private-host success while offline, got $customRes", customRes is AiEstimateOutcome.Success)
+            assertEquals("https://192.168.1.50:8443/v1/chat/completions", capturedUrl)
+
+            // 3. Switching from another preset -> CUSTOM clears baseUrl and fails requiring Settings action without calling network
+            harness.preferencesStore.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+            harness.preferencesStore.selectProviderPreset(AiProviderPreset.CUSTOM)
+            val invalidOutcome = harness.engine.estimateMeal("Tofu")
+            assertTrue(invalidOutcome is AiEstimateOutcome.Failure)
+            assertTrue((invalidOutcome as AiEstimateOutcome.Failure).requiresSettingsAction)
+
+            // 4. Remote cloud preset (OPENAI) with offline=true still fails in BYOK_ONLY (does not bypass)
+            harness.preferencesStore.selectProviderPreset(AiProviderPreset.OPENAI)
+            harness.apiKeyStore.saveApiKey(AiProviderPreset.OPENAI, "sk-openai-123")
+            val remoteOffline = harness.engine.estimateMeal("Tofu")
+            assertTrue(remoteOffline is AiEstimateOutcome.Failure)
+            assertEquals(2, harness.cloudRequestCount.get())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun nonGeminiPreset_disablesGroundingEvenWhenStoredEnabled() = runBlocking {
+        val harness = createHarness(
+            initialOnline = true,
+            initialApiKey = null,
+            cloudHandler = {
+                respond(
+                    content = """{"choices":[{"message":{"content":"{\"items\":[{\"name\":\"Toast\",\"estimatedGrams\":60,\"kcal\":160,\"proteinG\":5,\"carbsG\":30,\"fatG\":2,\"assumptions\":\"1 slice\",\"confidence\":\"HIGH\"}]}"}}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        try {
+            harness.preferencesStore.setGoogleSearchGroundingEnabled(true)
+            harness.preferencesStore.selectProviderPreset(AiProviderPreset.OPENROUTER)
+            harness.apiKeyStore.saveApiKey(AiProviderPreset.OPENROUTER, "sk-or-123")
+
+            val outcome = harness.engine.estimateMeal("Toast")
+            assertTrue(outcome is AiEstimateOutcome.Success)
+            val success = outcome as AiEstimateOutcome.Success
+            assertFalse(success.groundingUsed)
+            assertEquals(AiProviderPreset.OPENROUTER.defaultModelId, success.modelId)
+        } finally {
+            harness.close()
+        }
+    }
+
     private fun readOutgoingBody(content: OutgoingContent): String =
         when (content) {
             is TextContent -> content.text
@@ -823,24 +955,35 @@ class AiRoutingEngineTest {
         }
     }
 
-    private class FakeApiKeyStore(initialKey: String?) : ApiKeyStore {
-        private var key: String? = initialKey
-        private val _status = MutableStateFlow(
-            ApiKeyStatus(
-                isConfigured = !initialKey.isNullOrBlank(),
-                maskedPreview = initialKey?.let { "••••${it.takeLast(4)}" },
-            ),
+    private class FakeApiKeyStore(initialGeminiKey: String?) : ApiKeyStore {
+        private val keys = MutableStateFlow(
+            buildMap {
+                initialGeminiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    put(AiProviderPreset.GEMINI, it)
+                }
+            },
         )
-        override val status: Flow<ApiKeyStatus> = _status
-        override suspend fun getApiKey(): String? = key
-        override suspend fun hasApiKey(): Boolean = !key.isNullOrBlank()
-        override suspend fun saveApiKey(rawKey: String) {
-            key = rawKey.trim()
-            _status.value = ApiKeyStatus(isConfigured = true, maskedPreview = "••••${key!!.takeLast(4)}")
+
+        override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+            keys.map { map ->
+                val value = map[provider]
+                if (value.isNullOrBlank()) {
+                    ApiKeyStatus(isConfigured = false, maskedPreview = null)
+                } else {
+                    ApiKeyStatus(isConfigured = true, maskedPreview = "••••${value.takeLast(4)}")
+                }
+            }
+
+        override suspend fun getApiKey(provider: AiProviderPreset): String? = keys.value[provider]
+
+        override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = !keys.value[provider].isNullOrBlank()
+
+        override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {
+            keys.value = keys.value + (provider to rawKey.trim())
         }
-        override suspend fun clearApiKey() {
-            key = null
-            _status.value = ApiKeyStatus()
+
+        override suspend fun clearApiKey(provider: AiProviderPreset) {
+            keys.value = keys.value - provider
         }
     }
 
@@ -857,12 +1000,12 @@ class AiRoutingEngineTest {
         override suspend fun generateStructuredMeal(
             prompt: String,
             image: NanoMealImage?,
-        ): NanoParsedMealResult {
+        ): ParsedMealResult {
             structuredCalls.incrementAndGet()
             structuredException?.let { throw it }
-            return NanoParsedMealResult(
+            return ParsedMealResult(
                 items = listOf(
-                    NanoParsedFoodItem(
+                    ParsedFoodItem(
                         name = "Nano Meal Estimate",
                         estimatedGrams = 175.0,
                         kcal = 280.0,
@@ -870,7 +1013,7 @@ class AiRoutingEngineTest {
                         carbsG = 28.0,
                         fatG = 9.0,
                         assumptions = "Estimated on-device",
-                        confidence = "MEDIUM",
+                        confidence = ConfidenceLevel.MEDIUM,
                     ),
                 ),
             )
@@ -892,7 +1035,7 @@ class AiRoutingEngineTest {
         val preferencesStore: UserPreferencesStore,
         val gateway: FakeNanoGateway,
         val nanoClient: GeminiNanoClient,
-        val cloudClient: ByokGeminiRestClient,
+        val cloudClient: MultiProviderByokClient,
         val engine: AiRoutingEngine,
         val prefsScope: CoroutineScope,
         val cloudRequestCount: AtomicInteger,
@@ -909,6 +1052,7 @@ class AiRoutingEngineTest {
     private fun createHarness(
         initialOnline: Boolean,
         initialApiKey: String?,
+        onDeviceNanoSupported: Boolean = true,
         cloudHandler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
             io.ktor.client.request.HttpRequestData,
         ) -> io.ktor.client.request.HttpResponseData,
@@ -934,7 +1078,7 @@ class AiRoutingEngineTest {
             ioDispatcher = Dispatchers.IO,
         )
         val cloudRequestCount = AtomicInteger(0)
-        val cloudClient = ByokGeminiRestClient(
+        val cloudClient = MultiProviderByokClient(
             engine = MockEngine { request ->
                 cloudRequestCount.incrementAndGet()
                 cloudHandler(request)
@@ -961,9 +1105,10 @@ class AiRoutingEngineTest {
             userPreferencesStore = prefsStore,
             imagePreprocessor = imagePreprocessor,
             nanoImagePreprocessor = nanoImagePreprocessor,
-            geminiCloudClient = cloudClient,
+            byokAiClient = cloudClient,
             geminiNanoClient = nanoClient,
             aiUsageRepository = usageRepo,
+            onDeviceNanoSupported = onDeviceNanoSupported,
         )
         return TestHarness(
             userDatabase = userDb,

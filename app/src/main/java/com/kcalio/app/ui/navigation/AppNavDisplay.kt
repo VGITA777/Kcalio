@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
+import com.kcalio.app.BuildConfig
 import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.di.AppDependencies
@@ -372,6 +373,7 @@ private fun DiaryRoute(
             weightRepository = dependencies.weightRepository,
             userPreferencesStore = dependencies.userPreferencesStore,
             saveGoalPlanUseCase = dependencies.saveGoalPlanUseCase,
+            onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
         )
     }
     val diaryViewModel: DiaryViewModel = viewModel(factory = factory)
@@ -573,6 +575,7 @@ private fun AiEstimatorRoute(
             estimateMealWithRoutingUseCase = dependencies.estimateMealWithRoutingUseCase,
             geminiNanoClient = geminiNanoClient,
             networkMonitor = networkMonitor,
+            onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
         )
     }
     val aiEstimatorViewModel: AiEstimatorViewModel = viewModel(factory = factory)
@@ -626,7 +629,7 @@ private fun SettingsRoute(
         SettingsViewModel.factory(
             apiKeyStore = dependencies.apiKeyStore,
             userPreferencesStore = dependencies.userPreferencesStore,
-            geminiCloudClient = dependencies.geminiCloudClient,
+            byokAiClient = dependencies.byokAiClient,
             aiUsageRepository = dependencies.aiUsageRepository,
             geminiNanoClient = geminiNanoClient,
             backupManager = dependencies.walSafeSqliteBackupManager,
@@ -635,6 +638,7 @@ private fun SettingsRoute(
             goalRepository = dependencies.goalRepository,
             weightRepository = dependencies.weightRepository,
             saveGoalPlanUseCase = dependencies.saveGoalPlanUseCase,
+            onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
         )
     }
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
@@ -668,5 +672,11 @@ private fun SettingsRoute(
         onOpenPrivacyPolicy = onOpenPrivacyPolicy,
         onOpenTermsOfUse = onOpenTermsOfUse,
         initialCategory = initialCategory,
+        onSelectProviderPreset = settingsViewModel::selectProviderPreset,
+        onSelectCustomProtocol = settingsViewModel::setCustomProtocol,
+        onEndpointUrlDraftChange = settingsViewModel::updateEndpointUrlDraft,
+        onApplyEndpointUrl = settingsViewModel::applyEndpointUrl,
+        onSetAllowLocalHttp = settingsViewModel::setAllowLocalHttp,
+        onSelectModel = settingsViewModel::selectModel,
     )
 }

@@ -10,28 +10,26 @@ import androidx.lifecycle.viewModelScope
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.kcalio.app.cancelAndJoinScope
 import com.kcalio.app.data.ai.AiRoutingEngine
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokEstimateResult
 import com.kcalio.app.data.ai.ByokGeminiRestClient
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.EncodedMealImage
-import com.kcalio.app.data.ai.GeminiClientError
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
 import com.kcalio.app.data.ai.GeminiNanoClient
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.ai.NanoDownloadEvent
 import com.kcalio.app.data.ai.NanoImagePreprocessor
 import com.kcalio.app.data.ai.NanoMealImage
-import com.kcalio.app.data.ai.NanoParsedFoodItem
-import com.kcalio.app.data.ai.NanoParsedMealResult
 import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
-import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.domain.model.AiFallbackReason
+import com.kcalio.app.domain.model.AiProviderPreset
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.ConfidenceLevel
@@ -546,10 +544,10 @@ class AiEstimatorViewModelTest {
             override suspend fun generateStructuredMeal(
                 prompt: String,
                 image: NanoMealImage?,
-            ): NanoParsedMealResult {
-                return NanoParsedMealResult(
+            ): ParsedMealResult {
+                return ParsedMealResult(
                     items = listOf(
-                        NanoParsedFoodItem(
+                        ParsedFoodItem(
                             name = "Protein Smoothie",
                             estimatedGrams = 350.0,
                             kcal = 280.0,
@@ -557,7 +555,7 @@ class AiEstimatorViewModelTest {
                             carbsG = 26.0,
                             fatG = 6.0,
                             assumptions = "On-device estimate",
-                            confidence = "MEDIUM",
+                            confidence = ConfidenceLevel.MEDIUM,
                         ),
                     ),
                 )
@@ -590,7 +588,7 @@ class AiEstimatorViewModelTest {
                         override fun close() = Unit
                     }
             },
-            geminiCloudClient = harness.restClient,
+            byokAiClient = harness.restClient,
             geminiNanoClient = nanoClient,
             aiUsageRepository = usageRepo,
         )
@@ -700,7 +698,7 @@ class AiEstimatorViewModelTest {
             override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
             override suspend fun warmup() = Unit
             override suspend fun supportsStructuredOutput(): Boolean = false
-            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
             override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
             override fun close() = Unit
         }
@@ -724,7 +722,7 @@ class AiEstimatorViewModelTest {
                         override fun close() = Unit
                     }
             },
-            geminiCloudClient = harness.restClient,
+            byokAiClient = harness.restClient,
             geminiNanoClient = nanoClient,
             aiUsageRepository = usageRepo,
         )
@@ -905,7 +903,7 @@ class AiEstimatorViewModelTest {
                 warmupCalls.incrementAndGet()
             }
             override suspend fun supportsStructuredOutput(): Boolean = true
-            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
             override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
             override fun close() = Unit
         }
@@ -965,17 +963,15 @@ class AiEstimatorViewModelTest {
             items: List<ParsedFoodItem>,
             handle: SavedStateHandle,
         ): AiEstimatorViewModel {
-            val client = object : GeminiCloudClient {
+            val client = object : ByokAiClient {
                 override suspend fun estimateMeal(
-                    modelId: String,
-                    apiKey: String,
+                    config: ByokRequestConfig,
                     prompt: String,
                     image: EncodedMealImage?,
-                    enableGoogleSearchGrounding: Boolean,
-                ): GeminiEstimateResult = GeminiEstimateResult.Success(ParsedMealResult(items = items))
+                ): ByokEstimateResult = ByokEstimateResult.Success(ParsedMealResult(items = items))
 
-                override suspend fun testConnection(modelId: String, apiKey: String): GeminiTestConnectionResult =
-                    GeminiTestConnectionResult.Success
+                override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                    ByokTestConnectionResult.Success
             }
             val estimateUseCase = EstimateMealWithByokUseCase(
                 apiKeyStore = harness.apiKeyStore,
@@ -984,7 +980,7 @@ class AiEstimatorViewModelTest {
                     override suspend fun prepareImage(uriString: String): EncodedMealImage =
                         EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
                 },
-                geminiCloudClient = client,
+                byokAiClient = client,
                 aiUsageRepository = RoomAiUsageRepository(harness.userDatabase),
             )
             return AiEstimatorViewModel(
@@ -1166,6 +1162,245 @@ class AiEstimatorViewModelTest {
         }
     }
 
+    @Test
+    fun fossBuild_onEstimatorOpenedSkipsWarmup_andNormalizesEffectiveRoutingMode() = runBlocking {
+        val harness = createHarness(mockResponseJson = "{}")
+        val warmupCalls = AtomicInteger(0)
+        val gateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.AVAILABLE
+            override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
+            override suspend fun warmup() {
+                warmupCalls.incrementAndGet()
+            }
+            override suspend fun supportsStructuredOutput(): Boolean = true
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { gateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+        var vm: AiEstimatorViewModel? = null
+        try {
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.AUTO)
+            vm = AiEstimatorViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.LUNCH.name,
+                todayProvider = { fixedToday },
+                geminiNanoClient = nanoClient,
+                onDeviceNanoSupported = false,
+            )
+
+            val autoNormalized = vm.awaitState { it.routingMode == AiRoutingMode.BYOK_ONLY }
+            assertFalse(autoNormalized.onDeviceNanoSupported)
+            assertFalse(autoNormalized.isAiDisabled)
+
+            vm.onEstimatorOpened()
+            assertEquals(0, warmupCalls.get())
+
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+            val nanoDisabled = vm.awaitState { it.routingMode == AiRoutingMode.DISABLED }
+            assertTrue(nanoDisabled.isAiDisabled)
+            assertFalse(nanoDisabled.canEstimate)
+
+            vm.onEstimatorOpened()
+            assertEquals(0, warmupCalls.get())
+        } finally {
+            vm?.cancelAndJoinScope()
+            nanoClient.close()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun providerScopedKeyStatus_updatesReactivelyOnPresetSwitch() = runBlocking {
+        val harness = createHarness(initialApiKey = "AIzaGeminiKey1234", mockResponseJson = "{}")
+        var vm: AiEstimatorViewModel? = null
+        try {
+            vm = harness.createViewModel()
+            val geminiState = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.GEMINI &&
+                    it.apiKeyStatus.isConfigured
+            }
+            assertEquals("••••1234", geminiState.apiKeyStatus.maskedPreview)
+
+            // Switching to OpenAI with no OpenAI key shows unconfigured
+            harness.userPreferencesStore.selectProviderPreset(AiProviderPreset.OPENAI)
+            val openAiUnconfigured = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.OPENAI &&
+                    !it.apiKeyStatus.isConfigured
+            }
+            assertNull(openAiUnconfigured.apiKeyStatus.maskedPreview)
+
+            // Saving an OpenAI key flips apiKeyStatus reactively
+            harness.apiKeyStore.saveApiKey(AiProviderPreset.OPENAI, "sk-openai-9999")
+            val openAiConfigured = vm.awaitState { it.apiKeyStatus.isConfigured }
+            assertEquals("••••9999", openAiConfigured.apiKeyStatus.maskedPreview)
+
+            // Switching to Ollama Local shows unconfigured key status while requiresApiKey is false
+            harness.userPreferencesStore.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+            val ollamaState = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.OLLAMA_LOCAL &&
+                    !it.apiKeyStatus.isConfigured
+            }
+            assertFalse(ollamaState.aiPreferences.requiresApiKey)
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun endpointLocalOrPrivateDetection_andKeylessOfflineLocalEstimation() = runBlocking {
+        val harness = createHarness(
+            initialApiKey = null,
+            mockResponseJson = "{}",
+        )
+        val offlineMonitor = object : NetworkMonitor {
+            override val isOnline: StateFlow<Boolean> = MutableStateFlow(false)
+        }
+        val recordedConfigs = mutableListOf<ByokRequestConfig>()
+        val localClient = object : ByokAiClient {
+            override suspend fun estimateMeal(
+                config: ByokRequestConfig,
+                prompt: String,
+                image: EncodedMealImage?,
+            ): ByokEstimateResult {
+                recordedConfigs.add(config)
+                return ByokEstimateResult.Success(
+                    ParsedMealResult(
+                        items = listOf(
+                            ParsedFoodItem(
+                                name = "Banana",
+                                estimatedGrams = 118.0,
+                                kcal = 105.0,
+                                proteinG = 1.3,
+                                carbsG = 27.0,
+                                fatG = 0.4,
+                                assumptions = "Local Ollama estimate",
+                                confidence = ConfidenceLevel.HIGH,
+                            ),
+                        ),
+                    ),
+                )
+            }
+
+            override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                ByokTestConnectionResult.Success
+        }
+        val unavailableGateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.UNAVAILABLE
+            override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
+            override suspend fun warmup() = Unit
+            override suspend fun supportsStructuredOutput(): Boolean = false
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = "{}"
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { unavailableGateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+        val usageRepo = RoomAiUsageRepository(harness.userDatabase, nowEpochMs = { 1_735_400_000_000L })
+        val routingEngine = AiRoutingEngine(
+            networkMonitor = offlineMonitor,
+            apiKeyStore = harness.apiKeyStore,
+            userPreferencesStore = harness.userPreferencesStore,
+            imagePreprocessor = object : ImagePreprocessor {
+                override suspend fun prepareImage(uriString: String): EncodedMealImage =
+                    EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
+            },
+            nanoImagePreprocessor = object : NanoImagePreprocessor {
+                override suspend fun prepareImageForNano(uriString: String): NanoMealImage =
+                    object : NanoMealImage {
+                        override fun close() = Unit
+                    }
+            },
+            byokAiClient = localClient,
+            geminiNanoClient = nanoClient,
+            aiUsageRepository = usageRepo,
+            onDeviceNanoSupported = false,
+        )
+        var vm: AiEstimatorViewModel? = null
+        try {
+            vm = AiEstimatorViewModel(
+                savedStateHandle = SavedStateHandle(),
+                apiKeyStore = harness.apiKeyStore,
+                userPreferencesStore = harness.userPreferencesStore,
+                estimateMealWithByokUseCase = harness.estimateUseCase,
+                reconcileAiItemsWithCatalogUseCase = harness.reconcileUseCase,
+                confirmAiMealLogUseCase = harness.confirmUseCase,
+                targetDateIso = fixedToday.toString(),
+                initialMealSlotName = MealSlot.BREAKFAST.name,
+                todayProvider = { fixedToday },
+                estimateMealWithRoutingUseCase = EstimateMealWithRoutingUseCase(routingEngine),
+                geminiNanoClient = nanoClient,
+                networkMonitor = offlineMonitor,
+                onDeviceNanoSupported = false,
+            )
+
+            // 1. Default GEMINI endpoint is public (not local/private)
+            val geminiState = vm.awaitState { !it.isOnline }
+            assertFalse(geminiState.isEndpointLocalOrPrivate)
+
+            // 2. CUSTOM with private LAN HTTPS vs public HTTPS
+            harness.userPreferencesStore.selectProviderPreset(AiProviderPreset.CUSTOM)
+            harness.userPreferencesStore.updateEndpointConfig(
+                baseUrl = "https://192.168.1.50:8443/v1",
+                allowLocalHttp = false,
+            )
+            val privateHttpsState = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.CUSTOM &&
+                    it.isEndpointLocalOrPrivate
+            }
+            assertTrue(privateHttpsState.isEndpointLocalOrPrivate)
+
+            harness.userPreferencesStore.updateEndpointConfig(
+                baseUrl = "https://api.example.com/v1",
+                allowLocalHttp = false,
+            )
+            val publicHttpsState = vm.awaitState {
+                it.aiPreferences.effectiveBaseUrl == "https://api.example.com/v1" &&
+                    !it.isEndpointLocalOrPrivate
+            }
+            assertFalse(publicHttpsState.isEndpointLocalOrPrivate)
+
+            // 3. OLLAMA_LOCAL detects local endpoint and estimates cleanly while offline with no API key
+            harness.userPreferencesStore.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+            val ollamaState = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.OLLAMA_LOCAL &&
+                    it.isEndpointLocalOrPrivate
+            }
+            assertFalse(ollamaState.isOnline)
+            assertFalse(ollamaState.apiKeyStatus.isConfigured)
+            assertFalse(ollamaState.aiPreferences.requiresApiKey)
+
+            vm.updatePromptText("1 banana")
+            vm.estimateMeal()
+
+            val reviewState = vm.awaitState { !it.isEstimating && it.isReviewSheetOpen }
+            assertEquals(1, recordedConfigs.size)
+            assertEquals("http://127.0.0.1:11434/v1", recordedConfigs.single().baseUrl)
+            assertFalse(recordedConfigs.single().requiresApiKey)
+            assertEquals("", recordedConfigs.single().apiKey)
+            assertEquals(AiSource.CLOUD_BYOK, reviewState.lastEngineUsed)
+            assertEquals(1, reviewState.reviewItems.size)
+        } finally {
+            vm?.cancelAndJoinScope()
+            nanoClient.close()
+            harness.close()
+        }
+    }
+
     private inner class TestHarness(
         val userDatabase: com.kcalio.app.data.local.user.UserDatabase,
         val catalogDatabase: com.kcalio.app.data.local.catalog.CatalogDatabase,
@@ -1239,7 +1474,7 @@ class AiEstimatorViewModelTest {
             apiKeyStore = keyStore,
             userPreferencesStore = prefsStore,
             imagePreprocessor = imagePreprocessor,
-            geminiCloudClient = restClient,
+            byokAiClient = restClient,
             aiUsageRepository = usageRepo,
         )
         var counter = 0

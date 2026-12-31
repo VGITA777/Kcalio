@@ -1,8 +1,12 @@
 import java.io.File
 import java.util.Properties
 import org.gradle.api.DefaultTask
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedComponentResult
+import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
@@ -66,6 +70,25 @@ android {
         versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("foss") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_ON_DEVICE_NANO", "false")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"foss\"")
+        }
+        create("full") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_ON_DEVICE_NANO", "true")
+            buildConfigField("String", "DISTRIBUTION_FLAVOR", "\"full\"")
+        }
     }
 
     signingConfigs {
@@ -229,6 +252,35 @@ abstract class GenerateLegalMarkdownSourcesTask : DefaultTask() {
     }
 }
 
+abstract class VerifyFossDependenciesTask : DefaultTask() {
+    @get:Input
+    abstract val resolvedComponentCoordinates: ListProperty<String>
+
+    @TaskAction
+    fun verify() {
+        val forbiddenPrefixes = listOf(
+            "com.google.mlkit",
+            "com.google.android.gms",
+            "com.google.android.datatransport",
+            "com.google.firebase",
+        )
+        val violations = resolvedComponentCoordinates.get()
+            .filter { coord ->
+                forbiddenPrefixes.any { prefix ->
+                    coord.startsWith("$prefix:") || coord.startsWith("$prefix.")
+                }
+            }
+            .distinct()
+            .sorted()
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "Forbidden proprietary dependencies found in fossReleaseRuntimeClasspath:\n" +
+                    violations.joinToString("\n") { " - $it" },
+            )
+        }
+    }
+}
+
 androidComponents {
     onVariants { variant ->
         val taskName = "generate${variant.name.replaceFirstChar { it.uppercaseChar() }}LegalMarkdownSources"
@@ -241,6 +293,34 @@ androidComponents {
             generateTask,
             GenerateLegalMarkdownSourcesTask::outputDir,
         )
+    }
+
+    onVariants(selector().withFlavor("distribution" to "foss").withBuildType("release")) { variant ->
+        val coordsProvider = variant.runtimeConfiguration.incoming.resolutionResult.rootComponent.map { root ->
+            val visited = LinkedHashSet<ResolvedComponentResult>()
+            val queue = ArrayDeque<ResolvedComponentResult>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val component = queue.removeFirst()
+                if (visited.add(component)) {
+                    for (dep in component.dependencies) {
+                        if (dep is ResolvedDependencyResult) {
+                            queue.add(dep.selected)
+                        }
+                    }
+                }
+            }
+            visited.mapNotNull { component ->
+                (component.id as? ModuleComponentIdentifier)?.let { id ->
+                    "${id.group}:${id.module}:${id.version}"
+                }
+            }
+        }
+        tasks.register<VerifyFossDependenciesTask>("verifyFossDependencies") {
+            group = "verification"
+            description = "Verifies that fossReleaseRuntimeClasspath contains zero proprietary Google dependencies."
+            resolvedComponentCoordinates.set(coordsProvider)
+        }
     }
 }
 
@@ -291,11 +371,11 @@ dependencies {
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
-    implementation(libs.mlkit.genai.prompt)
-    implementation(libs.mlkit.genai.schema)
+    "fullImplementation"(libs.mlkit.genai.prompt)
+    "fullImplementation"(libs.mlkit.genai.schema)
 
     ksp(libs.androidx.room3.compiler)
-    ksp(libs.mlkit.genai.schema.compiler)
+    "kspFull"(libs.mlkit.genai.schema.compiler)
 
     testImplementation(libs.junit)
     testImplementation(libs.androidx.room3.testing)

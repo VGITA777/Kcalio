@@ -1,9 +1,10 @@
 package com.kcalio.app.data.ai
 
-import com.google.mlkit.genai.common.GenAiException
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.ParsedFoodItem
+import com.kcalio.app.domain.model.ParsedMealResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,7 +62,7 @@ class GeminiNanoClientTest {
 
             // Exceptions during checkStatus() degrade cleanly to UNAVAILABLE without crashing
             val exceptions = listOf(
-                GenAiException("AICore unavailable", null, GenAiException.ErrorCode.NOT_AVAILABLE),
+                NanoGatewayException(NanoGatewayErrorReason.UNAVAILABLE, "AICore unavailable"),
                 UnsupportedOperationException("Unsupported hardware"),
                 IllegalStateException("Not initialized"),
                 SecurityException("AICore denied"),
@@ -161,7 +162,7 @@ class GeminiNanoClientTest {
             downloadFlowFactory = {
                 flow {
                     emit(NanoDownloadEvent.Started(bytesToDownload = 1024L))
-                    emit(NanoDownloadEvent.Failed("Insufficient storage", GenAiException.ErrorCode.NOT_ENOUGH_DISK_SPACE))
+                    emit(NanoDownloadEvent.Failed("Insufficient storage", 603))
                 }
             }
         }
@@ -239,8 +240,8 @@ class GeminiNanoClientTest {
             client.warmupIfAvailable()
             assertEquals(1, gateway.warmupCalls.get())
 
-            // 5. Non-fatal GenAiException during warmup() is swallowed cleanly
-            gateway.warmupException = GenAiException("Busy", null, GenAiException.ErrorCode.BUSY)
+            // 5. Non-fatal NanoGatewayException during warmup() is swallowed cleanly
+            gateway.warmupException = NanoGatewayException(NanoGatewayErrorReason.BUSY, "Busy")
             client.warmupIfAvailable()
             assertEquals(2, gateway.warmupCalls.get())
         } finally {
@@ -249,24 +250,24 @@ class GeminiNanoClientTest {
     }
 
     @Test
-    fun estimateMeal_structuredOutputNullOrInvalidOrFallbackCodes_andAllGenAiErrorCodes() = runTest {
+    fun estimateMeal_structuredOutputNullOrInvalidOrFallbackReasons_andAllGatewayErrorReasons() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val gateway = FakeNanoPromptGateway().apply {
             statusToReturn = NanoFeatureStatus.AVAILABLE
             structuredSupported = true
-            structuredResult = NanoParsedMealResult(
+            structuredResult = ParsedMealResult(
                 items = listOf(
-                    NanoParsedFoodItem(
-                        name = "  Grilled Chicken Breast  ",
+                    ParsedFoodItem(
+                        name = "Grilled Chicken Breast",
                         estimatedGrams = 180.0,
                         kcal = 297.0,
                         proteinG = 55.8,
                         carbsG = 0.0,
                         fatG = 6.5,
                         assumptions = "Skinless, grilled",
-                        confidence = "HIGH",
+                        confidence = ConfidenceLevel.HIGH,
                         servingQuantity = 1.0,
-                        servingUnit = "  piece  ",
+                        servingUnit = "piece",
                     ),
                 ),
             )
@@ -296,7 +297,7 @@ class GeminiNanoClientTest {
             }
             gateway.statusToReturn = NanoFeatureStatus.AVAILABLE
 
-            // 3. Primary @Generable structured output path
+            // 3. Primary structured output path
             val structuredOutcome = client.estimateMeal(prompt = "Grilled chicken breast")
             assertTrue(structuredOutcome is NanoEstimateResult.Success)
             val success = structuredOutcome as NanoEstimateResult.Success
@@ -319,9 +320,9 @@ class GeminiNanoClientTest {
             assertEquals("Yogurt", nullFallback.result.items.single().name)
 
             // 5. Structured output returning invalid item falls back to text JSON
-            gateway.structuredResult = NanoParsedMealResult(
+            gateway.structuredResult = ParsedMealResult(
                 items = listOf(
-                    NanoParsedFoodItem(
+                    ParsedFoodItem(
                         name = "   ",
                         estimatedGrams = 0.0,
                         kcal = -1.0,
@@ -329,7 +330,7 @@ class GeminiNanoClientTest {
                         carbsG = 0.0,
                         fatG = 0.0,
                         assumptions = "",
-                        confidence = "LOW",
+                        confidence = ConfidenceLevel.LOW,
                     ),
                 ),
             )
@@ -337,11 +338,10 @@ class GeminiNanoClientTest {
             assertFalse(invalidFallback.usedStructuredOutput)
             assertEquals("Yogurt", invalidFallback.result.items.single().name)
 
-            // 6. Structured GenAiException fallback code -> falls back to text JSON
-            gateway.structuredException = GenAiException(
+            // 6. Structured NanoGatewayException(STRUCTURED_OUTPUT_FALLBACK) -> falls back to text JSON
+            gateway.structuredException = NanoGatewayException(
+                NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
                 "Structured schema unsupported",
-                null,
-                GenAiException.ErrorCode.STRUCTURED_OUTPUT_RESPONSE_ERROR,
             )
             gateway.textResponse = """
                 Here is your nutrition estimate:
@@ -353,35 +353,31 @@ class GeminiNanoClientTest {
             assertFalse(fallbackOutcome.usedStructuredOutput)
             assertEquals("Oatmeal", fallbackOutcome.result.items.single().name)
 
-            // 7. All remaining mapGenAiException codes (GeminiNanoClient.kt:363)
-            val unavailableCodes = listOf(
-                GenAiException.ErrorCode.NOT_AVAILABLE,
-                GenAiException.ErrorCode.AICORE_INCOMPATIBLE,
-                GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE,
+            // 7. All remaining NanoGatewayErrorReason mappings
+            gateway.structuredException = NanoGatewayException(
+                NanoGatewayErrorReason.UNAVAILABLE,
+                "Unavailable",
             )
-            for (code in unavailableCodes) {
-                gateway.structuredException = GenAiException("Unavailable $code", null, code)
-                val res = client.estimateMeal(prompt = "Meal")
-                assertTrue("Expected Unavailable for code $code, got $res", res is NanoEstimateResult.Unavailable)
-                assertTrue(client.availabilityState.value is NanoAvailabilityState.Unavailable)
-            }
+            val unavailRes = client.estimateMeal(prompt = "Meal")
+            assertTrue("Expected Unavailable, got $unavailRes", unavailRes is NanoEstimateResult.Unavailable)
+            assertTrue(client.availabilityState.value is NanoAvailabilityState.Unavailable)
 
-            val failureCodes = listOf(
-                GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED,
-                GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED,
-                GenAiException.ErrorCode.BUSY,
-                GenAiException.ErrorCode.REQUEST_TOO_LARGE,
-                GenAiException.ErrorCode.INVALID_INPUT_IMAGE,
-                99999,
+            val failureReasons = listOf(
+                NanoGatewayErrorReason.BACKGROUND_USE_BLOCKED,
+                NanoGatewayErrorReason.BATTERY_QUOTA_EXCEEDED,
+                NanoGatewayErrorReason.BUSY,
+                NanoGatewayErrorReason.REQUEST_TOO_LARGE,
+                NanoGatewayErrorReason.INVALID_INPUT_IMAGE,
+                NanoGatewayErrorReason.OTHER,
             )
             val textCallsBefore = gateway.textCalls.get()
-            for (code in failureCodes) {
-                gateway.structuredException = GenAiException("Error $code", null, code)
+            for (reason in failureReasons) {
+                gateway.structuredException = NanoGatewayException(reason, "Error $reason")
                 val res = client.estimateMeal(prompt = "Meal")
-                assertTrue("Expected Failure for code $code, got $res", res is NanoEstimateResult.Failure)
+                assertTrue("Expected Failure for reason $reason, got $res", res is NanoEstimateResult.Failure)
                 assertFalse((res as NanoEstimateResult.Failure).isUnavailable)
             }
-            assertEquals("Non-fallback codes must not trigger text fallback", textCallsBefore, gateway.textCalls.get())
+            assertEquals("Non-fallback reasons must not trigger text fallback", textCallsBefore, gateway.textCalls.get())
         } finally {
             client.close()
         }
@@ -399,7 +395,7 @@ class GeminiNanoClientTest {
             ioDispatcher = dispatcher,
         )
 
-        fun validNanoItem(index: Int = 1) = NanoParsedFoodItem(
+        fun validItem(index: Int = 1) = ParsedFoodItem(
             name = "Food $index",
             estimatedGrams = 100.0,
             kcal = 120.0,
@@ -407,7 +403,7 @@ class GeminiNanoClientTest {
             carbsG = 15.0,
             fatG = 4.0,
             assumptions = "Standard serving",
-            confidence = "HIGH",
+            confidence = ConfidenceLevel.HIGH,
             servingQuantity = 1.0,
             servingUnit = "serving",
         )
@@ -416,16 +412,16 @@ class GeminiNanoClientTest {
             // 1. Boundary valid values (25 items, 200-char name, 500-char assumptions, 40-char servingUnit)
             // succeed on both structured and text JSON paths
             gateway.structuredSupported = true
-            gateway.structuredResult = NanoParsedMealResult(
+            gateway.structuredResult = ParsedMealResult(
                 items = List(25) { idx ->
                     if (idx == 0) {
-                        validNanoItem(idx).copy(
+                        validItem(idx).copy(
                             name = "N".repeat(200),
                             assumptions = "A".repeat(500),
                             servingUnit = "U".repeat(40),
                         )
                     } else {
-                        validNanoItem(idx)
+                        validItem(idx)
                     }
                 },
             )
@@ -469,13 +465,9 @@ class GeminiNanoClientTest {
 
             // 3. Oversized text JSON payloads fail validation with specific reason messages
             val oversizedTextCases = listOf(
-                // 26 items (> 25)
                 """{"items":[${(1..26).joinToString(",") { """{"name":"Item $it","estimatedGrams":50,"kcal":60,"proteinG":2,"carbsG":8,"fatG":2,"assumptions":"ok","confidence":"HIGH"}""" }}]}""" to "too many food items",
-                // 201-char name (> 200)
                 """{"items":[{"name":"${"N".repeat(201)}","estimatedGrams":100,"kcal":100,"proteinG":5,"carbsG":10,"fatG":2,"assumptions":"ok","confidence":"HIGH"}]}""" to "invalid name",
-                // 501-char assumptions (> 500)
                 """{"items":[{"name":"Toast","estimatedGrams":60,"kcal":160,"proteinG":5,"carbsG":30,"fatG":2,"assumptions":"${"A".repeat(501)}","confidence":"HIGH"}]}""" to "invalid assumptions",
-                // 41-char servingUnit (> 40)
                 """{"items":[{"name":"Toast","estimatedGrams":60,"kcal":160,"proteinG":5,"carbsG":30,"fatG":2,"servingQuantity":1,"servingUnit":"${"U".repeat(41)}","assumptions":"ok","confidence":"HIGH"}]}""" to "invalid serving unit",
             )
             for ((payload, expectedFragment) in oversizedTextCases) {
@@ -492,10 +484,10 @@ class GeminiNanoClientTest {
             gateway.structuredSupported = true
             gateway.textResponse = ""
             val oversizedStructured = listOf(
-                NanoParsedMealResult(items = List(26) { validNanoItem(it) }),
-                NanoParsedMealResult(items = listOf(validNanoItem().copy(name = "N".repeat(201)))),
-                NanoParsedMealResult(items = listOf(validNanoItem().copy(assumptions = "A".repeat(501)))),
-                NanoParsedMealResult(items = listOf(validNanoItem().copy(servingUnit = "U".repeat(41)))),
+                ParsedMealResult(items = List(26) { validItem(it) }),
+                ParsedMealResult(items = listOf(validItem().copy(name = "N".repeat(201)))),
+                ParsedMealResult(items = listOf(validItem().copy(assumptions = "A".repeat(501)))),
+                ParsedMealResult(items = listOf(validItem().copy(servingUnit = "U".repeat(41)))),
             )
             for (badStructured in oversizedStructured) {
                 val textCallsBefore = gateway.textCalls.get()
@@ -511,7 +503,7 @@ class GeminiNanoClientTest {
 
             // Valid text fallback recovers cleanly after an oversized structured result is rejected
             val recoveryTextCallsBefore = gateway.textCalls.get()
-            gateway.structuredResult = NanoParsedMealResult(items = List(26) { validNanoItem(it) })
+            gateway.structuredResult = ParsedMealResult(items = List(26) { validItem(it) })
             gateway.textResponse = validShortJson
             val recovered = client.estimateMeal(prompt = "Meal")
             assertTrue("Expected valid text fallback to succeed, got $recovered", recovered is NanoEstimateResult.Success)
@@ -537,10 +529,9 @@ class GeminiNanoClientTest {
         )
 
         try {
-            // extractFirstBalancedJsonObject edge cases
             assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("no braces here"))
             assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("{\"unclosed\": 1"))
-            assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("} {\"a\":1")) // starts closing before opening, wait check below
+            assertNull(GeminiNanoClient.extractFirstBalancedJsonObject("} {\"a\":1"))
             assertEquals(
                 "{\"a\":\"{escaped \\\"quote\\\"}\"}",
                 GeminiNanoClient.extractFirstBalancedJsonObject("prefix {\"a\":\"{escaped \\\"quote\\\"}\"} {\"b\":2}"),
@@ -687,7 +678,7 @@ class GeminiNanoClientTest {
         var downloadFlowFactory: () -> Flow<NanoDownloadEvent> = { emptyFlow() }
         var warmupException: Throwable? = null
         var structuredSupported: Boolean = true
-        var structuredResult: NanoParsedMealResult? = null
+        var structuredResult: ParsedMealResult? = null
         var structuredException: Throwable? = null
         var textResponse: String = ""
 
@@ -717,7 +708,7 @@ class GeminiNanoClientTest {
         override suspend fun generateStructuredMeal(
             prompt: String,
             image: NanoMealImage?,
-        ): NanoParsedMealResult? {
+        ): ParsedMealResult? {
             structuredCalls.incrementAndGet()
             structuredException?.let { throw it }
             return structuredResult

@@ -2,16 +2,21 @@ package com.kcalio.app.data.ai
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
+import com.kcalio.app.data.local.security.ApiKeyStatus
+import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.domain.model.AiEstimateOutcome
 import com.kcalio.app.domain.model.AiFallbackReason
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.NanoFeatureStatus
-import com.kcalio.app.ui.settings.FakeApiKeyStore
+import com.kcalio.app.domain.model.ParsedFoodItem
+import com.kcalio.app.domain.model.ParsedMealResult
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.network.sockets.ConnectTimeoutException
@@ -24,8 +29,6 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
-import kotlinx.io.Buffer
-import kotlinx.io.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.io.Buffer
+import kotlinx.io.Source
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -79,6 +84,23 @@ class ByokGeminiRestClientTest {
             is OutgoingContent.ByteArrayContent -> content.bytes().decodeToString()
             else -> error("Unexpected OutgoingContent type: ${content::class.simpleName}")
         }
+
+    private fun geminiConfig(
+        modelId: String = GeminiModelPreset.GEMINI_HELIUM.modelId,
+        apiKey: String = "valid-key",
+        baseUrl: String = ByokGeminiRestClient.DEFAULT_BASE_URL,
+        allowLocalHttp: Boolean = false,
+        enableGoogleSearchGrounding: Boolean = false,
+        requiresApiKey: Boolean = true,
+    ) = ByokRequestConfig(
+        protocol = AiProviderProtocol.GEMINI,
+        baseUrl = baseUrl,
+        modelId = modelId,
+        apiKey = apiKey,
+        allowLocalHttp = allowLocalHttp,
+        enableGoogleSearchGrounding = enableGoogleSearchGrounding,
+        requiresApiKey = requiresApiKey,
+    )
 
     @Test
     fun estimateMealSendsExpectedHeadersSchemaModelGroundingAndImage() = runBlocking {
@@ -129,11 +151,13 @@ class ByokGeminiRestClientTest {
             )
 
             val result = client.estimateMeal(
-                modelId = GeminiModelPreset.GEMINI_3_6_FLASH.modelId,
-                apiKey = "secret-byok-key-123",
+                config = geminiConfig(
+                    modelId = GeminiModelPreset.GEMINI_3_6_FLASH.modelId,
+                    apiKey = "secret-byok-key-123",
+                    enableGoogleSearchGrounding = true,
+                ),
                 prompt = "Grilled chicken breast",
                 image = image,
-                enableGoogleSearchGrounding = true,
             )
 
             assertEquals(HttpMethod.Post, capturedMethod)
@@ -149,7 +173,7 @@ class ByokGeminiRestClientTest {
             val genConfig = reqJson["generationConfig"]!!.jsonObject
             assertEquals("application/json", genConfig["responseMimeType"]!!.jsonPrimitive.content)
             val maxOutputTokens = genConfig["maxOutputTokens"]?.jsonPrimitive?.content?.toIntOrNull()
-            assertEquals(ByokGeminiRestClient.ESTIMATE_MAX_OUTPUT_TOKENS, maxOutputTokens)
+            assertEquals(ESTIMATE_MAX_OUTPUT_TOKENS, maxOutputTokens)
             val schema = genConfig["responseJsonSchema"]!!.jsonObject
             assertEquals("object", schema["type"]!!.jsonPrimitive.content)
             val itemSchema = schema["properties"]!!.jsonObject["items"]!!.jsonObject["items"]!!.jsonObject
@@ -165,7 +189,6 @@ class ByokGeminiRestClientTest {
             assertTrue(itemProps.containsKey("assumptions"))
             assertTrue(itemProps.containsKey("confidence"))
 
-            // Schema numeric minimums and confidence enum (GeminiDto.kt:71-136)
             assertEquals(0.1, itemProps["estimatedGrams"]!!.jsonObject["minimum"]!!.jsonPrimitive.content.toDouble(), 1e-9)
             assertEquals(0.0, itemProps["kcal"]!!.jsonObject["minimum"]!!.jsonPrimitive.content.toDouble(), 1e-9)
             assertEquals(0.0, itemProps["proteinG"]!!.jsonObject["minimum"]!!.jsonPrimitive.content.toDouble(), 1e-9)
@@ -200,8 +223,8 @@ class ByokGeminiRestClientTest {
             assertEquals("image/jpeg", inlineData["mimeType"]!!.jsonPrimitive.content)
             assertEquals("ZmFrZUJhc2U2NA==", inlineData["data"]!!.jsonPrimitive.content)
 
-            assertTrue(result is GeminiEstimateResult.Success)
-            val meal = (result as GeminiEstimateResult.Success).result
+            assertTrue(result is ByokEstimateResult.Success)
+            val meal = (result as ByokEstimateResult.Success).result
             assertEquals(1, meal.items.size)
             assertEquals("Grilled Chicken Breast", meal.items[0].name)
             assertEquals(150.0, meal.items[0].estimatedGrams, 1e-6)
@@ -210,6 +233,53 @@ class ByokGeminiRestClientTest {
             assertEquals(0.0, meal.items[0].carbsG, 1e-6)
             assertEquals(5.4, meal.items[0].fatG, 1e-6)
             assertEquals(ConfidenceLevel.HIGH, meal.items[0].confidence)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun estimateMeal_supportsKeylessCustomGeminiProxyAndOmitsApiKeyHeader() = runBlocking {
+        var capturedApiKeyHeader: String? = "unexpected"
+        var capturedUrl = ""
+        val client = ByokGeminiRestClient(
+            engine = MockEngine { request ->
+                capturedUrl = request.url.toString()
+                capturedApiKeyHeader = request.headers[ByokGeminiRestClient.API_KEY_HEADER]
+                respond(
+                    content = """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Mango\",\"estimatedGrams\":150,\"kcal\":90,\"proteinG\":1.2,\"carbsG\":22,\"fatG\":0.5,\"assumptions\":\"sliced\",\"confidence\":\"HIGH\"}]}"}]}}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        try {
+            val res = client.estimateMeal(
+                config = geminiConfig(
+                    baseUrl = "http://127.0.0.1:8080/proxy/",
+                    modelId = "gemini-2.5-flash",
+                    apiKey = "",
+                    allowLocalHttp = true,
+                    requiresApiKey = false,
+                ),
+                prompt = "mango",
+            )
+            assertEquals("http://127.0.0.1:8080/proxy/v1beta/models/gemini-2.5-flash:generateContent", capturedUrl)
+            assertNull(capturedApiKeyHeader)
+            assertTrue(res is ByokEstimateResult.Success)
+            assertEquals("Mango", (res as ByokEstimateResult.Success).result.items.single().name)
+
+            val connRes = client.testConnection(
+                geminiConfig(
+                    baseUrl = "http://127.0.0.1:8080/proxy",
+                    modelId = "gemini-2.5-flash",
+                    apiKey = "",
+                    allowLocalHttp = true,
+                    requiresApiKey = false,
+                ),
+            )
+            assertEquals(ByokTestConnectionResult.Success, connRes)
+            assertNull(capturedApiKeyHeader)
         } finally {
             client.close()
         }
@@ -247,11 +317,13 @@ class ByokGeminiRestClientTest {
         val client = ByokGeminiRestClient(engine = mockEngine)
         try {
             val result = client.estimateMeal(
-                modelId = "custom-gemini-model_1.0",
-                apiKey = "key-abc",
+                config = geminiConfig(
+                    modelId = "custom-gemini-model_1.0",
+                    apiKey = "key-abc",
+                    enableGoogleSearchGrounding = false,
+                ),
                 prompt = "bowl of oatmeal",
                 image = null,
-                enableGoogleSearchGrounding = false,
             )
 
             assertEquals(
@@ -264,8 +336,8 @@ class ByokGeminiRestClientTest {
             assertEquals(1, parts.size)
             assertFalse(parts[0].jsonObject.containsKey("inlineData"))
 
-            assertTrue(result is GeminiEstimateResult.Success)
-            val item = (result as GeminiEstimateResult.Success).result.items.single()
+            assertTrue(result is ByokEstimateResult.Success)
+            val item = (result as ByokEstimateResult.Success).result.items.single()
             assertEquals("Oatmeal", item.name)
             assertEquals(ConfidenceLevel.MEDIUM, item.confidence)
         } finally {
@@ -302,44 +374,41 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            // Blank prompt + null image -> BadRequest(400), no HTTP call
-            val blankInputResult = client.estimateMeal("gemini-helium", "valid-key", "   ", image = null)
-            assertTrue(blankInputResult is GeminiEstimateResult.Failure)
-            val blankErr = (blankInputResult as GeminiEstimateResult.Failure).error
-            assertTrue(blankErr is GeminiClientError.BadRequest)
-            assertEquals(400, (blankErr as GeminiClientError.BadRequest).statusCode)
+            val blankInputResult = client.estimateMeal(geminiConfig(), "   ", image = null)
+            assertTrue(blankInputResult is ByokEstimateResult.Failure)
+            val blankErr = (blankInputResult as ByokEstimateResult.Failure).error
+            assertTrue(blankErr is ByokClientError.BadRequest)
+            assertEquals(400, (blankErr as ByokClientError.BadRequest).statusCode)
 
-            // Blank API key -> Unauthorized(401), no HTTP call
-            val blankKeyEst = client.estimateMeal("gemini-helium", "   ", "taco")
-            assertTrue(blankKeyEst is GeminiEstimateResult.Failure)
-            val blankKeyErr = (blankKeyEst as GeminiEstimateResult.Failure).error
-            assertTrue(blankKeyErr is GeminiClientError.Unauthorized)
-            assertEquals(401, (blankKeyErr as GeminiClientError.Unauthorized).statusCode)
+            val blankKeyEst = client.estimateMeal(geminiConfig(apiKey = "   ", requiresApiKey = true), "taco")
+            assertTrue(blankKeyEst is ByokEstimateResult.Failure)
+            val blankKeyErr = (blankKeyEst as ByokEstimateResult.Failure).error
+            assertTrue(blankKeyErr is ByokClientError.Unauthorized)
+            assertEquals(401, (blankKeyErr as ByokClientError.Unauthorized).statusCode)
 
-            val blankKeyConn = client.testConnection("gemini-helium", "   ")
-            assertTrue(blankKeyConn is GeminiTestConnectionResult.Failure)
-            val blankKeyConnErr = (blankKeyConn as GeminiTestConnectionResult.Failure).error
-            assertTrue(blankKeyConnErr is GeminiClientError.Unauthorized)
-            assertEquals(401, (blankKeyConnErr as GeminiClientError.Unauthorized).statusCode)
+            val blankKeyConn = client.testConnection(geminiConfig(apiKey = "   ", requiresApiKey = true))
+            assertTrue(blankKeyConn is ByokTestConnectionResult.Failure)
+            val blankKeyConnErr = (blankKeyConn as ByokTestConnectionResult.Failure).error
+            assertTrue(blankKeyConnErr is ByokClientError.Unauthorized)
+            assertEquals(401, (blankKeyConnErr as ByokClientError.Unauthorized).statusCode)
             assertEquals(0, requestCount)
 
-            // Image-only prompt sends default instruction text + concatenates split response parts
             val image = EncodedMealImage("image/jpeg", "ZmFrZQ==", 200, 200, 64)
-            val imgOnlyResult = client.estimateMeal("gemini-helium", "valid-key", "   ", image = image)
+            val imgOnlyResult = client.estimateMeal(geminiConfig(), "   ", image = image)
             assertEquals(1, requestCount)
             val reqJson = json.parseToJsonElement(capturedBodyText).jsonObject
             val reqParts = reqJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
             assertEquals(2, reqParts.size)
             assertTrue(reqParts[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Identify all foods"))
-            assertTrue(imgOnlyResult is GeminiEstimateResult.Success)
-            assertEquals("Taco", (imgOnlyResult as GeminiEstimateResult.Success).result.items.single().name)
+            assertTrue(imgOnlyResult is ByokEstimateResult.Success)
+            assertEquals("Taco", (imgOnlyResult as ByokEstimateResult.Success).result.items.single().name)
         } finally {
             client.close()
         }
     }
 
     @Test
-    fun estimateMealRejectsInvalidModelIdWithoutIssuingHttpRequest() = runBlocking {
+    fun estimateMealRejectsInvalidModelIdAndDisallowedEndpointWithoutIssuingHttpRequest() = runBlocking {
         var requestCount = 0
         val mockEngine = MockEngine {
             requestCount++
@@ -347,17 +416,23 @@ class ByokGeminiRestClientTest {
         }
         val client = ByokGeminiRestClient(engine = mockEngine)
         try {
-            val result = client.estimateMeal(
-                modelId = "../evil?key=hack",
-                apiKey = "valid-key",
+            val badModelRes = client.estimateMeal(
+                config = geminiConfig(modelId = "../evil?key=hack"),
                 prompt = "banana",
             )
-
             assertEquals(0, requestCount)
-            assertTrue(result is GeminiEstimateResult.Failure)
-            val err = (result as GeminiEstimateResult.Failure).error
-            assertTrue(err is GeminiClientError.BadRequest)
-            assertEquals(400, (err as GeminiClientError.BadRequest).statusCode)
+            assertTrue(badModelRes is ByokEstimateResult.Failure)
+            val modelErr = (badModelRes as ByokEstimateResult.Failure).error
+            assertTrue(modelErr is ByokClientError.BadRequest)
+            assertEquals(400, (modelErr as ByokClientError.BadRequest).statusCode)
+
+            val badEndpointRes = client.estimateMeal(
+                config = geminiConfig(baseUrl = "http://127.0.0.1:8080", allowLocalHttp = false),
+                prompt = "banana",
+            )
+            assertEquals(0, requestCount)
+            assertTrue(badEndpointRes is ByokEstimateResult.Failure)
+            assertTrue((badEndpointRes as ByokEstimateResult.Failure).error is ByokClientError.BadRequest)
         } finally {
             client.close()
         }
@@ -366,12 +441,12 @@ class ByokGeminiRestClientTest {
     @Test
     fun estimateMealMapsHttpErrorsAndHtmlBodiesCleanlyWithStatusCodes() = runBlocking {
         val statusCases = listOf(
-            HttpStatusCode.Unauthorized to GeminiClientError.Unauthorized::class.java,
-            HttpStatusCode.Forbidden to GeminiClientError.Unauthorized::class.java,
-            HttpStatusCode.TooManyRequests to GeminiClientError.RateLimited::class.java,
-            HttpStatusCode.InternalServerError to GeminiClientError.ServerError::class.java,
-            HttpStatusCode.ServiceUnavailable to GeminiClientError.ServerError::class.java,
-            HttpStatusCode.BadRequest to GeminiClientError.BadRequest::class.java,
+            HttpStatusCode.Unauthorized to ByokClientError.Unauthorized::class.java,
+            HttpStatusCode.Forbidden to ByokClientError.Unauthorized::class.java,
+            HttpStatusCode.TooManyRequests to ByokClientError.RateLimited::class.java,
+            HttpStatusCode.InternalServerError to ByokClientError.ServerError::class.java,
+            HttpStatusCode.ServiceUnavailable to ByokClientError.ServerError::class.java,
+            HttpStatusCode.BadRequest to ByokClientError.BadRequest::class.java,
         )
 
         for ((status, expectedClass) in statusCases) {
@@ -386,17 +461,16 @@ class ByokGeminiRestClientTest {
             )
             try {
                 val result = jsonClient.estimateMeal(
-                    modelId = GeminiModelPreset.GEMINI_HELIUM.modelId,
-                    apiKey = "secret-key-999",
+                    config = geminiConfig(apiKey = "secret-key-999"),
                     prompt = "apple",
                 )
-                assertTrue("Expected failure for $status", result is GeminiEstimateResult.Failure)
-                val error = (result as GeminiEstimateResult.Failure).error
+                assertTrue("Expected failure for $status", result is ByokEstimateResult.Failure)
+                val error = (result as ByokEstimateResult.Failure).error
                 assertTrue("Expected ${expectedClass.simpleName} for $status, got $error", expectedClass.isInstance(error))
                 when (error) {
-                    is GeminiClientError.Unauthorized -> assertEquals(status.value, error.statusCode)
-                    is GeminiClientError.ServerError -> assertEquals(status.value, error.statusCode)
-                    is GeminiClientError.BadRequest -> assertEquals(status.value, error.statusCode)
+                    is ByokClientError.Unauthorized -> assertEquals(status.value, error.statusCode)
+                    is ByokClientError.ServerError -> assertEquals(status.value, error.statusCode)
+                    is ByokClientError.BadRequest -> assertEquals(status.value, error.statusCode)
                     else -> Unit
                 }
                 assertFalse("API key must never leak in error message", error.message.contains("secret-key-999"))
@@ -404,7 +478,6 @@ class ByokGeminiRestClientTest {
                 jsonClient.close()
             }
 
-            // Non-JSON HTML error body
             val htmlClient = ByokGeminiRestClient(
                 engine = MockEngine {
                     respond(
@@ -415,15 +488,15 @@ class ByokGeminiRestClientTest {
                 },
             )
             try {
-                val htmlEst = htmlClient.estimateMeal("gemini-helium", "secret-key-999", "apple")
-                assertTrue(htmlEst is GeminiEstimateResult.Failure)
-                val htmlErr = (htmlEst as GeminiEstimateResult.Failure).error
+                val htmlEst = htmlClient.estimateMeal(geminiConfig(apiKey = "secret-key-999"), "apple")
+                assertTrue(htmlEst is ByokEstimateResult.Failure)
+                val htmlErr = (htmlEst as ByokEstimateResult.Failure).error
                 assertTrue("Expected ${expectedClass.simpleName} for HTML $status, got $htmlErr", expectedClass.isInstance(htmlErr))
                 assertFalse(htmlErr.message.contains("secret-key-999"))
 
-                val htmlConn = htmlClient.testConnection("gemini-helium", "secret-key-999")
-                assertTrue(htmlConn is GeminiTestConnectionResult.Failure)
-                val htmlConnErr = (htmlConn as GeminiTestConnectionResult.Failure).error
+                val htmlConn = htmlClient.testConnection(geminiConfig(apiKey = "secret-key-999"))
+                assertTrue(htmlConn is ByokTestConnectionResult.Failure)
+                val htmlConnErr = (htmlConn as ByokTestConnectionResult.Failure).error
                 assertTrue(expectedClass.isInstance(htmlConnErr))
                 assertFalse(htmlConnErr.message.contains("secret-key-999"))
             } finally {
@@ -444,26 +517,25 @@ class ByokGeminiRestClientTest {
         for (ex in networkExceptions) {
             val client = ByokGeminiRestClient(engine = MockEngine { throw ex })
             try {
-                val result = client.estimateMeal("gemini-helium", "secret-key-abc", "pasta")
-                assertTrue("Expected Failure for ${ex::class.simpleName}", result is GeminiEstimateResult.Failure)
-                val err = (result as GeminiEstimateResult.Failure).error
-                assertTrue("Expected NetworkError for ${ex::class.simpleName}, got $err", err is GeminiClientError.NetworkError)
+                val result = client.estimateMeal(geminiConfig(apiKey = "secret-key-abc"), "pasta")
+                assertTrue("Expected Failure for ${ex::class.simpleName}", result is ByokEstimateResult.Failure)
+                val err = (result as ByokEstimateResult.Failure).error
+                assertTrue("Expected NetworkError for ${ex::class.simpleName}, got $err", err is ByokClientError.NetworkError)
                 assertFalse(err.message.contains("secret-key-abc"))
             } finally {
                 client.close()
             }
         }
 
-        // mapPostIllegalArgument: header-related -> Unauthorized(401), other -> BadRequest(400)
         val headerErrClient = ByokGeminiRestClient(
             engine = MockEngine { throw IllegalArgumentException("Invalid header value secret-key-abc") },
         )
         try {
-            val res = headerErrClient.estimateMeal("gemini-helium", "secret-key-abc", "pasta")
-            assertTrue(res is GeminiEstimateResult.Failure)
-            val err = (res as GeminiEstimateResult.Failure).error
-            assertTrue(err is GeminiClientError.Unauthorized)
-            assertEquals(401, (err as GeminiClientError.Unauthorized).statusCode)
+            val res = headerErrClient.estimateMeal(geminiConfig(apiKey = "secret-key-abc"), "pasta")
+            assertTrue(res is ByokEstimateResult.Failure)
+            val err = (res as ByokEstimateResult.Failure).error
+            assertTrue(err is ByokClientError.Unauthorized)
+            assertEquals(401, (err as ByokClientError.Unauthorized).statusCode)
             assertFalse(err.message.contains("secret-key-abc"))
         } finally {
             headerErrClient.close()
@@ -473,11 +545,11 @@ class ByokGeminiRestClientTest {
             engine = MockEngine { throw IllegalArgumentException("Malformed URL configuration") },
         )
         try {
-            val res = configErrClient.estimateMeal("gemini-helium", "secret-key-abc", "pasta")
-            assertTrue(res is GeminiEstimateResult.Failure)
-            val err = (res as GeminiEstimateResult.Failure).error
-            assertTrue(err is GeminiClientError.BadRequest)
-            assertEquals(400, (err as GeminiClientError.BadRequest).statusCode)
+            val res = configErrClient.estimateMeal(geminiConfig(apiKey = "secret-key-abc"), "pasta")
+            assertTrue(res is ByokEstimateResult.Failure)
+            val err = (res as ByokEstimateResult.Failure).error
+            assertTrue(err is ByokClientError.BadRequest)
+            assertEquals(400, (err as ByokClientError.BadRequest).statusCode)
         } finally {
             configErrClient.close()
         }
@@ -485,7 +557,6 @@ class ByokGeminiRestClientTest {
 
     @Test
     fun estimateMealMapsEmbedded200ErrorMalformedAndInvalidResponses() = runBlocking {
-        // HTTP 200 with embedded error object
         val embedded403Client = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(
@@ -496,11 +567,11 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val res = embedded403Client.estimateMeal("gemini-helium", "secret-key-xyz", "rice")
-            assertTrue(res is GeminiEstimateResult.Failure)
-            val err = (res as GeminiEstimateResult.Failure).error
-            assertTrue(err is GeminiClientError.Unauthorized)
-            assertEquals(403, (err as GeminiClientError.Unauthorized).statusCode)
+            val res = embedded403Client.estimateMeal(geminiConfig(apiKey = "secret-key-xyz"), "rice")
+            assertTrue(res is ByokEstimateResult.Failure)
+            val err = (res as ByokEstimateResult.Failure).error
+            assertTrue(err is ByokClientError.Unauthorized)
+            assertEquals(403, (err as ByokClientError.Unauthorized).statusCode)
             assertFalse(err.message.contains("secret-key-xyz"))
         } finally {
             embedded403Client.close()
@@ -536,10 +607,10 @@ class ByokGeminiRestClientTest {
                 },
             )
             try {
-                val result = client.estimateMeal("gemini-helium", "key-123", "rice")
-                assertTrue("Expected Failure for body=$body", result is GeminiEstimateResult.Failure)
-                val error = (result as GeminiEstimateResult.Failure).error
-                assertTrue("Expected MalformedResponse for body=$body, got $error", error is GeminiClientError.MalformedResponse)
+                val result = client.estimateMeal(geminiConfig(apiKey = "key-123"), "rice")
+                assertTrue("Expected Failure for body=$body", result is ByokEstimateResult.Failure)
+                val error = (result as ByokEstimateResult.Failure).error
+                assertTrue("Expected MalformedResponse for body=$body, got $error", error is ByokClientError.MalformedResponse)
             } finally {
                 client.close()
             }
@@ -553,17 +624,15 @@ class ByokGeminiRestClientTest {
         )
         try {
             try {
-                client.estimateMeal("gemini-helium", "key-123", "toast")
+                client.estimateMeal(geminiConfig(), "toast")
                 fail("Expected CancellationException from estimateMeal")
             } catch (_: CancellationException) {
-                // Expected
             }
 
             try {
-                client.testConnection("gemini-helium", "key-123")
+                client.testConnection(geminiConfig())
                 fail("Expected CancellationException from testConnection")
             } catch (_: CancellationException) {
-                // Expected
             }
         } finally {
             client.close()
@@ -599,10 +668,12 @@ class ByokGeminiRestClientTest {
         )
         try {
             val testResult = client.testConnection(
-                modelId = GeminiModelPreset.GEMINI_3_5_FLASH_LITE.modelId,
-                apiKey = "test-key-xyz",
+                geminiConfig(
+                    modelId = GeminiModelPreset.GEMINI_3_5_FLASH_LITE.modelId,
+                    apiKey = "test-key-xyz",
+                ),
             )
-            assertEquals(GeminiTestConnectionResult.Success, testResult)
+            assertEquals(ByokTestConnectionResult.Success, testResult)
             assertEquals("test-key-xyz", capturedApiKey)
             val reqJson = json.parseToJsonElement(capturedBodyText).jsonObject
             val parts = reqJson["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
@@ -613,12 +684,14 @@ class ByokGeminiRestClientTest {
             assertNull(reqJson["tools"])
 
             val estimateResult = client.estimateMeal(
-                modelId = GeminiModelPreset.GEMINI_3_5_FLASH_LITE.modelId,
-                apiKey = "test-key-xyz",
+                config = geminiConfig(
+                    modelId = GeminiModelPreset.GEMINI_3_5_FLASH_LITE.modelId,
+                    apiKey = "test-key-xyz",
+                ),
                 prompt = "oatmeal",
             )
-            assertTrue(estimateResult is GeminiEstimateResult.Failure)
-            assertTrue((estimateResult as GeminiEstimateResult.Failure).error is GeminiClientError.MalformedResponse)
+            assertTrue(estimateResult is ByokEstimateResult.Failure)
+            assertTrue((estimateResult as ByokEstimateResult.Failure).error is ByokClientError.MalformedResponse)
         } finally {
             client.close()
         }
@@ -626,7 +699,6 @@ class ByokGeminiRestClientTest {
 
     @Test
     fun testConnectionMaps401ApiErrorBodyNetworkTimeoutInvalidModelBlank200AndGarbage200() = runBlocking {
-        // 1. HTTP 401
         val unauthorizedClient = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(
@@ -637,16 +709,15 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val unauthResult = unauthorizedClient.testConnection("gemini-helium", "bad-key")
-            assertTrue(unauthResult is GeminiTestConnectionResult.Failure)
-            val err = (unauthResult as GeminiTestConnectionResult.Failure).error
-            assertTrue(err is GeminiClientError.Unauthorized)
-            assertEquals(401, (err as GeminiClientError.Unauthorized).statusCode)
+            val unauthResult = unauthorizedClient.testConnection(geminiConfig(apiKey = "bad-key"))
+            assertTrue(unauthResult is ByokTestConnectionResult.Failure)
+            val err = (unauthResult as ByokTestConnectionResult.Failure).error
+            assertTrue(err is ByokClientError.Unauthorized)
+            assertEquals(401, (err as ByokClientError.Unauthorized).statusCode)
         } finally {
             unauthorizedClient.close()
         }
 
-        // 2. HTTP 200 with embedded error
         val embeddedErrorClient = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(
@@ -657,17 +728,16 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val embeddedResult = embeddedErrorClient.testConnection("gemini-helium", "bad-key")
-            assertTrue(embeddedResult is GeminiTestConnectionResult.Failure)
-            val embeddedErr = (embeddedResult as GeminiTestConnectionResult.Failure).error
+            val embeddedResult = embeddedErrorClient.testConnection(geminiConfig(apiKey = "bad-key"))
+            assertTrue(embeddedResult is ByokTestConnectionResult.Failure)
+            val embeddedErr = (embeddedResult as ByokTestConnectionResult.Failure).error
             assertNotNull(embeddedErr)
-            assertTrue(embeddedErr is GeminiClientError.Unauthorized)
-            assertEquals(403, (embeddedErr as GeminiClientError.Unauthorized).statusCode)
+            assertTrue(embeddedErr is ByokClientError.Unauthorized)
+            assertEquals(403, (embeddedErr as ByokClientError.Unauthorized).statusCode)
         } finally {
             embeddedErrorClient.close()
         }
 
-        // 3. Invalid model IDs rejected without HTTP call
         var calls = 0
         val modelClient = ByokGeminiRestClient(
             engine = MockEngine {
@@ -676,17 +746,16 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val invalidModelResult = modelClient.testConnection("../evil?key=stolen", "valid-key")
-            assertTrue(invalidModelResult is GeminiTestConnectionResult.Failure)
-            val err = (invalidModelResult as GeminiTestConnectionResult.Failure).error
-            assertTrue(err is GeminiClientError.BadRequest)
-            assertEquals(400, (err as GeminiClientError.BadRequest).statusCode)
+            val invalidModelResult = modelClient.testConnection(geminiConfig(modelId = "../evil?key=stolen"))
+            assertTrue(invalidModelResult is ByokTestConnectionResult.Failure)
+            val err = (invalidModelResult as ByokTestConnectionResult.Failure).error
+            assertTrue(err is ByokClientError.BadRequest)
+            assertEquals(400, (err as ByokClientError.BadRequest).statusCode)
             assertEquals(0, calls)
         } finally {
             modelClient.close()
         }
 
-        // 4. Network, timeout, and unresolved address exceptions
         for (ex in listOf(
             IOException("Network down secret-key-1"),
             HttpRequestTimeoutException("https://example.com", 45_000L),
@@ -696,38 +765,36 @@ class ByokGeminiRestClientTest {
         )) {
             val netClient = ByokGeminiRestClient(engine = MockEngine { throw ex })
             try {
-                val res = netClient.testConnection("gemini-helium", "secret-key-1")
-                assertTrue("Expected Failure for ${ex::class.simpleName}", res is GeminiTestConnectionResult.Failure)
-                val err = (res as GeminiTestConnectionResult.Failure).error
-                assertTrue(err is GeminiClientError.NetworkError)
+                val res = netClient.testConnection(geminiConfig(apiKey = "secret-key-1"))
+                assertTrue("Expected Failure for ${ex::class.simpleName}", res is ByokTestConnectionResult.Failure)
+                val err = (res as ByokTestConnectionResult.Failure).error
+                assertTrue(err is ByokClientError.NetworkError)
                 assertFalse(err.message.contains("secret-key-1"))
             } finally {
                 netClient.close()
             }
         }
 
-        // 5. Blank 200 succeeds
         val blank200Client = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(content = "   ", status = HttpStatusCode.OK)
             },
         )
         try {
-            assertEquals(GeminiTestConnectionResult.Success, blank200Client.testConnection("gemini-helium", "valid-key"))
+            assertEquals(ByokTestConnectionResult.Success, blank200Client.testConnection(geminiConfig()))
         } finally {
             blank200Client.close()
         }
 
-        // 6. Garbage non-JSON 200 -> MalformedResponse
         val garbage200Client = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(content = "<html>not json</html>", status = HttpStatusCode.OK)
             },
         )
         try {
-            val res = garbage200Client.testConnection("gemini-helium", "valid-key")
-            assertTrue(res is GeminiTestConnectionResult.Failure)
-            assertTrue((res as GeminiTestConnectionResult.Failure).error is GeminiClientError.MalformedResponse)
+            val res = garbage200Client.testConnection(geminiConfig())
+            assertTrue(res is ByokTestConnectionResult.Failure)
+            assertTrue((res as ByokTestConnectionResult.Failure).error is ByokClientError.MalformedResponse)
         } finally {
             garbage200Client.close()
         }
@@ -751,19 +818,19 @@ class ByokGeminiRestClientTest {
                 "AIzaSecretLeakProbe1234\u00E9",
             )
             for (badKey in badKeys) {
-                val estimateResult = client.estimateMeal("gemini-helium", badKey, "apple")
-                assertTrue("Expected Failure for bad key", estimateResult is GeminiEstimateResult.Failure)
-                val estimateError = (estimateResult as GeminiEstimateResult.Failure).error
-                assertTrue(estimateError is GeminiClientError.Unauthorized)
-                assertEquals(401, (estimateError as GeminiClientError.Unauthorized).statusCode)
+                val estimateResult = client.estimateMeal(geminiConfig(apiKey = badKey), "apple")
+                assertTrue("Expected Failure for bad key", estimateResult is ByokEstimateResult.Failure)
+                val estimateError = (estimateResult as ByokEstimateResult.Failure).error
+                assertTrue(estimateError is ByokClientError.Unauthorized)
+                assertEquals(401, (estimateError as ByokClientError.Unauthorized).statusCode)
                 assertFalse(estimateError.message.contains("AIzaSecretLeakProbe1234"))
                 assertFalse(estimateError.message.contains("X-Injected"))
 
-                val testResult = client.testConnection("gemini-helium", badKey)
-                assertTrue("Expected Failure for bad key", testResult is GeminiTestConnectionResult.Failure)
-                val testError = (testResult as GeminiTestConnectionResult.Failure).error
-                assertTrue(testError is GeminiClientError.Unauthorized)
-                assertEquals(401, (testError as GeminiClientError.Unauthorized).statusCode)
+                val testResult = client.testConnection(geminiConfig(apiKey = badKey))
+                assertTrue("Expected Failure for bad key", testResult is ByokTestConnectionResult.Failure)
+                val testError = (testResult as ByokTestConnectionResult.Failure).error
+                assertTrue(testError is ByokClientError.Unauthorized)
+                assertEquals(401, (testError as ByokClientError.Unauthorized).statusCode)
                 assertFalse(testError.message.contains("AIzaSecretLeakProbe1234"))
                 assertFalse(testError.message.contains("X-Injected"))
             }
@@ -800,9 +867,12 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val result = client.estimateMeal("gemini-3.6-flash", "key-123", "2 pandesal")
-            assertTrue(result is GeminiEstimateResult.Success)
-            val item = (result as GeminiEstimateResult.Success).result.items.single()
+            val result = client.estimateMeal(
+                config = geminiConfig(modelId = "gemini-3.6-flash", apiKey = "key-123"),
+                prompt = "2 pandesal",
+            )
+            assertTrue(result is ByokEstimateResult.Success)
+            val item = (result as ByokEstimateResult.Success).result.items.single()
             assertEquals(2.0, item.servingQuantity!!, 1e-6)
             assertEquals("piece", item.servingUnit)
         } finally {
@@ -812,12 +882,11 @@ class ByokGeminiRestClientTest {
 
     @Test
     fun estimateMealAndTestConnection_doNotFollowRedirectsAndDoNotLeakApiKey() = runBlocking {
-        // 1. MockEngine verifies Ktor followRedirects = false across 301/302/307/308
         val redirectStatuses = listOf(
-            HttpStatusCode.MovedPermanently, // 301
-            HttpStatusCode.Found, // 302
-            HttpStatusCode.TemporaryRedirect, // 307
-            HttpStatusCode.PermanentRedirect, // 308
+            HttpStatusCode.MovedPermanently,
+            HttpStatusCode.Found,
+            HttpStatusCode.TemporaryRedirect,
+            HttpStatusCode.PermanentRedirect,
         )
         for (status in redirectStatuses) {
             val mockRequestCount = AtomicInteger(0)
@@ -832,18 +901,18 @@ class ByokGeminiRestClientTest {
                 },
             )
             try {
-                val estRes = mockClient.estimateMeal("gemini-helium", "secret-redirect-key-111", "apple")
-                assertTrue("Expected failure for $status", estRes is GeminiEstimateResult.Failure)
-                val estErr = (estRes as GeminiEstimateResult.Failure).error
-                assertTrue("Expected ServerError for $status, got $estErr", estErr is GeminiClientError.ServerError)
-                assertEquals(status.value, (estErr as GeminiClientError.ServerError).statusCode)
+                val estRes = mockClient.estimateMeal(geminiConfig(apiKey = "secret-redirect-key-111"), "apple")
+                assertTrue("Expected failure for $status", estRes is ByokEstimateResult.Failure)
+                val estErr = (estRes as ByokEstimateResult.Failure).error
+                assertTrue("Expected ServerError for $status, got $estErr", estErr is ByokClientError.ServerError)
+                assertEquals(status.value, (estErr as ByokClientError.ServerError).statusCode)
                 assertFalse(estErr.message.contains("secret-redirect-key-111"))
 
-                val connRes = mockClient.testConnection("gemini-helium", "secret-redirect-key-111")
-                assertTrue("Expected failure for $status", connRes is GeminiTestConnectionResult.Failure)
-                val connErr = (connRes as GeminiTestConnectionResult.Failure).error
-                assertTrue("Expected ServerError for $status, got $connErr", connErr is GeminiClientError.ServerError)
-                assertEquals(status.value, (connErr as GeminiClientError.ServerError).statusCode)
+                val connRes = mockClient.testConnection(geminiConfig(apiKey = "secret-redirect-key-111"))
+                assertTrue("Expected failure for $status", connRes is ByokTestConnectionResult.Failure)
+                val connErr = (connRes as ByokTestConnectionResult.Failure).error
+                assertTrue("Expected ServerError for $status, got $connErr", connErr is ByokClientError.ServerError)
+                assertEquals(status.value, (connErr as ByokClientError.ServerError).statusCode)
                 assertFalse(connErr.message.contains("secret-redirect-key-111"))
 
                 assertEquals(2, mockRequestCount.get())
@@ -852,7 +921,6 @@ class ByokGeminiRestClientTest {
             }
         }
 
-        // 2. Real loopback HTTP server verifies default OkHttp engine (followRedirects=false) across 301/302/307/308
         val redirectTargetHits = AtomicInteger(0)
         val sourceHits = AtomicInteger(0)
         val currentStatusCode = AtomicInteger(302)
@@ -888,22 +956,27 @@ class ByokGeminiRestClientTest {
         }
         val port = server.port
 
-        val realClient = ByokGeminiRestClient(baseUrl = "http://127.0.0.1:$port")
+        val realClient = ByokGeminiRestClient()
         try {
+            val localConfig = geminiConfig(
+                apiKey = "secret-okhttp-key-222",
+                baseUrl = "http://127.0.0.1:$port",
+                allowLocalHttp = true,
+            )
             for (code in listOf(301, 302, 307, 308)) {
                 currentStatusCode.set(code)
-                val estRes = realClient.estimateMeal("gemini-helium", "secret-okhttp-key-222", "apple")
-                assertTrue("$code response must fail closed instead of succeeding via redirect", estRes is GeminiEstimateResult.Failure)
-                val estErr = (estRes as GeminiEstimateResult.Failure).error
-                assertTrue("Expected ServerError for $code, got $estErr", estErr is GeminiClientError.ServerError)
-                assertEquals(code, (estErr as GeminiClientError.ServerError).statusCode)
+                val estRes = realClient.estimateMeal(localConfig, "apple")
+                assertTrue("$code response must fail closed instead of succeeding via redirect", estRes is ByokEstimateResult.Failure)
+                val estErr = (estRes as ByokEstimateResult.Failure).error
+                assertTrue("Expected ServerError for $code, got $estErr", estErr is ByokClientError.ServerError)
+                assertEquals(code, (estErr as ByokClientError.ServerError).statusCode)
                 assertFalse(estErr.message.contains("secret-okhttp-key-222"))
 
-                val connRes = realClient.testConnection("gemini-helium", "secret-okhttp-key-222")
-                assertTrue("$code response must fail closed in testConnection", connRes is GeminiTestConnectionResult.Failure)
-                val connErr = (connRes as GeminiTestConnectionResult.Failure).error
-                assertTrue("Expected ServerError for $code, got $connErr", connErr is GeminiClientError.ServerError)
-                assertEquals(code, (connErr as GeminiClientError.ServerError).statusCode)
+                val connRes = realClient.testConnection(localConfig)
+                assertTrue("$code response must fail closed in testConnection", connRes is ByokTestConnectionResult.Failure)
+                val connErr = (connRes as ByokTestConnectionResult.Failure).error
+                assertTrue("Expected ServerError for $code, got $connErr", connErr is ByokClientError.ServerError)
+                assertEquals(code, (connErr as ByokClientError.ServerError).statusCode)
                 assertFalse(connErr.message.contains("secret-okhttp-key-222"))
             }
             assertEquals(8, sourceHits.get())
@@ -916,7 +989,6 @@ class ByokGeminiRestClientTest {
 
     @Test
     fun estimateMealAndTestConnection_enforceBoundedResponseByteCapExactBoundaryUtf8ChunksAndEarlyAbort() = runBlocking {
-        // 1. Exact 1,048,576 vs 1,048,577 byte boundary
         val validBodyPrefix = """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\"Egg\",\"estimatedGrams\":50,\"kcal\":72,\"proteinG\":6,\"carbsG\":0,\"fatG\":5,\"assumptions\":\"boiled\",\"confidence\":\"HIGH\"}]}"}]}}]}"""
             .toByteArray(Charsets.UTF_8)
         val exactCapBytes = ByteArray(1_048_576) { idx ->
@@ -936,10 +1008,10 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val estOk = exactClient.estimateMeal("gemini-helium", "key-123", "egg")
-            assertTrue("Exact 1 MiB response must succeed, got $estOk", estOk is GeminiEstimateResult.Success)
-            val connOk = exactClient.testConnection("gemini-helium", "key-123")
-            assertEquals(GeminiTestConnectionResult.Success, connOk)
+            val estOk = exactClient.estimateMeal(geminiConfig(), "egg")
+            assertTrue("Exact 1 MiB response must succeed, got $estOk", estOk is ByokEstimateResult.Success)
+            val connOk = exactClient.testConnection(geminiConfig())
+            assertEquals(ByokTestConnectionResult.Success, connOk)
         } finally {
             exactClient.close()
         }
@@ -954,17 +1026,16 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val estTooBig = overByOneClient.estimateMeal("gemini-helium", "key-123", "egg")
-            assertTrue(estTooBig is GeminiEstimateResult.Failure)
-            assertTrue((estTooBig as GeminiEstimateResult.Failure).error is GeminiClientError.MalformedResponse)
-            val connTooBig = overByOneClient.testConnection("gemini-helium", "key-123")
-            assertTrue(connTooBig is GeminiTestConnectionResult.Failure)
-            assertTrue((connTooBig as GeminiTestConnectionResult.Failure).error is GeminiClientError.MalformedResponse)
+            val estTooBig = overByOneClient.estimateMeal(geminiConfig(), "egg")
+            assertTrue(estTooBig is ByokEstimateResult.Failure)
+            assertTrue((estTooBig as ByokEstimateResult.Failure).error is ByokClientError.MalformedResponse)
+            val connTooBig = overByOneClient.testConnection(geminiConfig())
+            assertTrue(connTooBig is ByokTestConnectionResult.Failure)
+            assertTrue((connTooBig as ByokTestConnectionResult.Failure).error is ByokClientError.MalformedResponse)
         } finally {
             overByOneClient.close()
         }
 
-        // 2. UTF-8 multi-byte characters split across an 8192-byte chunk boundary decode cleanly
         val dishPrefix = "Crème brûlée "
         val targetDish = "${dishPrefix}🍎"
         val prefixText = """{"candidates":[{"content":{"parts":[{"text":"{\"items\":[{\"name\":\""""
@@ -982,16 +1053,15 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val utf8Res = utf8Client.estimateMeal("gemini-helium", "key-123", "dessert")
-            assertTrue("Expected Success for UTF-8 split across 8192-byte boundary, got $utf8Res", utf8Res is GeminiEstimateResult.Success)
-            val itemName = (utf8Res as GeminiEstimateResult.Success).result.items.single().name
+            val utf8Res = utf8Client.estimateMeal(geminiConfig(), "dessert")
+            assertTrue("Expected Success for UTF-8 split across 8192-byte boundary, got $utf8Res", utf8Res is ByokEstimateResult.Success)
+            val itemName = (utf8Res as ByokEstimateResult.Success).result.items.single().name
             assertEquals(targetDish, itemName)
             assertFalse(itemName.contains('\uFFFD'))
         } finally {
             utf8Client.close()
         }
 
-        // 3. Content-Length header pre-check exact boundary (1,048,576 accepted vs 1,048,577 rejected without buffering)
         val exactHeaderCapClient = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(
@@ -999,14 +1069,14 @@ class ByokGeminiRestClientTest {
                     status = HttpStatusCode.OK,
                     headers = headersOf(
                         HttpHeaders.ContentType to listOf("application/json"),
-                        HttpHeaders.ContentLength to listOf(ByokGeminiRestClient.MAX_RESPONSE_BYTES.toString()),
+                        HttpHeaders.ContentLength to listOf(MAX_RESPONSE_BYTES.toString()),
                     ),
                 )
             },
         )
         try {
-            assertTrue(exactHeaderCapClient.estimateMeal("gemini-helium", "key-123", "toast") is GeminiEstimateResult.Success)
-            assertEquals(GeminiTestConnectionResult.Success, exactHeaderCapClient.testConnection("gemini-helium", "key-123"))
+            assertTrue(exactHeaderCapClient.estimateMeal(geminiConfig(), "toast") is ByokEstimateResult.Success)
+            assertEquals(ByokTestConnectionResult.Success, exactHeaderCapClient.testConnection(geminiConfig()))
         } finally {
             exactHeaderCapClient.close()
         }
@@ -1018,24 +1088,23 @@ class ByokGeminiRestClientTest {
                     status = HttpStatusCode.OK,
                     headers = headersOf(
                         HttpHeaders.ContentType to listOf("application/json"),
-                        HttpHeaders.ContentLength to listOf((ByokGeminiRestClient.MAX_RESPONSE_BYTES + 1).toString()),
+                        HttpHeaders.ContentLength to listOf((MAX_RESPONSE_BYTES + 1).toString()),
                     ),
                 )
             },
         )
         try {
-            val estRes = headerCapClient.estimateMeal("gemini-helium", "key-123", "toast")
-            assertTrue(estRes is GeminiEstimateResult.Failure)
-            assertTrue((estRes as GeminiEstimateResult.Failure).error is GeminiClientError.MalformedResponse)
+            val estRes = headerCapClient.estimateMeal(geminiConfig(), "toast")
+            assertTrue(estRes is ByokEstimateResult.Failure)
+            assertTrue((estRes as ByokEstimateResult.Failure).error is ByokClientError.MalformedResponse)
 
-            val connRes = headerCapClient.testConnection("gemini-helium", "key-123")
-            assertTrue(connRes is GeminiTestConnectionResult.Failure)
-            assertTrue((connRes as GeminiTestConnectionResult.Failure).error is GeminiClientError.MalformedResponse)
+            val connRes = headerCapClient.testConnection(geminiConfig())
+            assertTrue(connRes is ByokTestConnectionResult.Failure)
+            assertTrue((connRes as ByokTestConnectionResult.Failure).error is ByokClientError.MalformedResponse)
         } finally {
             headerCapClient.close()
         }
 
-        // 4. Real loopback HTTP server chunked 8 MiB response aborts early without streaming all 8 MiB
         val bytesSent = AtomicLong(0L)
         val handlerDoneRef = AtomicReference<CountDownLatch?>()
         val chunk = ByteArray(32_768) { ' '.code.toByte() }
@@ -1060,7 +1129,6 @@ class ByokGeminiRestClientTest {
                 out.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
                 out.flush()
             } catch (_: IOException) {
-                // Expected when client cancels stream early upon exceeding MAX_RESPONSE_BYTES
             } finally {
                 bytesSent.set(sent)
                 handlerDoneRef.get()?.countDown()
@@ -1068,14 +1136,18 @@ class ByokGeminiRestClientTest {
         }
         val chunkedPort = chunkedServer.port
 
-        val realChunkedClient = ByokGeminiRestClient(baseUrl = "http://127.0.0.1:$chunkedPort")
+        val realChunkedClient = ByokGeminiRestClient()
         try {
+            val localConfig = geminiConfig(
+                baseUrl = "http://127.0.0.1:$chunkedPort",
+                allowLocalHttp = true,
+            )
             val estDone = CountDownLatch(1)
             bytesSent.set(0L)
             handlerDoneRef.set(estDone)
-            val estChunked = realChunkedClient.estimateMeal("gemini-helium", "key-123", "toast")
-            assertTrue(estChunked is GeminiEstimateResult.Failure)
-            assertTrue((estChunked as GeminiEstimateResult.Failure).error is GeminiClientError.MalformedResponse)
+            val estChunked = realChunkedClient.estimateMeal(localConfig, "toast")
+            assertTrue(estChunked is ByokEstimateResult.Failure)
+            assertTrue((estChunked as ByokEstimateResult.Failure).error is ByokClientError.MalformedResponse)
             assertTrue("Expected server handler to terminate after client abort", estDone.await(5, TimeUnit.SECONDS))
             val estSent = bytesSent.get()
             assertTrue("Expected server to send > 1 MiB before abort, sent=$estSent", estSent >= 1_048_576L)
@@ -1084,9 +1156,9 @@ class ByokGeminiRestClientTest {
             val connDone = CountDownLatch(1)
             bytesSent.set(0L)
             handlerDoneRef.set(connDone)
-            val connChunked = realChunkedClient.testConnection("gemini-helium", "key-123")
-            assertTrue(connChunked is GeminiTestConnectionResult.Failure)
-            assertTrue((connChunked as GeminiTestConnectionResult.Failure).error is GeminiClientError.MalformedResponse)
+            val connChunked = realChunkedClient.testConnection(localConfig)
+            assertTrue(connChunked is ByokTestConnectionResult.Failure)
+            assertTrue((connChunked as ByokTestConnectionResult.Failure).error is ByokClientError.MalformedResponse)
             assertTrue("Expected server handler to terminate after testConnection abort", connDone.await(5, TimeUnit.SECONDS))
             val connSent = bytesSent.get()
             assertTrue("Expected server to send > 1 MiB before abort in testConnection, sent=$connSent", connSent >= 1_048_576L)
@@ -1127,7 +1199,6 @@ class ByokGeminiRestClientTest {
             }
         }
 
-        // 1. Mid-stream IOException during readBoundedResponseBody maps to NetworkError via ReadIoFailure
         val ioStreamClient = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(
@@ -1138,22 +1209,21 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val estRes = ioStreamClient.estimateMeal("gemini-helium", "key-123", "toast")
-            assertTrue("Expected Failure on mid-stream IOException, got $estRes", estRes is GeminiEstimateResult.Failure)
-            val estErr = (estRes as GeminiEstimateResult.Failure).error
-            assertTrue("Expected NetworkError, got $estErr", estErr is GeminiClientError.NetworkError)
+            val estRes = ioStreamClient.estimateMeal(geminiConfig(), "toast")
+            assertTrue("Expected Failure on mid-stream IOException, got $estRes", estRes is ByokEstimateResult.Failure)
+            val estErr = (estRes as ByokEstimateResult.Failure).error
+            assertTrue("Expected NetworkError, got $estErr", estErr is ByokClientError.NetworkError)
             assertEquals("Failed to read Gemini response.", estErr.message)
 
-            val connRes = ioStreamClient.testConnection("gemini-helium", "key-123")
-            assertTrue("Expected Failure on mid-stream IOException, got $connRes", connRes is GeminiTestConnectionResult.Failure)
-            val connErr = (connRes as GeminiTestConnectionResult.Failure).error
-            assertTrue("Expected NetworkError, got $connErr", connErr is GeminiClientError.NetworkError)
+            val connRes = ioStreamClient.testConnection(geminiConfig())
+            assertTrue("Expected Failure on mid-stream IOException, got $connRes", connRes is ByokTestConnectionResult.Failure)
+            val connErr = (connRes as ByokTestConnectionResult.Failure).error
+            assertTrue("Expected NetworkError, got $connErr", connErr is ByokClientError.NetworkError)
             assertEquals("Failed to read Gemini connection test response.", connErr.message)
         } finally {
             ioStreamClient.close()
         }
 
-        // 2. Mid-stream CancellationException during readBoundedResponseBody is rethrown
         val cancelStreamClient = ByokGeminiRestClient(
             engine = MockEngine {
                 respond(
@@ -1165,16 +1235,14 @@ class ByokGeminiRestClientTest {
         )
         try {
             try {
-                cancelStreamClient.estimateMeal("gemini-helium", "key-123", "toast")
+                cancelStreamClient.estimateMeal(geminiConfig(), "toast")
                 fail("Expected CancellationException from estimateMeal on mid-stream cancel")
             } catch (_: CancellationException) {
-                // expected
             }
             try {
-                cancelStreamClient.testConnection("gemini-helium", "key-123")
+                cancelStreamClient.testConnection(geminiConfig())
                 fail("Expected CancellationException from testConnection on mid-stream cancel")
             } catch (_: CancellationException) {
-                // expected
             }
         } finally {
             cancelStreamClient.close()
@@ -1191,7 +1259,14 @@ class ByokGeminiRestClientTest {
             produceFile = { File(tempFolder.newFolder(), "byok_routing_prefs.preferences_pb") },
         )
         val prefsStore = UserPreferencesStore(dataStore)
-        val keyStore = FakeApiKeyStore("AIzaRoutingTestKey1234")
+        val keyStore = object : ApiKeyStore {
+            override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+                MutableStateFlow(ApiKeyStatus(true, "••••1234"))
+            override suspend fun getApiKey(provider: AiProviderPreset): String = "AIzaRoutingTestKey1234"
+            override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = true
+            override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) = Unit
+            override suspend fun clearApiKey(provider: AiProviderPreset) = Unit
+        }
         val onlineMonitor = object : NetworkMonitor {
             override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
         }
@@ -1201,11 +1276,11 @@ class ByokGeminiRestClientTest {
             override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
             override suspend fun warmup() = Unit
             override suspend fun supportsStructuredOutput(): Boolean = true
-            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult {
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult {
                 nanoCalls.incrementAndGet()
-                return NanoParsedMealResult(
+                return ParsedMealResult(
                     items = listOf(
-                        NanoParsedFoodItem(
+                        ParsedFoodItem(
                             name = "Fallback Toast",
                             estimatedGrams = 60.0,
                             kcal = 160.0,
@@ -1213,7 +1288,7 @@ class ByokGeminiRestClientTest {
                             carbsG = 30.0,
                             fatG = 2.0,
                             assumptions = "Nano fallback",
-                            confidence = "MEDIUM",
+                            confidence = ConfidenceLevel.MEDIUM,
                         ),
                     ),
                 )
@@ -1236,7 +1311,6 @@ class ByokGeminiRestClientTest {
                         status = HttpStatusCode.OK,
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
-
                     else -> respond(
                         content = "Redirecting",
                         status = HttpStatusCode.Found,
@@ -1259,22 +1333,21 @@ class ByokGeminiRestClientTest {
                         override fun close() = Unit
                     }
             },
-            geminiCloudClient = byokClient,
+            byokAiClient = byokClient,
             geminiNanoClient = nanoClient,
             aiUsageRepository = usageRepo,
+            onDeviceNanoSupported = true,
         )
 
         try {
             prefsStore.setAiRoutingMode(AiRoutingMode.AUTO)
 
-            // 1. TooLarge maps to MalformedResponse -> AiEstimateOutcome.Failure WITHOUT Nano fallback
             modeStatus.set(200)
             val tooLargeOutcome = engine.estimateMeal("toast")
             assertTrue(tooLargeOutcome is AiEstimateOutcome.Failure)
             assertNull((tooLargeOutcome as AiEstimateOutcome.Failure).fallbackReason)
             assertEquals(0, nanoCalls.get())
 
-            // 2. 302 redirect is NOT followed and maps to ServerError -> falls back to Nano cleanly
             modeStatus.set(302)
             val redirectOutcome = engine.estimateMeal("toast")
             assertTrue(redirectOutcome is AiEstimateOutcome.Success)
@@ -1297,7 +1370,6 @@ class ByokGeminiRestClientTest {
             return """{"candidates":[{"content":{"parts":[{"text":"$escaped"}]}}]}"""
         }
 
-        // 1. Exact boundary limits (25 items, 200-char name, 500-char assumptions, 40-char servingUnit) succeed
         val boundaryItems = (1..25).joinToString(",") { idx ->
             val name = if (idx == 1) "N".repeat(200) else "Item $idx"
             val assumptions = if (idx == 1) "A".repeat(500) else "ok"
@@ -1314,14 +1386,13 @@ class ByokGeminiRestClientTest {
             },
         )
         try {
-            val res = boundaryClient.estimateMeal("gemini-helium", "key-123", "banquet")
-            assertTrue("Expected boundary payload to succeed, got $res", res is GeminiEstimateResult.Success)
-            assertEquals(25, (res as GeminiEstimateResult.Success).result.items.size)
+            val res = boundaryClient.estimateMeal(geminiConfig(), "banquet")
+            assertTrue("Expected boundary payload to succeed, got $res", res is ByokEstimateResult.Success)
+            assertEquals(25, (res as ByokEstimateResult.Success).result.items.size)
         } finally {
             boundaryClient.close()
         }
 
-        // 2. Exceeding item count (26), name (>200), assumptions (>500), or servingUnit (>40) fails with specific messages
         val overLimitCases = listOf(
             wrapCandidateJson(
                 """{"items":[${(1..26).joinToString(",") { """{"name":"Item $it","estimatedGrams":50,"kcal":60,"proteinG":2,"carbsG":8,"fatG":2,"assumptions":"ok","confidence":"HIGH"}""" }}]}""",
@@ -1347,10 +1418,10 @@ class ByokGeminiRestClientTest {
                 },
             )
             try {
-                val res = client.estimateMeal("gemini-helium", "key-123", "meal")
-                assertTrue("Expected Failure for over-limit payload ($expectedFragment)", res is GeminiEstimateResult.Failure)
-                val err = (res as GeminiEstimateResult.Failure).error
-                assertTrue("Expected MalformedResponse for $expectedFragment, got $err", err is GeminiClientError.MalformedResponse)
+                val res = client.estimateMeal(geminiConfig(), "meal")
+                assertTrue("Expected Failure for over-limit payload ($expectedFragment)", res is ByokEstimateResult.Failure)
+                val err = (res as ByokEstimateResult.Failure).error
+                assertTrue("Expected MalformedResponse for $expectedFragment, got $err", err is ByokClientError.MalformedResponse)
                 assertTrue(
                     "Expected '$expectedFragment' in '${err.message}'",
                     err.message.contains(expectedFragment, ignoreCase = true),
@@ -1359,6 +1430,19 @@ class ByokGeminiRestClientTest {
                 client.close()
             }
         }
+    }
+
+    @Test
+    fun close_respectsOwnsHttpClientFlag() {
+        val sharedHttpClient = createByokHttpClient(MockEngine { respond("{}", HttpStatusCode.OK) })
+        val nonOwning = ByokGeminiRestClient(httpClient = sharedHttpClient, ownsHttpClient = false)
+        nonOwning.close()
+        val res = runBlocking {
+            ByokGeminiRestClient(httpClient = sharedHttpClient, ownsHttpClient = false)
+                .testConnection(geminiConfig())
+        }
+        assertEquals(ByokTestConnectionResult.Success, res)
+        sharedHttpClient.close()
     }
 
     private class LoopbackHttpServer(
@@ -1417,7 +1501,6 @@ class ByokGeminiRestClientTest {
                 try {
                     serverSocket.close()
                 } catch (_: IOException) {
-                    // Best-effort shutdown
                 }
                 executor.shutdownNow()
             }
@@ -1448,7 +1531,6 @@ class ByokGeminiRestClientTest {
                     val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
                     if (chunkSize == 0) {
                         while (!readAsciiLine(input).isNullOrEmpty()) {
-                            // drain trailing headers
                         }
                         break
                     }
@@ -1458,7 +1540,7 @@ class ByokGeminiRestClientTest {
                         if (read <= 0) return
                         remaining -= read
                     }
-                    readAsciiLine(input) // trailing CRLF after chunk payload
+                    readAsciiLine(input)
                 }
             } else if (contentLength > 0L) {
                 val scratch = ByteArray(4096)

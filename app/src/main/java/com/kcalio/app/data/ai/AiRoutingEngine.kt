@@ -3,11 +3,13 @@ package com.kcalio.app.data.ai
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.repository.AiUsageRepository
+import com.kcalio.app.domain.model.AiEndpointValidation
 import com.kcalio.app.domain.model.AiEstimateOutcome
 import com.kcalio.app.domain.model.AiFallbackReason
 import com.kcalio.app.domain.model.AiPreferences
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.EndpointValidationResult
 import com.kcalio.app.domain.model.NanoFeatureStatus
 import kotlinx.coroutines.CancellationException
 
@@ -17,16 +19,18 @@ class AiRoutingEngine(
     private val userPreferencesStore: UserPreferencesStore,
     private val imagePreprocessor: ImagePreprocessor,
     private val nanoImagePreprocessor: NanoImagePreprocessor,
-    private val geminiCloudClient: GeminiCloudClient,
+    private val byokAiClient: ByokAiClient,
     private val geminiNanoClient: GeminiNanoClient,
     private val aiUsageRepository: AiUsageRepository,
+    private val onDeviceNanoSupported: Boolean = true,
 ) {
     suspend fun estimateMeal(
         prompt: String,
         imageUri: String? = null,
     ): AiEstimateOutcome {
         val prefs = userPreferencesStore.getAiPreferences()
-        if (prefs.routingMode == AiRoutingMode.DISABLED) {
+        val effectiveMode = prefs.effectiveRoutingMode(onDeviceNanoSupported)
+        if (effectiveMode == AiRoutingMode.DISABLED) {
             return AiEstimateOutcome.Disabled(
                 message = "AI estimation is disabled in Settings."
             )
@@ -42,7 +46,7 @@ class AiRoutingEngine(
             )
         }
 
-        return when (prefs.routingMode) {
+        return when (effectiveMode) {
             AiRoutingMode.DISABLED -> AiEstimateOutcome.Disabled(
                 message = "AI estimation is disabled in Settings."
             )
@@ -70,9 +74,17 @@ class AiRoutingEngine(
         imageUri: String? = null,
     ): AiEstimateOutcome {
         val prefs = userPreferencesStore.getAiPreferences()
-        if (prefs.routingMode == AiRoutingMode.DISABLED) {
+        val effectiveMode = prefs.effectiveRoutingMode(onDeviceNanoSupported)
+        if (effectiveMode == AiRoutingMode.DISABLED) {
             return AiEstimateOutcome.Disabled(
                 message = "AI estimation is disabled in Settings."
+            )
+        }
+        if (!onDeviceNanoSupported) {
+            return AiEstimateOutcome.Failure(
+                message = "On-device Gemini Nano is not available in this build.",
+                requiresSettingsAction = false,
+                suggestManualEntry = true,
             )
         }
 
@@ -99,14 +111,32 @@ class AiRoutingEngine(
         imageUri: String?,
         prefs: AiPreferences,
     ): AiEstimateOutcome {
-        val apiKey = apiKeyStore.getApiKey()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return AiEstimateOutcome.Failure(
-                message = "Configure your Gemini API key in Settings before using Cloud BYOK.",
+        val endpoint = when (
+            val validation = AiEndpointValidation.validate(
+                rawUrl = prefs.effectiveBaseUrl,
+                allowLocalHttp = prefs.effectiveAllowLocalHttp,
+            )
+        ) {
+            is EndpointValidationResult.Valid -> validation
+            is EndpointValidationResult.Invalid -> {
+                return AiEstimateOutcome.Failure(
+                    message = validation.message,
+                    requiresSettingsAction = true,
+                    suggestManualEntry = true,
+                )
+            }
+        }
+
+        val apiKey = apiKeyStore.getApiKey(prefs.providerPreset)?.trim().orEmpty()
+        if (prefs.requiresApiKey && apiKey.isEmpty()) {
+            return AiEstimateOutcome.Failure(
+                message = "Configure your ${prefs.providerPreset.displayName} API key in Settings before using Cloud BYOK.",
                 requiresSettingsAction = true,
                 suggestManualEntry = true,
             )
+        }
 
-        if (!networkMonitor.isOnline.value) {
+        if (!endpoint.isPrivateOrLocalHost && !networkMonitor.isOnline.value) {
             return AiEstimateOutcome.Failure(
                 message = "Device is offline and AI mode is set to Cloud BYOK Only.",
                 requiresSettingsAction = false,
@@ -131,24 +161,34 @@ class AiRoutingEngine(
             null
         }
 
-        val clientResult = callByokAndRecordUsage(
-            modelId = prefs.activeModelId,
+        val activeModelId = prefs.activeModelId
+        val groundingUsed = prefs.effectiveGoogleSearchGroundingEnabled
+        val config = ByokRequestConfig(
+            protocol = prefs.effectiveProtocol,
+            baseUrl = endpoint.normalizedUrl,
+            modelId = activeModelId,
             apiKey = apiKey,
+            allowLocalHttp = prefs.effectiveAllowLocalHttp,
+            enableGoogleSearchGrounding = groundingUsed,
+            requiresApiKey = prefs.requiresApiKey,
+        )
+
+        val clientResult = callByokAndRecordUsage(
+            config = config,
             prompt = prompt,
             image = encodedImage,
-            enableGrounding = prefs.googleSearchGroundingEnabled,
         )
 
         return when (clientResult) {
-            is GeminiEstimateResult.Success -> AiEstimateOutcome.Success(
+            is ByokEstimateResult.Success -> AiEstimateOutcome.Success(
                 result = clientResult.result,
                 engineUsed = AiSource.CLOUD_BYOK,
-                modelId = prefs.activeModelId,
-                groundingUsed = prefs.googleSearchGroundingEnabled,
+                modelId = activeModelId,
+                groundingUsed = groundingUsed,
                 fallbackReason = null,
             )
-            is GeminiEstimateResult.Failure -> when (val error = clientResult.error) {
-                is GeminiClientError.Unauthorized -> AiEstimateOutcome.UnauthorizedKeyError(
+            is ByokEstimateResult.Failure -> when (val error = clientResult.error) {
+                is ByokClientError.Unauthorized -> AiEstimateOutcome.UnauthorizedKeyError(
                     statusCode = error.statusCode,
                     message = error.message,
                     canFallbackToNano = false,
@@ -167,7 +207,23 @@ class AiRoutingEngine(
         imageUri: String?,
         prefs: AiPreferences,
     ): AiEstimateOutcome {
-        if (!networkMonitor.isOnline.value) {
+        val endpoint = when (
+            val validation = AiEndpointValidation.validate(
+                rawUrl = prefs.effectiveBaseUrl,
+                allowLocalHttp = prefs.effectiveAllowLocalHttp,
+            )
+        ) {
+            is EndpointValidationResult.Valid -> validation
+            is EndpointValidationResult.Invalid -> {
+                return AiEstimateOutcome.Failure(
+                    message = validation.message,
+                    requiresSettingsAction = true,
+                    suggestManualEntry = true,
+                )
+            }
+        }
+
+        if (!endpoint.isPrivateOrLocalHost && !networkMonitor.isOnline.value) {
             return runNanoEstimate(
                 prompt = prompt,
                 imageUri = imageUri,
@@ -176,13 +232,13 @@ class AiRoutingEngine(
             )
         }
 
-        val apiKey = apiKeyStore.getApiKey()?.trim()?.takeIf { it.isNotEmpty() }
-        if (apiKey == null) {
+        val apiKey = apiKeyStore.getApiKey(prefs.providerPreset)?.trim().orEmpty()
+        if (prefs.requiresApiKey && apiKey.isEmpty()) {
             return runNanoEstimate(
                 prompt = prompt,
                 imageUri = imageUri,
                 fallbackReason = AiFallbackReason.MISSING_API_KEY,
-                cloudFailurePrefix = "No Gemini API key configured",
+                cloudFailurePrefix = "No ${prefs.providerPreset.displayName} API key configured",
             )
         }
 
@@ -203,51 +259,62 @@ class AiRoutingEngine(
             null
         }
 
-        val clientResult = callByokAndRecordUsage(
-            modelId = prefs.activeModelId,
+        val activeModelId = prefs.activeModelId
+        val groundingUsed = prefs.effectiveGoogleSearchGroundingEnabled
+        val config = ByokRequestConfig(
+            protocol = prefs.effectiveProtocol,
+            baseUrl = endpoint.normalizedUrl,
+            modelId = activeModelId,
             apiKey = apiKey,
+            allowLocalHttp = prefs.effectiveAllowLocalHttp,
+            enableGoogleSearchGrounding = groundingUsed,
+            requiresApiKey = prefs.requiresApiKey,
+        )
+
+        val clientResult = callByokAndRecordUsage(
+            config = config,
             prompt = prompt,
             image = encodedImage,
-            enableGrounding = prefs.googleSearchGroundingEnabled,
         )
 
         return when (clientResult) {
-            is GeminiEstimateResult.Success -> AiEstimateOutcome.Success(
+            is ByokEstimateResult.Success -> AiEstimateOutcome.Success(
                 result = clientResult.result,
                 engineUsed = AiSource.CLOUD_BYOK,
-                modelId = prefs.activeModelId,
-                groundingUsed = prefs.googleSearchGroundingEnabled,
+                modelId = activeModelId,
+                groundingUsed = groundingUsed,
                 fallbackReason = null,
             )
-            is GeminiEstimateResult.Failure -> when (val error = clientResult.error) {
-                is GeminiClientError.Unauthorized -> {
-                    val nanoAvailable = geminiNanoClient.refreshStatus() == NanoFeatureStatus.AVAILABLE
+            is ByokEstimateResult.Failure -> when (val error = clientResult.error) {
+                is ByokClientError.Unauthorized -> {
+                    val nanoAvailable = onDeviceNanoSupported &&
+                        geminiNanoClient.refreshStatus() == NanoFeatureStatus.AVAILABLE
                     AiEstimateOutcome.UnauthorizedKeyError(
                         statusCode = error.statusCode,
                         message = error.message,
                         canFallbackToNano = nanoAvailable,
                     )
                 }
-                is GeminiClientError.RateLimited -> runNanoEstimate(
+                is ByokClientError.RateLimited -> runNanoEstimate(
                     prompt = prompt,
                     imageUri = imageUri,
                     fallbackReason = AiFallbackReason.RATE_LIMITED_429,
                     cloudFailurePrefix = error.message,
                 )
-                is GeminiClientError.ServerError -> runNanoEstimate(
+                is ByokClientError.ServerError -> runNanoEstimate(
                     prompt = prompt,
                     imageUri = imageUri,
                     fallbackReason = AiFallbackReason.SERVER_ERROR_5XX,
                     cloudFailurePrefix = error.message,
                 )
-                is GeminiClientError.NetworkError -> runNanoEstimate(
+                is ByokClientError.NetworkError -> runNanoEstimate(
                     prompt = prompt,
                     imageUri = imageUri,
                     fallbackReason = AiFallbackReason.TIMEOUT_OR_NETWORK,
                     cloudFailurePrefix = error.message,
                 )
-                is GeminiClientError.BadRequest,
-                is GeminiClientError.MalformedResponse -> AiEstimateOutcome.Failure(
+                is ByokClientError.BadRequest,
+                is ByokClientError.MalformedResponse -> AiEstimateOutcome.Failure(
                     message = error.message,
                     requiresSettingsAction = false,
                     suggestManualEntry = true,
@@ -257,22 +324,18 @@ class AiRoutingEngine(
     }
 
     private suspend fun callByokAndRecordUsage(
-        modelId: String,
-        apiKey: String,
+        config: ByokRequestConfig,
         prompt: String,
         image: EncodedMealImage?,
-        enableGrounding: Boolean,
-    ): GeminiEstimateResult {
-        val result = geminiCloudClient.estimateMeal(
-            modelId = modelId,
-            apiKey = apiKey,
+    ): ByokEstimateResult {
+        val result = byokAiClient.estimateMeal(
+            config = config,
             prompt = prompt,
             image = image,
-            enableGoogleSearchGrounding = enableGrounding,
         )
         aiUsageRepository.recordUsage(
             engine = AiSource.CLOUD_BYOK,
-            success = result is GeminiEstimateResult.Success,
+            success = result is ByokEstimateResult.Success,
         )
         return result
     }

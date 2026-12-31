@@ -1,12 +1,13 @@
 package com.kcalio.app.domain.usecase
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokClientError
+import com.kcalio.app.data.ai.ByokEstimateResult
 import com.kcalio.app.data.ai.ByokGeminiRestClient
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.EncodedMealImage
-import com.kcalio.app.data.ai.GeminiClientError
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
@@ -15,6 +16,8 @@ import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.AiUsageRepository
 import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.ConfidenceLevel
@@ -34,6 +37,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -76,19 +80,29 @@ class EstimateMealWithByokUseCaseTest {
         userDatabase.close()
     }
 
-    private class FakeApiKeyStore(initialKey: String? = null) : ApiKeyStore {
-        private var key: String? = initialKey
-        private val statusFlow = MutableStateFlow(
-            ApiKeyStatus(isConfigured = !initialKey.isNullOrBlank(), maskedPreview = null)
+    private class FakeApiKeyStore(initialGeminiKey: String? = null) : ApiKeyStore {
+        private val keys = MutableStateFlow(
+            buildMap {
+                initialGeminiKey?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    put(AiProviderPreset.GEMINI, it)
+                }
+            },
         )
-        override val status: Flow<ApiKeyStatus> = statusFlow
-        override suspend fun getApiKey(): String? = key
-        override suspend fun hasApiKey(): Boolean = !key.isNullOrBlank()
-        override suspend fun saveApiKey(rawKey: String) {
-            key = rawKey.trim()
+
+        override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+            keys.map { map ->
+                val v = map[provider]
+                ApiKeyStatus(isConfigured = !v.isNullOrBlank(), maskedPreview = null)
+            }
+
+        override suspend fun getApiKey(provider: AiProviderPreset): String? = keys.value[provider]
+        override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = !keys.value[provider].isNullOrBlank()
+        override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {
+            keys.value = keys.value + (provider to rawKey.trim())
         }
-        override suspend fun clearApiKey() {
-            key = null
+
+        override suspend fun clearApiKey(provider: AiProviderPreset) {
+            keys.value = keys.value - provider
         }
     }
 
@@ -116,10 +130,10 @@ class EstimateMealWithByokUseCaseTest {
         try {
             val imagePreprocessor = FakeImagePreprocessor()
             val missingUseCase = EstimateMealWithByokUseCase(
-                apiKeyStore = FakeApiKeyStore(initialKey = null),
+                apiKeyStore = FakeApiKeyStore(initialGeminiKey = null),
                 userPreferencesStore = userPreferencesStore,
                 imagePreprocessor = imagePreprocessor,
-                geminiCloudClient = client,
+                byokAiClient = client,
                 aiUsageRepository = aiUsageRepository,
             )
 
@@ -130,14 +144,19 @@ class EstimateMealWithByokUseCaseTest {
             assertTrue(missingKeyOutcome is EstimateMealByokOutcome.Failure.MissingApiKey)
 
             val whitespaceKeyUseCase = EstimateMealWithByokUseCase(
-                apiKeyStore = FakeApiKeyStore(initialKey = "   \t\n  "),
+                apiKeyStore = FakeApiKeyStore(initialGeminiKey = "   \t\n  "),
                 userPreferencesStore = userPreferencesStore,
                 imagePreprocessor = imagePreprocessor,
-                geminiCloudClient = client,
+                byokAiClient = client,
                 aiUsageRepository = aiUsageRepository,
             )
             val whitespaceKeyOutcome = whitespaceKeyUseCase(prompt = "2 scrambled eggs", imageUri = "content://photo/1")
             assertTrue(whitespaceKeyOutcome is EstimateMealByokOutcome.Failure.MissingApiKey)
+
+            // Invalid endpoint (CUSTOM with empty baseUrl) fails validation before image prep or network
+            userPreferencesStore.selectProviderPreset(AiProviderPreset.CUSTOM)
+            val invalidEndpointOutcome = missingUseCase(prompt = "2 scrambled eggs", imageUri = "content://photo/1")
+            assertTrue(invalidEndpointOutcome is EstimateMealByokOutcome.Failure.ValidationError)
 
             assertEquals(0, networkCalls)
             assertEquals(0, imagePreprocessor.callCount)
@@ -155,23 +174,19 @@ class EstimateMealWithByokUseCaseTest {
         userPreferencesStore.setCustomModel("custom-nutrition-model_2.0")
         userPreferencesStore.setGoogleSearchGroundingEnabled(false)
 
-        var capturedModelId = ""
+        var capturedConfig: ByokRequestConfig? = null
         var capturedPrompt = ""
-        var capturedGrounding: Boolean? = null
         var capturedHasImage = false
-        val fakeClient = object : GeminiCloudClient {
+        val fakeClient = object : ByokAiClient {
             override suspend fun estimateMeal(
-                modelId: String,
-                apiKey: String,
+                config: ByokRequestConfig,
                 prompt: String,
                 image: EncodedMealImage?,
-                enableGoogleSearchGrounding: Boolean,
-            ): GeminiEstimateResult {
-                capturedModelId = modelId
+            ): ByokEstimateResult {
+                capturedConfig = config
                 capturedPrompt = prompt
-                capturedGrounding = enableGoogleSearchGrounding
                 capturedHasImage = image != null
-                return GeminiEstimateResult.Success(
+                return ByokEstimateResult.Success(
                     ParsedMealResult(
                         items = listOf(
                             ParsedFoodItem("Ramen", 400.0, 520.0, 22.0, 68.0, 16.0),
@@ -180,30 +195,72 @@ class EstimateMealWithByokUseCaseTest {
                 )
             }
 
-            override suspend fun testConnection(
-                modelId: String,
-                apiKey: String,
-            ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+            override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                ByokTestConnectionResult.Success
         }
         val imagePreprocessor = FakeImagePreprocessor()
         val useCase = EstimateMealWithByokUseCase(
             apiKeyStore = FakeApiKeyStore("valid-key-123"),
             userPreferencesStore = userPreferencesStore,
             imagePreprocessor = imagePreprocessor,
-            geminiCloudClient = fakeClient,
+            byokAiClient = fakeClient,
             aiUsageRepository = aiUsageRepository,
         )
 
         val outcome = useCase(prompt = "   ", imageUri = "  content://photo/ramen.jpg  ")
         assertTrue(outcome is EstimateMealByokOutcome.Success)
         val success = outcome as EstimateMealByokOutcome.Success
-        assertEquals("custom-nutrition-model_2.0", capturedModelId)
+        assertEquals("custom-nutrition-model_2.0", capturedConfig?.modelId)
         assertEquals("custom-nutrition-model_2.0", success.modelId)
         assertEquals("", capturedPrompt)
-        assertEquals(false, capturedGrounding)
+        assertEquals(false, capturedConfig?.enableGoogleSearchGrounding)
         assertFalse(success.groundingUsed)
         assertTrue(capturedHasImage)
         assertEquals(1, imagePreprocessor.callCount)
+    }
+
+    @Test
+    fun keylessOllamaAndNonGeminiGroundingSuppressionPropagateCorrectByokRequestConfig() = runBlocking {
+        var capturedConfig: ByokRequestConfig? = null
+        val fakeClient = object : ByokAiClient {
+            override suspend fun estimateMeal(
+                config: ByokRequestConfig,
+                prompt: String,
+                image: EncodedMealImage?,
+            ): ByokEstimateResult {
+                capturedConfig = config
+                return ByokEstimateResult.Success(
+                    ParsedMealResult(listOf(ParsedFoodItem("Oats", 200.0, 150.0, 5.0, 27.0, 3.0))),
+                )
+            }
+
+            override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                ByokTestConnectionResult.Success
+        }
+        val useCase = EstimateMealWithByokUseCase(
+            apiKeyStore = FakeApiKeyStore(initialGeminiKey = "AIzaGeminiKeyOnly"),
+            userPreferencesStore = userPreferencesStore,
+            imagePreprocessor = FakeImagePreprocessor(),
+            byokAiClient = fakeClient,
+            aiUsageRepository = aiUsageRepository,
+        )
+
+        // Stored grounding=true + OLLAMA_LOCAL with no key -> succeeds with groundingUsed=false and requiresApiKey=false
+        userPreferencesStore.setGoogleSearchGroundingEnabled(true)
+        userPreferencesStore.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+        val outcome = useCase(prompt = "Oatmeal")
+        assertTrue(outcome is EstimateMealByokOutcome.Success)
+        val success = outcome as EstimateMealByokOutcome.Success
+        assertFalse(success.groundingUsed)
+        assertEquals(AiProviderPreset.OLLAMA_LOCAL.defaultModelId, success.modelId)
+
+        val config = capturedConfig!!
+        assertEquals(AiProviderProtocol.OPENAI_COMPATIBLE, config.protocol)
+        assertEquals("http://127.0.0.1:11434/v1", config.baseUrl)
+        assertEquals("", config.apiKey)
+        assertTrue(config.allowLocalHttp)
+        assertFalse(config.requiresApiKey)
+        assertFalse(config.enableGoogleSearchGrounding)
     }
 
     @Test
@@ -216,7 +273,7 @@ class EstimateMealWithByokUseCaseTest {
             },
         )
         try {
-            val apiKeyStore = FakeApiKeyStore(initialKey = "valid-key")
+            val apiKeyStore = FakeApiKeyStore(initialGeminiKey = "valid-key")
 
             for (exception in listOf(
                 SecurityException("Permission denied"),
@@ -226,7 +283,7 @@ class EstimateMealWithByokUseCaseTest {
                     apiKeyStore = apiKeyStore,
                     userPreferencesStore = userPreferencesStore,
                     imagePreprocessor = FakeImagePreprocessor { throw exception },
-                    geminiCloudClient = client,
+                    byokAiClient = client,
                     aiUsageRepository = aiUsageRepository,
                 )
 
@@ -240,19 +297,17 @@ class EstimateMealWithByokUseCaseTest {
                 aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).first(),
             )
 
-            // CancellationException during image preparation must propagate
             val cancellingUseCase = EstimateMealWithByokUseCase(
                 apiKeyStore = apiKeyStore,
                 userPreferencesStore = userPreferencesStore,
                 imagePreprocessor = FakeImagePreprocessor { throw CancellationException("cancelled") },
-                geminiCloudClient = client,
+                byokAiClient = client,
                 aiUsageRepository = aiUsageRepository,
             )
             try {
                 cancellingUseCase(prompt = "Lunch", imageUri = "content://photo/cancel")
                 fail("Expected CancellationException to propagate")
             } catch (_: CancellationException) {
-                // Expected
             }
             assertEquals(0, aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).first().totalCount)
         } finally {
@@ -296,11 +351,10 @@ class EstimateMealWithByokUseCaseTest {
                 apiKeyStore = FakeApiKeyStore("valid-key-123"),
                 userPreferencesStore = userPreferencesStore,
                 imagePreprocessor = FakeImagePreprocessor(),
-                geminiCloudClient = client,
+                byokAiClient = client,
                 aiUsageRepository = aiUsageRepository,
             )
 
-            // 1. Success attempt
             val successOutcome = useCase(prompt = "Salmon poke bowl", imageUri = "content://photo/1")
             assertTrue(successOutcome is EstimateMealByokOutcome.Success)
             val success = successOutcome as EstimateMealByokOutcome.Success
@@ -309,36 +363,31 @@ class EstimateMealWithByokUseCaseTest {
             assertEquals("Salmon Bowl", success.result.items.single().name)
             assertEquals(ConfidenceLevel.HIGH, success.result.items.single().confidence)
 
-            // 2. 401 Unauthorized
             nextResponseStatus = HttpStatusCode.Unauthorized
             nextResponseBody = """{"error":{"code":401,"message":"API key invalid"}}"""
             val unauthorizedOutcome = useCase(prompt = "Toast", imageUri = null) as EstimateMealByokOutcome.Failure.ClientFailure
-            assertTrue(unauthorizedOutcome.error is GeminiClientError.Unauthorized)
+            assertTrue(unauthorizedOutcome.error is ByokClientError.Unauthorized)
             assertEquals("gemini-3.6-flash", unauthorizedOutcome.modelId)
 
-            // 3. 429 RateLimited
             nextResponseStatus = HttpStatusCode.TooManyRequests
             nextResponseBody = """{"error":{"code":429,"message":"Quota exceeded"}}"""
             val rateLimitedOutcome = useCase(prompt = "Salad", imageUri = null) as EstimateMealByokOutcome.Failure.ClientFailure
-            assertTrue(rateLimitedOutcome.error is GeminiClientError.RateLimited)
+            assertTrue(rateLimitedOutcome.error is ByokClientError.RateLimited)
 
-            // 4. 503 ServerError
             nextResponseStatus = HttpStatusCode.ServiceUnavailable
             nextResponseBody = """{"error":{"code":503,"message":"Down"}}"""
             val serverOutcome = useCase(prompt = "Soup", imageUri = null) as EstimateMealByokOutcome.Failure.ClientFailure
-            assertTrue(serverOutcome.error is GeminiClientError.ServerError)
+            assertTrue(serverOutcome.error is ByokClientError.ServerError)
 
-            // 5. 400 BadRequest
             nextResponseStatus = HttpStatusCode.BadRequest
             nextResponseBody = """{"error":{"code":400,"message":"Bad request"}}"""
             val badReqOutcome = useCase(prompt = "Tea", imageUri = null) as EstimateMealByokOutcome.Failure.ClientFailure
-            assertTrue(badReqOutcome.error is GeminiClientError.BadRequest)
+            assertTrue(badReqOutcome.error is ByokClientError.BadRequest)
 
-            // 6. MalformedResponse
             nextResponseStatus = HttpStatusCode.OK
             nextResponseBody = """{"candidates":[{"content":{"parts":[{"text":"not-json"}]}}]}"""
             val malformedOutcome = useCase(prompt = "Cake", imageUri = null) as EstimateMealByokOutcome.Failure.ClientFailure
-            assertTrue(malformedOutcome.error is GeminiClientError.MalformedResponse)
+            assertTrue(malformedOutcome.error is ByokClientError.MalformedResponse)
 
             assertEquals(
                 AiUsageSummary(totalCount = 6, successCount = 1, failureCount = 5),
@@ -348,29 +397,24 @@ class EstimateMealWithByokUseCaseTest {
             client.close()
         }
 
-        // 7. NetworkError
         val networkErrorUseCase = EstimateMealWithByokUseCase(
             apiKeyStore = FakeApiKeyStore("valid-key-123"),
             userPreferencesStore = userPreferencesStore,
             imagePreprocessor = FakeImagePreprocessor(),
-            geminiCloudClient = object : GeminiCloudClient {
+            byokAiClient = object : ByokAiClient {
                 override suspend fun estimateMeal(
-                    modelId: String,
-                    apiKey: String,
+                    config: ByokRequestConfig,
                     prompt: String,
                     image: EncodedMealImage?,
-                    enableGoogleSearchGrounding: Boolean,
-                ): GeminiEstimateResult = GeminiEstimateResult.Failure(GeminiClientError.NetworkError("Offline"))
+                ): ByokEstimateResult = ByokEstimateResult.Failure(ByokClientError.NetworkError("Offline"))
 
-                override suspend fun testConnection(
-                    modelId: String,
-                    apiKey: String,
-                ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+                override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                    ByokTestConnectionResult.Success
             },
             aiUsageRepository = aiUsageRepository,
         )
         val networkOutcome = networkErrorUseCase(prompt = "Pasta", imageUri = null) as EstimateMealByokOutcome.Failure.ClientFailure
-        assertTrue(networkOutcome.error is GeminiClientError.NetworkError)
+        assertTrue(networkOutcome.error is ByokClientError.NetworkError)
         assertEquals(
             AiUsageSummary(totalCount = 7, successCount = 1, failureCount = 6),
             aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).first(),
@@ -379,28 +423,24 @@ class EstimateMealWithByokUseCaseTest {
 
     @Test
     fun clientCancellationPropagatesWithoutRecordingUsage_andRecordUsageErrorPropagates() = runBlocking {
-        val cancellingClient = object : GeminiCloudClient {
+        val cancellingClient = object : ByokAiClient {
             override suspend fun estimateMeal(
-                modelId: String,
-                apiKey: String,
+                config: ByokRequestConfig,
                 prompt: String,
                 image: EncodedMealImage?,
-                enableGoogleSearchGrounding: Boolean,
-            ): GeminiEstimateResult {
+            ): ByokEstimateResult {
                 throw CancellationException("Cancelled mid-flight")
             }
 
-            override suspend fun testConnection(
-                modelId: String,
-                apiKey: String,
-            ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+            override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                ByokTestConnectionResult.Success
         }
 
         val cancellingUseCase = EstimateMealWithByokUseCase(
             apiKeyStore = FakeApiKeyStore("valid-key"),
             userPreferencesStore = userPreferencesStore,
             imagePreprocessor = FakeImagePreprocessor(),
-            geminiCloudClient = cancellingClient,
+            byokAiClient = cancellingClient,
             aiUsageRepository = aiUsageRepository,
         )
 
@@ -408,7 +448,6 @@ class EstimateMealWithByokUseCaseTest {
             cancellingUseCase(prompt = "Coffee", imageUri = null)
             fail("Expected CancellationException to propagate")
         } catch (_: CancellationException) {
-            // Expected
         }
 
         assertEquals(
@@ -416,7 +455,6 @@ class EstimateMealWithByokUseCaseTest {
             aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).first(),
         )
 
-        // If recordUsage throws, it propagates instead of silently returning Success
         val throwingRepo = object : AiUsageRepository {
             override suspend fun recordUsage(engine: AiSource, success: Boolean): Long {
                 throw IllegalStateException("DB write failed")
@@ -429,21 +467,17 @@ class EstimateMealWithByokUseCaseTest {
             apiKeyStore = FakeApiKeyStore("valid-key"),
             userPreferencesStore = userPreferencesStore,
             imagePreprocessor = FakeImagePreprocessor(),
-            geminiCloudClient = object : GeminiCloudClient {
+            byokAiClient = object : ByokAiClient {
                 override suspend fun estimateMeal(
-                    modelId: String,
-                    apiKey: String,
+                    config: ByokRequestConfig,
                     prompt: String,
                     image: EncodedMealImage?,
-                    enableGoogleSearchGrounding: Boolean,
-                ): GeminiEstimateResult = GeminiEstimateResult.Success(
+                ): ByokEstimateResult = ByokEstimateResult.Success(
                     ParsedMealResult(listOf(ParsedFoodItem("Egg", 50.0, 72.0, 6.0, 0.4, 4.8))),
                 )
 
-                override suspend fun testConnection(
-                    modelId: String,
-                    apiKey: String,
-                ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+                override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                    ByokTestConnectionResult.Success
             },
             aiUsageRepository = throwingRepo,
         )

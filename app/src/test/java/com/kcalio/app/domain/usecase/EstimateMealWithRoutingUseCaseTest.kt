@@ -2,18 +2,17 @@ package com.kcalio.app.domain.usecase
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.kcalio.app.data.ai.AiRoutingEngine
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokClientError
+import com.kcalio.app.data.ai.ByokEstimateResult
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.EncodedMealImage
-import com.kcalio.app.data.ai.GeminiClientError
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
 import com.kcalio.app.data.ai.GeminiNanoClient
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.ai.NanoDownloadEvent
 import com.kcalio.app.data.ai.NanoImagePreprocessor
 import com.kcalio.app.data.ai.NanoMealImage
-import com.kcalio.app.data.ai.NanoParsedFoodItem
-import com.kcalio.app.data.ai.NanoParsedMealResult
 import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
@@ -23,7 +22,9 @@ import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.domain.model.AiEstimateOutcome
 import com.kcalio.app.domain.model.AiFallbackReason
+import com.kcalio.app.domain.model.AiProviderPreset
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.NanoFeatureStatus
 import com.kcalio.app.domain.model.ParsedFoodItem
 import com.kcalio.app.domain.model.ParsedMealResult
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -54,7 +56,7 @@ class EstimateMealWithRoutingUseCaseTest {
     fun invoke_forwardsPromptAndNullableImageUriAndPreservesOutcomes() = runBlocking {
         var lastPrompt: String? = null
         var lastImage: EncodedMealImage? = null
-        var nextCloudResult: GeminiEstimateResult = GeminiEstimateResult.Success(
+        var nextCloudResult: ByokEstimateResult = ByokEstimateResult.Success(
             ParsedMealResult(
                 items = listOf(
                     ParsedFoodItem(
@@ -79,7 +81,6 @@ class EstimateMealWithRoutingUseCaseTest {
             onCloudImageUri = { receivedImageUris.add(it) },
         )
         try {
-            // Text-only (null imageUri)
             val textOutcome = harness.useCase(prompt = "Rice bowl", imageUri = null)
             assertTrue(textOutcome is AiEstimateOutcome.Success)
             val textSuccess = textOutcome as AiEstimateOutcome.Success
@@ -89,16 +90,14 @@ class EstimateMealWithRoutingUseCaseTest {
             assertNull(lastImage)
             assertTrue(receivedImageUris.isEmpty())
 
-            // Non-null imageUri forwarded to preprocessor and cloud client
             val imageOutcome = harness.useCase(prompt = "Salad", imageUri = "content://photo/1")
             assertTrue(imageOutcome is AiEstimateOutcome.Success)
             assertEquals("Salad", lastPrompt)
             assertEquals(listOf("content://photo/1"), receivedImageUris)
             assertTrue(lastImage != null)
 
-            // UnauthorizedKeyError outcome preserved unchanged
-            nextCloudResult = GeminiEstimateResult.Failure(
-                GeminiClientError.Unauthorized(statusCode = 401, message = "Invalid key"),
+            nextCloudResult = ByokEstimateResult.Failure(
+                ByokClientError.Unauthorized(statusCode = 401, message = "Invalid key"),
             )
             val unauthOutcome = harness.useCase(prompt = "Soup", imageUri = null)
             assertTrue(unauthOutcome is AiEstimateOutcome.UnauthorizedKeyError)
@@ -125,14 +124,12 @@ class EstimateMealWithRoutingUseCaseTest {
             },
         )
         try {
-            // Null imageUri
             val textOutcome = harness.useCase.useExplicitNanoFallback(prompt = "Oatmeal", imageUri = null)
             assertTrue(textOutcome is AiEstimateOutcome.Success)
             val textSuccess = textOutcome as AiEstimateOutcome.Success
             assertEquals(AiSource.ON_DEVICE_NANO, textSuccess.engineUsed)
             assertEquals(AiFallbackReason.EXPLICIT_USER_AFTER_UNAUTHORIZED, textSuccess.fallbackReason)
 
-            // Non-null imageUri
             val imgOutcome = harness.useCase.useExplicitNanoFallback(prompt = "Sandwich", imageUri = "content://photo/2")
             assertTrue(imgOutcome is AiEstimateOutcome.Success)
             val imgSuccess = imgOutcome as AiEstimateOutcome.Success
@@ -142,6 +139,31 @@ class EstimateMealWithRoutingUseCaseTest {
             assertEquals(listOf("Oatmeal", "Sandwich"), nanoPrompts)
             assertEquals(listOf(false, true), nanoImagesPresent)
             assertEquals(listOf("content://photo/2"), nanoImageUris)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun fossFlavor_useExplicitNanoFallbackAnd401NeverInvokeNano() = runBlocking {
+        var nanoCalled = false
+        val harness = createHarness(
+            onDeviceNanoSupported = false,
+            cloudHandler = { _, _ ->
+                ByokEstimateResult.Failure(
+                    ByokClientError.Unauthorized(statusCode = 401, message = "Unauthorized"),
+                )
+            },
+            onNanoCall = { _, _ -> nanoCalled = true },
+        )
+        try {
+            val unauth = harness.useCase(prompt = "Toast")
+            assertTrue(unauth is AiEstimateOutcome.UnauthorizedKeyError)
+            assertFalse((unauth as AiEstimateOutcome.UnauthorizedKeyError).canFallbackToNano)
+
+            val explicit = harness.useCase.useExplicitNanoFallback(prompt = "Toast")
+            assertTrue(explicit is AiEstimateOutcome.Failure)
+            assertFalse(nanoCalled)
         } finally {
             harness.close()
         }
@@ -161,7 +183,8 @@ class EstimateMealWithRoutingUseCaseTest {
     }
 
     private fun createHarness(
-        cloudHandler: suspend (String, EncodedMealImage?) -> GeminiEstimateResult,
+        onDeviceNanoSupported: Boolean = true,
+        cloudHandler: suspend (String, EncodedMealImage?) -> ByokEstimateResult,
         onCloudImageUri: (String) -> Unit = {},
         onNanoImageUri: (String) -> Unit = {},
         onNanoCall: (String, Boolean) -> Unit = { _, _ -> },
@@ -178,11 +201,12 @@ class EstimateMealWithRoutingUseCaseTest {
             override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
         }
         val apiKeyStore = object : ApiKeyStore {
-            override val status: Flow<ApiKeyStatus> = MutableStateFlow(ApiKeyStatus(true, "••••1234"))
-            override suspend fun getApiKey(): String = "AIzaTestKey1234"
-            override suspend fun hasApiKey(): Boolean = true
-            override suspend fun saveApiKey(rawKey: String) = Unit
-            override suspend fun clearApiKey() = Unit
+            override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+                MutableStateFlow(ApiKeyStatus(true, "••••1234"))
+            override suspend fun getApiKey(provider: AiProviderPreset): String = "AIzaTestKey1234"
+            override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = true
+            override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) = Unit
+            override suspend fun clearApiKey(provider: AiProviderPreset) = Unit
         }
         val gateway = object : NanoPromptGateway {
             override suspend fun checkStatus(): NanoFeatureStatus = NanoFeatureStatus.AVAILABLE
@@ -192,11 +216,11 @@ class EstimateMealWithRoutingUseCaseTest {
             override suspend fun generateStructuredMeal(
                 prompt: String,
                 image: NanoMealImage?,
-            ): NanoParsedMealResult {
+            ): ParsedMealResult {
                 onNanoCall(prompt, image != null)
-                return NanoParsedMealResult(
+                return ParsedMealResult(
                     items = listOf(
-                        NanoParsedFoodItem(
+                        ParsedFoodItem(
                             name = "Nano Fallback Item",
                             estimatedGrams = 150.0,
                             kcal = 220.0,
@@ -204,7 +228,7 @@ class EstimateMealWithRoutingUseCaseTest {
                             carbsG = 24.0,
                             fatG = 8.0,
                             assumptions = "On-device estimate",
-                            confidence = "MEDIUM",
+                            confidence = ConfidenceLevel.MEDIUM,
                         ),
                     ),
                 )
@@ -218,19 +242,15 @@ class EstimateMealWithRoutingUseCaseTest {
             isAppInForeground = { true },
             ioDispatcher = Dispatchers.IO,
         )
-        val cloudClient = object : GeminiCloudClient {
+        val cloudClient = object : ByokAiClient {
             override suspend fun estimateMeal(
-                modelId: String,
-                apiKey: String,
+                config: ByokRequestConfig,
                 prompt: String,
                 image: EncodedMealImage?,
-                enableGoogleSearchGrounding: Boolean,
-            ): GeminiEstimateResult = cloudHandler(prompt, image)
+            ): ByokEstimateResult = cloudHandler(prompt, image)
 
-            override suspend fun testConnection(
-                modelId: String,
-                apiKey: String,
-            ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+            override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult =
+                ByokTestConnectionResult.Success
         }
         val imagePreprocessor = object : ImagePreprocessor {
             override suspend fun prepareImage(uriString: String): EncodedMealImage {
@@ -252,9 +272,10 @@ class EstimateMealWithRoutingUseCaseTest {
             userPreferencesStore = prefsStore,
             imagePreprocessor = imagePreprocessor,
             nanoImagePreprocessor = nanoImagePreprocessor,
-            geminiCloudClient = cloudClient,
+            byokAiClient = cloudClient,
             geminiNanoClient = nanoClient,
             aiUsageRepository = RoomAiUsageRepository(userDb),
+            onDeviceNanoSupported = onDeviceNanoSupported,
         )
         return Harness(
             useCase = EstimateMealWithRoutingUseCase(engine),

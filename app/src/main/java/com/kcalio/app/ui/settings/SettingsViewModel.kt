@@ -7,9 +7,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
-import com.kcalio.app.data.ai.GeminiCloudClient
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.GeminiNanoClient
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.local.backup.BackupResult
 import com.kcalio.app.data.local.backup.ExportResult
 import com.kcalio.app.data.local.backup.JsonCsvExporter
@@ -22,12 +23,16 @@ import com.kcalio.app.data.repository.AiUsageRepository
 import com.kcalio.app.data.repository.GoalRepository
 import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.model.ActiveGoal
+import com.kcalio.app.domain.model.AiEndpointValidation
 import com.kcalio.app.domain.model.AiModelValidation
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.AppColorPalette
+import com.kcalio.app.domain.model.EndpointValidationResult
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
@@ -39,16 +44,21 @@ import com.kcalio.app.domain.model.UserProfilePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.Writer
@@ -74,6 +84,9 @@ data class SettingsUiState(
     val customModelDraft: String = "",
     val isCustomModelOptionSelected: Boolean = false,
     val customModelError: String? = null,
+    val endpointUrlDraft: String = "",
+    val endpointUrlError: String? = null,
+    val allowLocalHttpDraft: Boolean = false,
     val keyFeedbackMessage: String? = null,
     val keyFeedbackIsError: Boolean = false,
     val testConnectionState: TestConnectionUiState = TestConnectionUiState.Idle,
@@ -89,14 +102,18 @@ data class SettingsUiState(
     val goalFeedbackMessage: String? = null,
     val goalFeedbackIsError: Boolean = false,
     val todayDate: LocalDate = LocalDate.now(),
+    val onDeviceNanoSupported: Boolean = true,
     val isLoaded: Boolean = true,
-)
+) {
+    val effectiveRoutingMode: AiRoutingMode
+        get() = aiPreferences.effectiveRoutingMode(onDeviceNanoSupported)
+}
 
 class SettingsViewModel(
     private val savedStateHandle: SavedStateHandle,
     private val apiKeyStore: ApiKeyStore,
     private val userPreferencesStore: UserPreferencesStore,
-    private val geminiCloudClient: GeminiCloudClient,
+    private val byokAiClient: ByokAiClient,
     private val aiUsageRepository: AiUsageRepository,
     private val geminiNanoClient: GeminiNanoClient? = null,
     private val backupManager: WalSafeSqliteBackupManager? = null,
@@ -106,6 +123,7 @@ class SettingsViewModel(
     private val weightRepository: WeightRepository? = null,
     private val saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
     private val todayProvider: () -> LocalDate = LocalDate::now,
+    private val onDeviceNanoSupported: Boolean = true,
 ) : ViewModel() {
 
     private val customModelDraftOverrideFlow: StateFlow<String?> = savedStateHandle.getStateFlow(
@@ -118,11 +136,14 @@ class SettingsViewModel(
     )
 
     private val customModelErrorFlow = MutableStateFlow<String?>(null)
-    private val keyFeedbackFlow = MutableStateFlow<Pair<String, Boolean>?>(null)
+    private val endpointUrlDraftOverrideFlow = MutableStateFlow<String?>(null)
+    private val endpointUrlErrorFlow = MutableStateFlow<String?>(null)
+    private val allowLocalHttpDraftOverrideFlow = MutableStateFlow<Boolean?>(null)
+    private val keyFeedbackFlow = MutableStateFlow<VaultStatusMessage?>(null)
     private val testConnectionStateFlow = MutableStateFlow<TestConnectionUiState>(TestConnectionUiState.Idle)
     private val clearKeyInputEventIdFlow = MutableStateFlow<Long?>(null)
     private val isVaultBusyFlow = MutableStateFlow(false)
-    private val goalFeedbackFlow = MutableStateFlow<Pair<String, Boolean>?>(null)
+    private val goalFeedbackFlow = MutableStateFlow<VaultStatusMessage?>(null)
     private val todayDate: LocalDate = todayProvider()
     private val todayIso: String = todayDate.toString()
     private val vaultStatusFlow = MutableStateFlow<VaultStatusMessage?>(
@@ -134,17 +155,25 @@ class SettingsViewModel(
         NanoAvailabilityState.Unavailable("On-device Gemini Nano is not available on this device."),
     )
     private val nanoAvailabilityFlow: StateFlow<NanoAvailabilityState> =
-        geminiNanoClient?.availabilityState ?: fallbackNanoAvailabilityFlow
+        if (onDeviceNanoSupported) {
+            geminiNanoClient?.availabilityState ?: fallbackNanoAvailabilityFlow
+        } else {
+            fallbackNanoAvailabilityFlow
+        }
 
     private val eventIdGenerator = AtomicLong(0L)
     private val testConnectionToken = AtomicLong(0L)
     private var testConnectionJob: Job? = null
+    private val endpointConfigMutex = Mutex()
+    private val endpointUrlDraftToken = AtomicLong(0L)
+    private val allowLocalHttpDraftToken = AtomicLong(0L)
 
     init {
-        if (geminiNanoClient != null) {
+        if (onDeviceNanoSupported && geminiNanoClient != null) {
             viewModelScope.launch {
                 val routingMode = try {
-                    userPreferencesStore.getAiPreferences().routingMode
+                    userPreferencesStore.getAiPreferences()
+                        .effectiveRoutingMode(onDeviceNanoSupported = true)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Exception) {
@@ -157,13 +186,29 @@ class SettingsViewModel(
         }
     }
 
-    private data class DraftState(
+    private data class ModelDraftState(
         val customModelDraftOverride: String?,
         val isCustomSelectedOverride: Boolean?,
         val customModelError: String?,
-        val keyFeedback: Pair<String, Boolean>?,
+    )
+
+    private data class EndpointDraftState(
+        val endpointUrlDraftOverride: String?,
+        val endpointUrlError: String?,
+        val allowLocalHttpDraftOverride: Boolean?,
+    )
+
+    private data class FeedbackDraftState(
+        val keyFeedback: VaultStatusMessage?,
         val testConnectionState: TestConnectionUiState,
         val clearKeyInputEventId: Long?,
+    )
+
+    private data class AiSectionSnapshot(
+        val aiPreferences: AiPreferences,
+        val apiKeyStatus: ApiKeyStatus,
+        val cloudByokUsage: AiUsageSummary,
+        val onDeviceNanoUsage: AiUsageSummary,
     )
 
     private data class VaultAndNanoState(
@@ -173,9 +218,38 @@ class SettingsViewModel(
         val activeGoal: ActiveGoal?,
         val profilePreferences: UserProfilePreferences,
         val latestWeightKg: Double?,
-        val goalFeedback: Pair<String, Boolean>?,
+        val goalFeedback: VaultStatusMessage?,
         val themePreferences: ThemePreferences,
     )
+
+    private data class GoalSnapshot(
+        val activeGoal: ActiveGoal?,
+        val profilePreferences: UserProfilePreferences,
+        val latestWeightKg: Double?,
+        val goalFeedback: VaultStatusMessage?,
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val apiKeyStatusFlow: Flow<ApiKeyStatus> =
+        userPreferencesStore.aiPreferences
+            .map { it.providerPreset }
+            .distinctUntilChanged()
+            .flatMapLatest { preset -> apiKeyStore.statusFor(preset) }
+            .distinctUntilChanged()
+
+    private val aiSectionFlow: Flow<AiSectionSnapshot> = combine(
+        userPreferencesStore.aiPreferences,
+        apiKeyStatusFlow,
+        aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).distinctUntilChanged(),
+        aiUsageRepository.observeUsage(AiSource.ON_DEVICE_NANO).distinctUntilChanged(),
+    ) { aiPrefs, keyStatus, cloudByokUsage, onDeviceNanoUsage ->
+        AiSectionSnapshot(
+            aiPreferences = aiPrefs,
+            apiKeyStatus = keyStatus,
+            cloudByokUsage = cloudByokUsage,
+            onDeviceNanoUsage = onDeviceNanoUsage,
+        )
+    }.distinctUntilChanged()
 
     private val goalStateFlow = combine(
         goalRepository?.observeActiveGoal(todayIso)?.distinctUntilChanged() ?: flowOf(null),
@@ -193,37 +267,40 @@ class SettingsViewModel(
         )
     }.distinctUntilChanged()
 
-    private data class GoalSnapshot(
-        val activeGoal: ActiveGoal?,
-        val profilePreferences: UserProfilePreferences,
-        val latestWeightKg: Double?,
-        val goalFeedback: Pair<String, Boolean>?,
-    )
-
-    private val transientDraftFlow = combine(
+    private val modelDraftFlow = combine(
         customModelDraftOverrideFlow,
         isCustomSelectedOverrideFlow,
         customModelErrorFlow,
-        keyFeedbackFlow,
-        testConnectionStateFlow,
-        clearKeyInputEventIdFlow,
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
-        DraftState(
-            customModelDraftOverride = values[0] as String?,
-            isCustomSelectedOverride = values[1] as Boolean?,
-            customModelError = values[2] as String?,
-            keyFeedback = values[3] as Pair<String, Boolean>?,
-            testConnectionState = values[4] as TestConnectionUiState,
-            clearKeyInputEventId = values[5] as Long?,
+    ) { customDraft, isCustomSelected, customError ->
+        ModelDraftState(
+            customModelDraftOverride = customDraft,
+            isCustomSelectedOverride = isCustomSelected,
+            customModelError = customError,
         )
     }.distinctUntilChanged()
 
-    private val usagePairFlow = combine(
-        aiUsageRepository.observeUsage(AiSource.CLOUD_BYOK).distinctUntilChanged(),
-        aiUsageRepository.observeUsage(AiSource.ON_DEVICE_NANO).distinctUntilChanged(),
-    ) { cloudByokUsage, onDeviceNanoUsage ->
-        cloudByokUsage to onDeviceNanoUsage
+    private val endpointDraftFlow = combine(
+        endpointUrlDraftOverrideFlow,
+        endpointUrlErrorFlow,
+        allowLocalHttpDraftOverrideFlow,
+    ) { urlDraft, urlError, allowLocalOverride ->
+        EndpointDraftState(
+            endpointUrlDraftOverride = urlDraft,
+            endpointUrlError = urlError,
+            allowLocalHttpDraftOverride = allowLocalOverride,
+        )
+    }.distinctUntilChanged()
+
+    private val feedbackDraftFlow = combine(
+        keyFeedbackFlow,
+        testConnectionStateFlow,
+        clearKeyInputEventIdFlow,
+    ) { keyFeedback, testState, clearEventId ->
+        FeedbackDraftState(
+            keyFeedback = keyFeedback,
+            testConnectionState = testState,
+            clearKeyInputEventId = clearEventId,
+        )
     }.distinctUntilChanged()
 
     private val vaultAndNanoFlow = combine(
@@ -246,34 +323,43 @@ class SettingsViewModel(
     }.distinctUntilChanged()
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        apiKeyStore.status,
-        userPreferencesStore.aiPreferences,
-        usagePairFlow,
-        transientDraftFlow,
+        aiSectionFlow,
+        modelDraftFlow,
+        endpointDraftFlow,
+        feedbackDraftFlow,
         vaultAndNanoFlow,
-    ) { keyStatus, aiPrefs, usagePair, draft, vaultAndNano ->
+    ) { aiSection, modelDraft, endpointDraft, feedbackDraft, vaultAndNano ->
+        val aiPrefs = aiSection.aiPreferences
         SettingsUiState(
             themePreferences = vaultAndNano.themePreferences,
-            apiKeyStatus = keyStatus,
+            apiKeyStatus = aiSection.apiKeyStatus,
             aiPreferences = aiPrefs,
-            customModelDraft = draft.customModelDraftOverride ?: aiPrefs.customModelId,
-            isCustomModelOptionSelected = draft.isCustomSelectedOverride ?: aiPrefs.useCustomModel,
-            customModelError = draft.customModelError,
-            keyFeedbackMessage = draft.keyFeedback?.first,
-            keyFeedbackIsError = draft.keyFeedback?.second ?: false,
-            testConnectionState = draft.testConnectionState,
-            cloudByokUsage = usagePair.first,
-            clearKeyInputEventId = draft.clearKeyInputEventId,
+            customModelDraft = modelDraft.customModelDraftOverride ?: aiPrefs.customModelId,
+            isCustomModelOptionSelected = modelDraft.isCustomSelectedOverride ?: aiPrefs.useCustomModel,
+            customModelError = modelDraft.customModelError,
+            endpointUrlDraft = endpointDraft.endpointUrlDraftOverride ?: aiPrefs.effectiveBaseUrl,
+            endpointUrlError = endpointDraft.endpointUrlError,
+            allowLocalHttpDraft = if (aiPrefs.providerPreset.supportsLocalHttp) {
+                endpointDraft.allowLocalHttpDraftOverride ?: aiPrefs.effectiveAllowLocalHttp
+            } else {
+                false
+            },
+            keyFeedbackMessage = feedbackDraft.keyFeedback?.message,
+            keyFeedbackIsError = feedbackDraft.keyFeedback?.isError ?: false,
+            testConnectionState = feedbackDraft.testConnectionState,
+            cloudByokUsage = aiSection.cloudByokUsage,
+            clearKeyInputEventId = feedbackDraft.clearKeyInputEventId,
             nanoAvailabilityState = vaultAndNano.nanoAvailabilityState,
-            onDeviceNanoUsage = usagePair.second,
+            onDeviceNanoUsage = aiSection.onDeviceNanoUsage,
             isVaultBusy = vaultAndNano.isVaultBusy,
             vaultStatusMessage = vaultAndNano.vaultStatusMessage,
             activeGoal = vaultAndNano.activeGoal,
             profilePreferences = vaultAndNano.profilePreferences,
             latestWeightKg = vaultAndNano.latestWeightKg,
-            goalFeedbackMessage = vaultAndNano.goalFeedback?.first,
-            goalFeedbackIsError = vaultAndNano.goalFeedback?.second ?: false,
+            goalFeedbackMessage = vaultAndNano.goalFeedback?.message,
+            goalFeedbackIsError = vaultAndNano.goalFeedback?.isError ?: false,
             todayDate = todayDate,
+            onDeviceNanoSupported = onDeviceNanoSupported,
             isLoaded = true,
         )
     }.stateIn(
@@ -283,6 +369,7 @@ class SettingsViewModel(
             nanoAvailabilityState = nanoAvailabilityFlow.value,
             vaultStatusMessage = vaultStatusFlow.value,
             todayDate = todayDate,
+            onDeviceNanoSupported = onDeviceNanoSupported,
             isLoaded = false,
         ),
     )
@@ -303,15 +390,17 @@ class SettingsViewModel(
             }
         }
         if (resolvedUseCase == null) {
-            goalFeedbackFlow.value = "Goal storage is unavailable." to true
+            goalFeedbackFlow.value = VaultStatusMessage("Goal storage is unavailable.", isError = true)
             return
         }
         viewModelScope.launch {
             try {
                 when (val result = resolvedUseCase(input)) {
                     is GoalCalculationResult.Success -> {
-                        goalFeedbackFlow.value =
-                            "Daily goal saved: ${result.plan.kcalTarget} kcal/day." to false
+                        goalFeedbackFlow.value = VaultStatusMessage(
+                            message = "Daily goal saved: ${result.plan.kcalTarget} kcal/day.",
+                            isError = false,
+                        )
                     }
 
                     is GoalCalculationResult.Invalid -> {
@@ -325,13 +414,16 @@ class SettingsViewModel(
                             GoalValidationError.InvalidMacros ->
                                 "Enter valid non-negative macro gram targets."
                         }
-                        goalFeedbackFlow.value = message to true
+                        goalFeedbackFlow.value = VaultStatusMessage(message = message, isError = true)
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                goalFeedbackFlow.value = (e.message ?: "Could not save daily goal.") to true
+                goalFeedbackFlow.value = VaultStatusMessage(
+                    message = e.message ?: "Could not save daily goal.",
+                    isError = true,
+                )
             }
         }
     }
@@ -365,10 +457,14 @@ class SettingsViewModel(
     }
 
     fun setAiRoutingMode(mode: AiRoutingMode) {
+        if (!onDeviceNanoSupported && mode == AiRoutingMode.NANO_ONLY) {
+            return
+        }
         viewModelScope.launch {
             try {
                 userPreferencesStore.setAiRoutingMode(mode)
-                if (geminiNanoClient != null &&
+                if (onDeviceNanoSupported &&
+                    geminiNanoClient != null &&
                     (mode == AiRoutingMode.AUTO || mode == AiRoutingMode.NANO_ONLY)
                 ) {
                     geminiNanoClient.refreshStatus()
@@ -376,16 +472,21 @@ class SettingsViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                keyFeedbackFlow.value = (e.message ?: "Could not update AI routing mode.") to true
+                keyFeedbackFlow.value = VaultStatusMessage(
+                    message = e.message ?: "Could not update AI routing mode.",
+                    isError = true,
+                )
             }
         }
     }
 
     fun refreshNanoStatus() {
+        if (!onDeviceNanoSupported) return
         val client = geminiNanoClient ?: return
         viewModelScope.launch {
             val routingMode = try {
-                userPreferencesStore.getAiPreferences().routingMode
+                userPreferencesStore.getAiPreferences()
+                    .effectiveRoutingMode(onDeviceNanoSupported = true)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -398,9 +499,124 @@ class SettingsViewModel(
     }
 
     fun startNanoDownload() {
-        val routingMode = uiState.value.aiPreferences.routingMode
+        if (!onDeviceNanoSupported) return
+        val routingMode = uiState.value.effectiveRoutingMode
         if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
             geminiNanoClient?.startDownload()
+        }
+    }
+
+    fun selectProviderPreset(preset: AiProviderPreset) {
+        cancelInFlightTestConnection()
+        savedStateHandle[KEY_CUSTOM_MODEL_DRAFT] = null
+        savedStateHandle[KEY_IS_CUSTOM_SELECTED_DRAFT] = null
+        customModelErrorFlow.value = null
+        endpointUrlDraftToken.incrementAndGet()
+        allowLocalHttpDraftToken.incrementAndGet()
+        endpointUrlDraftOverrideFlow.value = null
+        endpointUrlErrorFlow.value = null
+        allowLocalHttpDraftOverrideFlow.value = null
+        keyFeedbackFlow.value = null
+        clearKeyInputEventIdFlow.value = eventIdGenerator.incrementAndGet()
+
+        viewModelScope.launch {
+            try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.selectProviderPreset(preset)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                keyFeedbackFlow.value = VaultStatusMessage(
+                    message = e.message ?: "Could not switch AI provider.",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun setCustomProtocol(protocol: AiProviderProtocol) {
+        cancelInFlightTestConnection()
+        customModelErrorFlow.value = null
+        viewModelScope.launch {
+            try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.setCustomProtocol(protocol)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                endpointUrlErrorFlow.value = e.message ?: "Could not update protocol."
+            }
+        }
+    }
+
+    fun updateEndpointUrlDraft(draft: String) {
+        if (endpointUrlDraftOverrideFlow.value != draft) {
+            endpointUrlDraftToken.incrementAndGet()
+            endpointUrlDraftOverrideFlow.value = draft
+        }
+        if (endpointUrlErrorFlow.value != null) {
+            endpointUrlErrorFlow.value = null
+        }
+    }
+
+    fun applyEndpointUrl() {
+        val candidate = (endpointUrlDraftOverrideFlow.value ?: uiState.value.endpointUrlDraft).trim()
+        val currentState = uiState.value
+        val allowLocal = currentState.aiPreferences.providerPreset.supportsLocalHttp &&
+            (allowLocalHttpDraftOverrideFlow.value ?: currentState.allowLocalHttpDraft)
+        val validation = AiEndpointValidation.validate(candidate, allowLocal)
+        if (validation is EndpointValidationResult.Invalid) {
+            endpointUrlErrorFlow.value = validation.message
+            return
+        }
+        val normalized = (validation as EndpointValidationResult.Valid).normalizedUrl
+        val urlToken = endpointUrlDraftToken.incrementAndGet()
+        val allowLocalToken = allowLocalHttpDraftToken.incrementAndGet()
+        endpointUrlErrorFlow.value = null
+        endpointUrlDraftOverrideFlow.value = normalized
+        cancelInFlightTestConnection()
+        viewModelScope.launch {
+            try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.updateEndpointConfig(
+                        baseUrl = normalized,
+                        allowLocalHttp = allowLocal,
+                    )
+                }
+                if (endpointUrlDraftToken.get() == urlToken) {
+                    endpointUrlDraftOverrideFlow.value = null
+                }
+                if (allowLocalHttpDraftToken.get() == allowLocalToken) {
+                    allowLocalHttpDraftOverrideFlow.value = null
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                endpointUrlErrorFlow.value = e.message ?: "Could not save endpoint URL."
+            }
+        }
+    }
+
+    fun setAllowLocalHttp(enabled: Boolean) {
+        cancelInFlightTestConnection()
+        val allowLocalToken = allowLocalHttpDraftToken.incrementAndGet()
+        allowLocalHttpDraftOverrideFlow.value = enabled
+        endpointUrlErrorFlow.value = null
+        viewModelScope.launch {
+            try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.setAllowLocalHttp(enabled)
+                }
+                if (allowLocalHttpDraftToken.get() == allowLocalToken) {
+                    allowLocalHttpDraftOverrideFlow.value = null
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                endpointUrlErrorFlow.value = e.message ?: "Could not update local HTTP setting."
+            }
         }
     }
 
@@ -624,14 +840,26 @@ class SettingsViewModel(
     fun saveApiKey(rawKey: String) {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
-            keyFeedbackFlow.value = "Enter a Gemini API key before saving." to true
+            keyFeedbackFlow.value = VaultStatusMessage("Enter an API key before saving.", isError = true)
             return
         }
         cancelInFlightTestConnection()
         viewModelScope.launch {
+            val preset = try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.getAiPreferences().providerPreset
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                AiProviderPreset.GEMINI
+            }
             try {
-                apiKeyStore.saveApiKey(trimmed)
-                keyFeedbackFlow.value = "Gemini API key saved securely." to false
+                apiKeyStore.saveApiKey(preset, trimmed)
+                keyFeedbackFlow.value = VaultStatusMessage(
+                    message = "${preset.displayName} API key saved securely.",
+                    isError = false,
+                )
                 cancelInFlightTestConnection()
                 clearKeyInputEventIdFlow.value = eventIdGenerator.incrementAndGet()
             } catch (ce: CancellationException) {
@@ -640,7 +868,7 @@ class SettingsViewModel(
                 val safeMessage = redactSecret(e.message, trimmed)
                     ?.takeIf { it.isNotBlank() }
                     ?: "Could not save API key."
-                keyFeedbackFlow.value = safeMessage to true
+                keyFeedbackFlow.value = VaultStatusMessage(message = safeMessage, isError = true)
             }
         }
     }
@@ -648,9 +876,21 @@ class SettingsViewModel(
     fun clearApiKey() {
         cancelInFlightTestConnection()
         viewModelScope.launch {
+            val preset = try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.getAiPreferences().providerPreset
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                AiProviderPreset.GEMINI
+            }
             try {
-                apiKeyStore.clearApiKey()
-                keyFeedbackFlow.value = "Gemini API key cleared." to false
+                apiKeyStore.clearApiKey(preset)
+                keyFeedbackFlow.value = VaultStatusMessage(
+                    message = "${preset.displayName} API key cleared.",
+                    isError = false,
+                )
                 cancelInFlightTestConnection()
                 clearKeyInputEventIdFlow.value = eventIdGenerator.incrementAndGet()
             } catch (ce: CancellationException) {
@@ -658,7 +898,7 @@ class SettingsViewModel(
             } catch (e: Exception) {
                 val safeMessage = e.message?.takeIf { it.isNotBlank() }
                     ?: "Could not clear API key."
-                keyFeedbackFlow.value = safeMessage to true
+                keyFeedbackFlow.value = VaultStatusMessage(message = safeMessage, isError = true)
             }
         }
     }
@@ -678,35 +918,71 @@ class SettingsViewModel(
         testConnectionJob = viewModelScope.launch {
             var resolvedKey: String? = unsavedTrimmed.ifEmpty { null }
             try {
+                val aiPrefs = endpointConfigMutex.withLock {
+                    userPreferencesStore.getAiPreferences()
+                }
+                val candidateUrl = (endpointUrlDraftOverrideFlow.value ?: aiPrefs.effectiveBaseUrl).trim()
+                val candidateAllowLocal = aiPrefs.providerPreset.supportsLocalHttp &&
+                    (allowLocalHttpDraftOverrideFlow.value ?: aiPrefs.effectiveAllowLocalHttp)
+                val endpoint = when (
+                    val validation = AiEndpointValidation.validate(candidateUrl, candidateAllowLocal)
+                ) {
+                    is EndpointValidationResult.Valid -> validation
+                    is EndpointValidationResult.Invalid -> {
+                        if (testConnectionToken.get() == requestToken) {
+                            testConnectionStateFlow.value = TestConnectionUiState.Error(validation.message)
+                        }
+                        return@launch
+                    }
+                }
+
                 val keyToTest = if (unsavedTrimmed.isNotEmpty()) {
                     unsavedTrimmed
                 } else {
-                    apiKeyStore.getApiKey()?.trim().orEmpty().also { stored ->
+                    apiKeyStore.getApiKey(aiPrefs.providerPreset)?.trim().orEmpty().also { stored ->
                         if (stored.isNotEmpty()) {
                             resolvedKey = stored
                         }
                     }
                 }
-                if (keyToTest.isEmpty()) {
+                if (aiPrefs.requiresApiKey && keyToTest.isEmpty()) {
                     if (testConnectionToken.get() == requestToken) {
                         testConnectionStateFlow.value = TestConnectionUiState.Error(
-                            "Enter or save a Gemini API key before testing connection.",
+                            "Enter or save a ${aiPrefs.providerPreset.displayName} API key before testing connection.",
                         )
                     }
                     return@launch
                 }
 
-                val modelId = userPreferencesStore.getAiPreferences().activeModelId
-                val result = geminiCloudClient.testConnection(modelId = modelId, apiKey = keyToTest)
+                val modelId = aiPrefs.activeModelId
+                if (!AiModelValidation.isValidModelId(modelId, aiPrefs.effectiveProtocol)) {
+                    if (testConnectionToken.get() == requestToken) {
+                        testConnectionStateFlow.value = TestConnectionUiState.Error(
+                            "Enter and apply a valid model ID before testing connection.",
+                        )
+                    }
+                    return@launch
+                }
+
+                val config = ByokRequestConfig(
+                    protocol = aiPrefs.effectiveProtocol,
+                    baseUrl = endpoint.normalizedUrl,
+                    modelId = modelId,
+                    apiKey = keyToTest,
+                    allowLocalHttp = candidateAllowLocal,
+                    enableGoogleSearchGrounding = false,
+                    requiresApiKey = aiPrefs.requiresApiKey,
+                )
+                val result = byokAiClient.testConnection(config)
                 if (testConnectionToken.get() != requestToken) {
                     return@launch
                 }
                 when (result) {
-                    is GeminiTestConnectionResult.Success -> {
+                    is ByokTestConnectionResult.Success -> {
                         testConnectionStateFlow.value = TestConnectionUiState.Success(modelId)
                     }
 
-                    is GeminiTestConnectionResult.Failure -> {
+                    is ByokTestConnectionResult.Failure -> {
                         val safeMessage = redactSecret(
                             redactSecret(result.error.message, unsavedTrimmed),
                             resolvedKey,
@@ -728,13 +1004,32 @@ class SettingsViewModel(
         }
     }
 
+    fun selectModel(modelId: String) {
+        savedStateHandle[KEY_IS_CUSTOM_SELECTED_DRAFT] = false
+        customModelErrorFlow.value = null
+        cancelInFlightTestConnection()
+        viewModelScope.launch {
+            try {
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.selectModel(modelId)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                customModelErrorFlow.value = e.message ?: "Could not select model."
+            }
+        }
+    }
+
     fun selectPresetModel(preset: GeminiModelPreset) {
         savedStateHandle[KEY_IS_CUSTOM_SELECTED_DRAFT] = false
         customModelErrorFlow.value = null
         cancelInFlightTestConnection()
         viewModelScope.launch {
             try {
-                userPreferencesStore.selectPresetModel(preset)
+                endpointConfigMutex.withLock {
+                    userPreferencesStore.selectPresetModel(preset)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -759,18 +1054,26 @@ class SettingsViewModel(
 
     fun applyCustomModel() {
         val candidate = (customModelDraftOverrideFlow.value ?: uiState.value.customModelDraft).trim()
-        if (!AiModelValidation.isValidModelId(candidate)) {
-            customModelErrorFlow.value =
-                "Enter a valid model ID (letters, numbers, '.', '_', '-', up to 128 chars)."
-            return
-        }
-        customModelErrorFlow.value = null
         cancelInFlightTestConnection()
-        savedStateHandle[KEY_CUSTOM_MODEL_DRAFT] = candidate
-        savedStateHandle[KEY_IS_CUSTOM_SELECTED_DRAFT] = true
         viewModelScope.launch {
             try {
-                userPreferencesStore.setCustomModel(candidate)
+                endpointConfigMutex.withLock {
+                    val protocol = userPreferencesStore.getAiPreferences().effectiveProtocol
+                    if (!AiModelValidation.isValidModelId(candidate, protocol)) {
+                        customModelErrorFlow.value = when (protocol) {
+                            AiProviderProtocol.GEMINI ->
+                                "Enter a valid model ID (letters, numbers, '.', '_', '-', up to 128 chars)."
+                            AiProviderProtocol.OPENAI_COMPATIBLE,
+                            AiProviderProtocol.ANTHROPIC ->
+                                "Enter a valid model ID (1–128 chars; letters, numbers, '.', '_', ':', '/', '-', no '..' or '//')."
+                        }
+                    } else {
+                        customModelErrorFlow.value = null
+                        savedStateHandle[KEY_CUSTOM_MODEL_DRAFT] = candidate
+                        savedStateHandle[KEY_IS_CUSTOM_SELECTED_DRAFT] = true
+                        userPreferencesStore.setCustomModel(candidate)
+                    }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -800,7 +1103,10 @@ class SettingsViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                keyFeedbackFlow.value = (e.message ?: "Could not update grounding setting.") to true
+                keyFeedbackFlow.value = VaultStatusMessage(
+                    message = e.message ?: "Could not update grounding setting.",
+                    isError = true,
+                )
             }
         }
     }
@@ -813,7 +1119,7 @@ class SettingsViewModel(
         fun factory(
             apiKeyStore: ApiKeyStore,
             userPreferencesStore: UserPreferencesStore,
-            geminiCloudClient: GeminiCloudClient,
+            byokAiClient: ByokAiClient,
             aiUsageRepository: AiUsageRepository,
             geminiNanoClient: GeminiNanoClient? = null,
             backupManager: WalSafeSqliteBackupManager? = null,
@@ -823,6 +1129,7 @@ class SettingsViewModel(
             weightRepository: WeightRepository? = null,
             saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
             todayProvider: () -> LocalDate = LocalDate::now,
+            onDeviceNanoSupported: Boolean = true,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -837,7 +1144,7 @@ class SettingsViewModel(
                     savedStateHandle = savedStateHandle,
                     apiKeyStore = apiKeyStore,
                     userPreferencesStore = userPreferencesStore,
-                    geminiCloudClient = geminiCloudClient,
+                    byokAiClient = byokAiClient,
                     aiUsageRepository = aiUsageRepository,
                     geminiNanoClient = geminiNanoClient,
                     backupManager = backupManager,
@@ -847,6 +1154,7 @@ class SettingsViewModel(
                     weightRepository = weightRepository,
                     saveGoalPlanUseCase = saveGoalPlanUseCase,
                     todayProvider = todayProvider,
+                    onDeviceNanoSupported = onDeviceNanoSupported,
                 ) as T
             }
         }

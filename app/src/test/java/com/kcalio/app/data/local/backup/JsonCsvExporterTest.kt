@@ -21,6 +21,8 @@ import com.kcalio.app.data.repository.RoomFoodCatalogRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.ActivityLevel
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AppColorPalette
@@ -247,6 +249,11 @@ class JsonCsvExporterTest {
             assertTrue(decoded.settings.googleSearchGroundingEnabled)
             assertEquals("DARK", decoded.settings.themeMode)
             assertEquals("TERRACOTTA_HARVEST", decoded.settings.colorPalette)
+            assertEquals("GEMINI", decoded.settings.aiProviderPreset)
+            assertEquals("GEMINI", decoded.settings.aiProviderProtocol)
+            assertEquals("https://generativelanguage.googleapis.com", decoded.settings.aiProviderBaseUrl)
+            assertFalse(decoded.settings.aiAllowLocalHttp)
+            assertEquals("gemini-custom-test", decoded.settings.selectedModelId)
 
             assertEquals(1, decoded.data.customFoods.size)
             val exportedCustom = decoded.data.customFoods.single()
@@ -709,6 +716,94 @@ class JsonCsvExporterTest {
             weightFailure as ExportResult.Failure
             assertTrue(weightFailure.message.contains("Weight write error"))
             assertTrue(weightFailure.cause is IOException)
+        } finally {
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun jsonExport_exportsMultiProviderNonSecretMetadata_andExcludesAllProviderSecretsAndTinkKeysets() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "multiprovider_export_prefs.preferences_pb") },
+            ),
+        )
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-30T12:00:00Z"), ZoneOffset.UTC)
+
+        try {
+            val aead: Aead = KeysetHandle
+                .generateNew(KeyTemplates.get("AES256_GCM").toParameters())
+                .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+            val keyFile = File(tempFolder.newFolder(), EncryptedApiKeyStore.ENCRYPTED_API_KEY_FILE_NAME)
+            val apiKeyStore = EncryptedApiKeyStore.createForAead(keyFile, aead, prefsScope)
+            val providerSecrets = mapOf(
+                AiProviderPreset.GEMINI to "AIzaSecretGeminiExportKey111",
+                AiProviderPreset.OPENAI to "sk-openai-ExportSecretKey222",
+                AiProviderPreset.ANTHROPIC to "sk-ant-ExportSecretKey333",
+                AiProviderPreset.OPENROUTER to "sk-or-ExportSecretKey444",
+                AiProviderPreset.GROQ to "gsk_ExportSecretKey555",
+                AiProviderPreset.CUSTOM to "custom-bearer-SecretKey666",
+            )
+            providerSecrets.forEach { (preset, key) -> apiKeyStore.saveApiKey(preset, key) }
+
+            val exporter = JsonCsvExporter(
+                customFoodDao = userDb.customFoodDao(),
+                catalogFavoriteDao = userDb.catalogFavoriteDao(),
+                foodLogDao = userDb.foodLogDao(),
+                goalDao = userDb.goalDao(),
+                weightDao = userDb.weightDao(),
+                aiUsageLogDao = userDb.aiUsageLogDao(),
+                userPreferencesStore = prefsStore,
+                clock = fixedClock,
+            )
+
+            // 1. OLLAMA_LOCAL with LAN URL and allowLocalHttp = true
+            prefsStore.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+            prefsStore.setProviderBaseUrl("http://192.168.1.50:11434/v1/")
+            prefsStore.selectModel("llama3.2-vision:11b")
+
+            val ollamaOut = ByteArrayOutputStream()
+            assertEquals(ExportResult.Success, exporter.exportJsonBackupToStream(ollamaOut))
+            val ollamaJson = ollamaOut.toString(Charsets.UTF_8.name())
+            for (secret in providerSecrets.values) {
+                assertFalse("Provider key leaked in export JSON", ollamaJson.contains(secret))
+            }
+            assertFalse(ollamaJson.contains("kcalio_tink_keyset"))
+            assertFalse(ollamaJson.contains("encrypted_api_key"))
+            assertFalse(ollamaJson.contains("keysByProvider"))
+
+            val ollamaDecoded = Json.decodeFromString(KcalioJsonExport.serializer(), ollamaJson)
+            assertEquals("OLLAMA_LOCAL", ollamaDecoded.settings.aiProviderPreset)
+            assertEquals("OPENAI_COMPATIBLE", ollamaDecoded.settings.aiProviderProtocol)
+            assertEquals("http://192.168.1.50:11434/v1", ollamaDecoded.settings.aiProviderBaseUrl)
+            assertTrue(ollamaDecoded.settings.aiAllowLocalHttp)
+            assertEquals("llama3.2-vision:11b", ollamaDecoded.settings.selectedModelId)
+
+            // 2. CUSTOM with ANTHROPIC protocol and custom model ID
+            prefsStore.selectProviderPreset(AiProviderPreset.CUSTOM)
+            prefsStore.updateEndpointConfig(
+                baseUrl = "https://claude-proxy.example.com/",
+                allowLocalHttp = false,
+                protocol = AiProviderProtocol.ANTHROPIC,
+            )
+            prefsStore.setCustomModel("org/claude-sonnet-4-5:prod")
+
+            val customOut = ByteArrayOutputStream()
+            assertEquals(ExportResult.Success, exporter.exportJsonBackupToStream(customOut))
+            val customJson = customOut.toString(Charsets.UTF_8.name())
+            for (secret in providerSecrets.values) {
+                assertFalse("Provider key leaked in custom export JSON", customJson.contains(secret))
+            }
+            val customDecoded = Json.decodeFromString(KcalioJsonExport.serializer(), customJson)
+            assertEquals("CUSTOM", customDecoded.settings.aiProviderPreset)
+            assertEquals("ANTHROPIC", customDecoded.settings.aiProviderProtocol)
+            assertEquals("https://claude-proxy.example.com", customDecoded.settings.aiProviderBaseUrl)
+            assertFalse(customDecoded.settings.aiAllowLocalHttp)
+            assertEquals("org/claude-sonnet-4-5:prod", customDecoded.settings.selectedModelId)
         } finally {
             prefsScope.coroutineContext.job.cancelAndJoin()
             userDb.close()

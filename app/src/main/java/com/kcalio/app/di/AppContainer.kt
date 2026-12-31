@@ -1,14 +1,15 @@
 package com.kcalio.app.di
 
 import android.content.Context
+import com.kcalio.app.BuildConfig
 import com.kcalio.app.data.ai.AiRoutingEngine
 import com.kcalio.app.data.ai.AndroidImagePreprocessor
 import com.kcalio.app.data.ai.AndroidNanoImagePreprocessor
 import com.kcalio.app.data.ai.AndroidNetworkMonitor
-import com.kcalio.app.data.ai.ByokGeminiRestClient
-import com.kcalio.app.data.ai.GeminiCloudClient
+import com.kcalio.app.data.ai.ByokAiClient
 import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.ai.MultiProviderByokClient
 import com.kcalio.app.data.ai.NanoImagePreprocessor
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.backup.JsonCsvExporter
@@ -76,7 +77,7 @@ data class AppDependencies(
     val aiUsageRepository: AiUsageRepository,
     val imagePreprocessor: ImagePreprocessor,
     val nanoImagePreprocessor: NanoImagePreprocessor,
-    val geminiCloudClient: GeminiCloudClient,
+    val byokAiClient: ByokAiClient,
     val geminiNanoClient: GeminiNanoClient,
     val networkMonitor: NetworkMonitor,
     val aiRoutingEngine: AiRoutingEngine,
@@ -169,7 +170,7 @@ class AppContainer(
     private var initializationStarted = false
 
     @Volatile
-    private var geminiClientCloseable: AutoCloseable? = null
+    private var byokClientCloseable: AutoCloseable? = null
 
     @Volatile
     private var catalogDatabaseSingleton: CatalogDatabase? = null
@@ -178,7 +179,7 @@ class AppContainer(
     private var apiKeyStoreSingleton: ApiKeyStore? = null
 
     @Volatile
-    private var geminiCloudClientSingleton: GeminiCloudClient? = null
+    private var byokAiClientSingleton: ByokAiClient? = null
 
     @Volatile
     private var reconcileUseCaseSingleton: ReconcileAiItemsWithCatalogUseCase? = null
@@ -224,9 +225,9 @@ class AppContainer(
                 catalogDatabaseSingleton = catalogDb
                 apiKeyStoreSingleton = apiKeyStore
 
-                val byokClient = ByokGeminiRestClient()
-                geminiClientCloseable = byokClient
-                geminiCloudClientSingleton = byokClient
+                val byokClient = MultiProviderByokClient()
+                byokClientCloseable = byokClient
+                byokAiClientSingleton = byokClient
 
                 val reconcileUseCase = ReconcileAiItemsWithCatalogUseCase(
                     catalogDao = catalogDb.catalogDao(),
@@ -237,7 +238,7 @@ class AppContainer(
                     userDatabase = database,
                     catalogDatabase = catalogDb,
                     apiKeyStore = apiKeyStore,
-                    geminiCloudClient = byokClient,
+                    byokAiClient = byokClient,
                     reconcileAiItemsWithCatalogUseCase = reconcileUseCase,
                 )
 
@@ -251,23 +252,27 @@ class AppContainer(
                 // so opening Settings renders with settled state and zero layout shift.
                 scope.launch {
                     try {
-                        apiKeyStore.hasApiKey()
+                        val preset = userPreferencesStore.getAiPreferences().providerPreset
+                        apiKeyStore.hasApiKey(preset)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
                         // Best-effort cache warm-up.
                     }
                 }
-                scope.launch {
-                    try {
-                        val routingMode = userPreferencesStore.getAiPreferences().routingMode
-                        if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
-                            geminiNanoClient.refreshStatus()
+                if (BuildConfig.ENABLE_ON_DEVICE_NANO) {
+                    scope.launch {
+                        try {
+                            val routingMode = userPreferencesStore.getAiPreferences()
+                                .effectiveRoutingMode(onDeviceNanoSupported = true)
+                            if (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY) {
+                                geminiNanoClient.refreshStatus()
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            // Best-effort Nano status warm-up.
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        // Best-effort Nano status warm-up.
                     }
                 }
                 scope.launch {
@@ -293,7 +298,7 @@ class AppContainer(
         userDatabase: UserDatabase,
         catalogDatabase: CatalogDatabase,
         apiKeyStore: ApiKeyStore,
-        geminiCloudClient: GeminiCloudClient,
+        byokAiClient: ByokAiClient,
         reconcileAiItemsWithCatalogUseCase: ReconcileAiItemsWithCatalogUseCase,
     ): AppDependencies {
         val prefsStore = userPreferencesStore
@@ -321,7 +326,7 @@ class AppContainer(
             apiKeyStore = apiKeyStore,
             userPreferencesStore = prefsStore,
             imagePreprocessor = imagePreprocessor,
-            geminiCloudClient = geminiCloudClient,
+            byokAiClient = byokAiClient,
             aiUsageRepository = aiUsageRepository,
         )
         val aiRoutingEngine = AiRoutingEngine(
@@ -330,9 +335,10 @@ class AppContainer(
             userPreferencesStore = prefsStore,
             imagePreprocessor = imagePreprocessor,
             nanoImagePreprocessor = nanoImagePreprocessor,
-            geminiCloudClient = geminiCloudClient,
+            byokAiClient = byokAiClient,
             geminiNanoClient = geminiNanoClient,
             aiUsageRepository = aiUsageRepository,
+            onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
         )
         val estimateMealWithRoutingUseCase = EstimateMealWithRoutingUseCase(
             aiRoutingEngine = aiRoutingEngine,
@@ -381,7 +387,7 @@ class AppContainer(
             aiUsageRepository = aiUsageRepository,
             imagePreprocessor = imagePreprocessor,
             nanoImagePreprocessor = nanoImagePreprocessor,
-            geminiCloudClient = geminiCloudClient,
+            byokAiClient = byokAiClient,
             geminiNanoClient = geminiNanoClient,
             networkMonitor = networkMonitor,
             aiRoutingEngine = aiRoutingEngine,
@@ -403,8 +409,8 @@ class AppContainer(
             val apiKeyStore = checkNotNull(apiKeyStoreSingleton) {
                 "ApiKeyStore is not initialized."
             }
-            val geminiCloudClient = checkNotNull(geminiCloudClientSingleton) {
-                "GeminiCloudClient is not initialized."
+            val byokAiClient = checkNotNull(byokAiClientSingleton) {
+                "ByokAiClient is not initialized."
             }
             val reconcileUseCase = checkNotNull(reconcileUseCaseSingleton) {
                 "ReconcileAiItemsWithCatalogUseCase is not initialized."
@@ -414,7 +420,7 @@ class AppContainer(
                 userDatabase = refreshedDatabase,
                 catalogDatabase = catalogDb,
                 apiKeyStore = apiKeyStore,
-                geminiCloudClient = geminiCloudClient,
+                byokAiClient = byokAiClient,
                 reconcileAiItemsWithCatalogUseCase = reconcileUseCase,
             )
             pendingRestoreMessage.set(RESTORE_SUCCESS_MESSAGE)
@@ -433,8 +439,8 @@ class AppContainer(
     }
 
     fun close() {
-        runCatching { geminiClientCloseable?.close() }
-        geminiClientCloseable = null
+        runCatching { byokClientCloseable?.close() }
+        byokClientCloseable = null
         runCatching { networkMonitorCloseable?.close() }
         networkMonitorCloseable = null
         runCatching { geminiNanoCloseable?.close() }

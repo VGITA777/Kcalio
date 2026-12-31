@@ -9,12 +9,14 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokEstimateResult
 import com.kcalio.app.data.ai.ByokGeminiRestClient
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.EncodedMealImage
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.ai.MultiProviderByokClient
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
@@ -23,6 +25,8 @@ import com.kcalio.app.data.local.security.EncryptedApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.CatalogMatchSnapshot
 import com.kcalio.app.domain.model.GeminiModelPreset
@@ -187,25 +191,30 @@ class Milestone3ChallengerTest {
         // Slim real-OkHttp engine smoke check [X-13]:
         // verifies header rejection does not throw/leak, and unreachable host returns NetworkError without leaking.
         val rawSecretWithNewline = "AIzaSecretLeakProbe1234\nX-Injected: true"
-        val client = ByokGeminiRestClient(
-            engine = OkHttp.create(),
-            baseUrl = "https://127.0.0.1:1",
-        )
+        val client = MultiProviderByokClient(engine = OkHttp.create())
         try {
             val testResult = client.testConnection(
-                modelId = GeminiModelPreset.GEMINI_HELIUM.modelId,
-                apiKey = rawSecretWithNewline,
+                ByokRequestConfig(
+                    protocol = AiProviderProtocol.GEMINI,
+                    baseUrl = "https://127.0.0.1:1",
+                    modelId = GeminiModelPreset.GEMINI_HELIUM.modelId,
+                    apiKey = rawSecretWithNewline,
+                ),
             )
-            assertTrue(testResult is GeminiTestConnectionResult.Failure)
-            val errMsg = (testResult as GeminiTestConnectionResult.Failure).error.message
+            assertTrue(testResult is ByokTestConnectionResult.Failure)
+            val errMsg = (testResult as ByokTestConnectionResult.Failure).error.message
             assertFalse("Error message must never leak API key: $errMsg", errMsg.contains("AIzaSecretLeakProbe1234"))
 
             val hostResult = client.testConnection(
-                modelId = GeminiModelPreset.GEMINI_HELIUM.modelId,
-                apiKey = "AIzaValidUnreachableKey9999",
+                ByokRequestConfig(
+                    protocol = AiProviderProtocol.GEMINI,
+                    baseUrl = "https://127.0.0.1:1",
+                    modelId = GeminiModelPreset.GEMINI_HELIUM.modelId,
+                    apiKey = "AIzaValidUnreachableKey9999",
+                ),
             )
-            assertTrue(hostResult is GeminiTestConnectionResult.Failure)
-            val hostErr = (hostResult as GeminiTestConnectionResult.Failure).error
+            assertTrue(hostResult is ByokTestConnectionResult.Failure)
+            val hostErr = (hostResult as ByokTestConnectionResult.Failure).error
             assertFalse(
                 "Error message must never leak API key: ${hostErr.message}",
                 hostErr.message.contains("AIzaValidUnreachableKey9999"),
@@ -362,38 +371,36 @@ class Milestone3ChallengerTest {
             val prefsStore = UserPreferencesStore(dataStore)
             val requestCount = AtomicInteger(0)
 
-            val slowClient = object : GeminiCloudClient {
+            val slowClient = object : ByokAiClient {
                 override suspend fun estimateMeal(
-                    modelId: String,
-                    apiKey: String,
+                    config: ByokRequestConfig,
                     prompt: String,
                     image: EncodedMealImage?,
-                    enableGoogleSearchGrounding: Boolean,
-                ): GeminiEstimateResult = error("unused")
+                ): ByokEstimateResult = error("unused")
 
                 override suspend fun testConnection(
-                    modelId: String,
-                    apiKey: String,
-                ): GeminiTestConnectionResult {
+                    config: ByokRequestConfig,
+                ): ByokTestConnectionResult {
                     requestCount.incrementAndGet()
                     enteredGate.complete(Unit)
                     releaseGate.await()
-                    return GeminiTestConnectionResult.Success
+                    return ByokTestConnectionResult.Success
                 }
             }
             val keyStore = object : ApiKeyStore {
-                override val status: Flow<ApiKeyStatus> = MutableStateFlow(ApiKeyStatus())
-                override suspend fun getApiKey(): String? = null
-                override suspend fun hasApiKey(): Boolean = false
-                override suspend fun saveApiKey(rawKey: String) {}
-                override suspend fun clearApiKey() {}
+                override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+                    MutableStateFlow(ApiKeyStatus())
+                override suspend fun getApiKey(provider: AiProviderPreset): String? = null
+                override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = false
+                override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {}
+                override suspend fun clearApiKey(provider: AiProviderPreset) {}
             }
 
             vm = SettingsViewModel(
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = keyStore,
                 userPreferencesStore = prefsStore,
-                geminiCloudClient = slowClient,
+                byokAiClient = slowClient,
                 aiUsageRepository = usageRepo,
             )
 
@@ -446,26 +453,25 @@ class Milestone3ChallengerTest {
             )
             val prefsStore = UserPreferencesStore(dataStore)
             val keyStore = object : ApiKeyStore {
-                override val status: Flow<ApiKeyStatus> = MutableStateFlow(ApiKeyStatus(true, "••••1234"))
-                override suspend fun getApiKey(): String = "AIzaTestKey1234"
-                override suspend fun hasApiKey(): Boolean = true
-                override suspend fun saveApiKey(rawKey: String) {}
-                override suspend fun clearApiKey() {}
+                override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+                    MutableStateFlow(ApiKeyStatus(true, "••••1234"))
+                override suspend fun getApiKey(provider: AiProviderPreset): String = "AIzaTestKey1234"
+                override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = true
+                override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {}
+                override suspend fun clearApiKey(provider: AiProviderPreset) {}
             }
 
             val estimateCalls = AtomicInteger(0)
-            val slowClient = object : GeminiCloudClient {
+            val slowClient = object : ByokAiClient {
                 override suspend fun estimateMeal(
-                    modelId: String,
-                    apiKey: String,
+                    config: ByokRequestConfig,
                     prompt: String,
                     image: EncodedMealImage?,
-                    enableGoogleSearchGrounding: Boolean,
-                ): GeminiEstimateResult {
+                ): ByokEstimateResult {
                     estimateCalls.incrementAndGet()
                     estimateEnteredGate.complete(Unit)
                     estimateReleaseGate.await()
-                    return GeminiEstimateResult.Success(
+                    return ByokEstimateResult.Success(
                         ParsedMealResult(
                             items = listOf(
                                 ParsedFoodItem(
@@ -482,9 +488,8 @@ class Milestone3ChallengerTest {
                 }
 
                 override suspend fun testConnection(
-                    modelId: String,
-                    apiKey: String,
-                ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+                    config: ByokRequestConfig,
+                ): ByokTestConnectionResult = ByokTestConnectionResult.Success
             }
             val imagePreprocessor = object : ImagePreprocessor {
                 override suspend fun prepareImage(uriString: String): EncodedMealImage =
@@ -499,7 +504,7 @@ class Milestone3ChallengerTest {
                     apiKeyStore = keyStore,
                     userPreferencesStore = prefsStore,
                     imagePreprocessor = imagePreprocessor,
-                    geminiCloudClient = slowClient,
+                    byokAiClient = slowClient,
                     aiUsageRepository = usageRepo,
                 ),
                 reconcileAiItemsWithCatalogUseCase = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao()),
@@ -578,11 +583,12 @@ class Milestone3ChallengerTest {
                 ),
             )
             val keyStore = object : ApiKeyStore {
-                override val status: Flow<ApiKeyStatus> = MutableStateFlow(ApiKeyStatus())
-                override suspend fun getApiKey(): String? = null
-                override suspend fun hasApiKey(): Boolean = false
-                override suspend fun saveApiKey(rawKey: String) {}
-                override suspend fun clearApiKey() {}
+                override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+                    MutableStateFlow(ApiKeyStatus())
+                override suspend fun getApiKey(provider: AiProviderPreset): String? = null
+                override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = false
+                override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {}
+                override suspend fun clearApiKey(provider: AiProviderPreset) {}
             }
             client = ByokGeminiRestClient(engine = MockEngine { respond("{}", HttpStatusCode.OK) })
             val imagePreprocessor = object : ImagePreprocessor {
@@ -597,7 +603,7 @@ class Milestone3ChallengerTest {
                     apiKeyStore = keyStore,
                     userPreferencesStore = prefsStore,
                     imagePreprocessor = imagePreprocessor,
-                    geminiCloudClient = client,
+                    byokAiClient = client,
                     aiUsageRepository = RoomAiUsageRepository(userDb),
                 ),
                 reconcileAiItemsWithCatalogUseCase = ReconcileAiItemsWithCatalogUseCase(catalogDb.catalogDao()),

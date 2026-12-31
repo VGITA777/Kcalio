@@ -1,6 +1,9 @@
 package com.kcalio.app.data.local.backup
 
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AppColorPalette
+import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.ThemeMode
 import kotlinx.serialization.Serializable
 
@@ -50,6 +53,11 @@ data class ExportedNonSecretSettings(
     val googleSearchGroundingEnabled: Boolean,
     val themeMode: String = ThemeMode.SYSTEM.name,
     val colorPalette: String = AppColorPalette.DYNAMIC.name,
+    val aiProviderPreset: String = AiProviderPreset.GEMINI.name,
+    val aiProviderProtocol: String = AiProviderProtocol.GEMINI.name,
+    val aiProviderBaseUrl: String = AiProviderPreset.GEMINI.defaultBaseUrl,
+    val aiAllowLocalHttp: Boolean = false,
+    val selectedModelId: String = GeminiModelPreset.GEMINI_HELIUM.modelId,
 )
 
 @Serializable

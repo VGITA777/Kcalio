@@ -102,6 +102,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -110,6 +112,8 @@ import com.kcalio.app.R
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.domain.model.ActiveGoal
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.AppColorPalette
@@ -154,7 +158,33 @@ enum class SettingsCategory(
 }
 
 private val AllSettingsCategories: Array<SettingsCategory> = SettingsCategory.entries.toTypedArray()
-private val AllGeminiModelPresets: Array<GeminiModelPreset> = GeminiModelPreset.entries.toTypedArray()
+private val AllAiProviderPresets: Array<AiProviderPreset> = AiProviderPreset.entries.toTypedArray()
+private val GeminiPresetsByModelId: Map<String, GeminiModelPreset> =
+    GeminiModelPreset.entries.associateBy { it.modelId }
+
+private data class CustomProtocolDescriptor(
+    val protocol: AiProviderProtocol,
+    @param:StringRes val titleRes: Int,
+    @param:StringRes val summaryRes: Int,
+)
+
+private val CustomProtocolDescriptors = arrayOf(
+    CustomProtocolDescriptor(
+        protocol = AiProviderProtocol.GEMINI,
+        titleRes = R.string.settings_protocol_gemini,
+        summaryRes = R.string.settings_protocol_gemini_summary,
+    ),
+    CustomProtocolDescriptor(
+        protocol = AiProviderProtocol.OPENAI_COMPATIBLE,
+        titleRes = R.string.settings_protocol_openai,
+        summaryRes = R.string.settings_protocol_openai_summary,
+    ),
+    CustomProtocolDescriptor(
+        protocol = AiProviderProtocol.ANTHROPIC,
+        titleRes = R.string.settings_protocol_anthropic,
+        summaryRes = R.string.settings_protocol_anthropic_summary,
+    ),
+)
 
 private val UsageTileLeadingShape = RoundedCornerShape(
     topStart = 20.dp,
@@ -191,6 +221,19 @@ private val RoutingModeDescriptors = arrayOf(
         mode = AiRoutingMode.NANO_ONLY,
         titleRes = R.string.settings_routing_nano_title,
         summaryRes = R.string.settings_routing_nano_summary,
+    ),
+    RoutingModeDescriptor(
+        mode = AiRoutingMode.DISABLED,
+        titleRes = R.string.settings_routing_disabled_title,
+        summaryRes = R.string.settings_routing_disabled_summary,
+    ),
+)
+
+private val FossRoutingModeDescriptors = arrayOf(
+    RoutingModeDescriptor(
+        mode = AiRoutingMode.BYOK_ONLY,
+        titleRes = R.string.settings_routing_byok_title,
+        summaryRes = R.string.settings_routing_foss_byok_summary,
     ),
     RoutingModeDescriptor(
         mode = AiRoutingMode.DISABLED,
@@ -243,6 +286,74 @@ private fun clearApiKeyDraft(fieldState: TextFieldState) {
     fieldState.undoState.clearHistory()
 }
 
+private class SyncedTextFieldController(
+    val fieldState: TextFieldState,
+    private val pendingEchoes: ArrayDeque<String>,
+) {
+    /** Clears in-flight echo entries so an upcoming explicit normalization is never swallowed. */
+    fun clearPendingEchoes() {
+        pendingEchoes.clear()
+    }
+}
+
+@Composable
+private fun rememberSyncedTextFieldState(
+    externalText: String,
+    resetKey: Any?,
+    onDraftChange: (String) -> Unit,
+): SyncedTextFieldController {
+    val fieldState = rememberTextFieldState(initialText = externalText)
+    val latestExternal by rememberUpdatedState(externalText)
+    val currentOnDraftChange by rememberUpdatedState(onDraftChange)
+    val pendingEchoes = remember(fieldState) { ArrayDeque<String>() }
+    val lastResetKey = remember(fieldState) {
+        object {
+            var value: Any? = resetKey
+        }
+    }
+    val controller = remember(fieldState, pendingEchoes) {
+        SyncedTextFieldController(fieldState, pendingEchoes)
+    }
+
+    LaunchedEffect(fieldState) {
+        snapshotFlow { fieldState.text.toString() }
+            .drop(1)
+            .collect { draft ->
+                val lastKnown = pendingEchoes.lastOrNull() ?: latestExternal
+                if (draft != lastKnown) {
+                    if (pendingEchoes.size >= 16) {
+                        pendingEchoes.removeFirst()
+                    }
+                    pendingEchoes.addLast(draft)
+                    currentOnDraftChange(draft)
+                }
+            }
+    }
+
+    SideEffect(externalText, resetKey) {
+        val didResetKeyChange = lastResetKey.value != resetKey
+        if (didResetKeyChange) {
+            lastResetKey.value = resetKey
+            pendingEchoes.clear()
+            if (!fieldState.text.contentEquals(externalText)) {
+                fieldState.setTextAndPlaceCursorAtEnd(externalText)
+            }
+        } else {
+            val matchIndex = pendingEchoes.indexOf(externalText)
+            if (matchIndex >= 0) {
+                repeat(matchIndex + 1) { pendingEchoes.removeFirst() }
+            } else {
+                pendingEchoes.clear()
+                if (!fieldState.text.contentEquals(externalText)) {
+                    fieldState.setTextAndPlaceCursorAtEnd(externalText)
+                }
+            }
+        }
+    }
+
+    return controller
+}
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class,
@@ -277,6 +388,12 @@ fun SettingsScreen(
     onOpenTermsOfUse: () -> Unit = {},
     onOpenExternalUrl: ((String) -> Unit)? = null,
     initialCategory: SettingsCategory? = null,
+    onSelectProviderPreset: (AiProviderPreset) -> Unit = {},
+    onSelectCustomProtocol: (AiProviderProtocol) -> Unit = {},
+    onEndpointUrlDraftChange: (String) -> Unit = {},
+    onApplyEndpointUrl: () -> Unit = {},
+    onSetAllowLocalHttp: (Boolean) -> Unit = {},
+    onSelectModel: (String) -> Unit = {},
 ) {
     val apiKeyFieldState = remember { TextFieldState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -306,18 +423,28 @@ fun SettingsScreen(
             val customHandler = currentOnOpenExternalUrl
             if (customHandler != null) {
                 customHandler(url)
-            } else if (!GoogleAiStudioLinks.openExternalUriSafely(uriHandler, url)) {
+            } else if (!AiProviderLinks.openExternalUriSafely(uriHandler, url)) {
                 snackbarScope.launch {
                     snackbarHostState.showSnackbar(currentNoBrowserMessage)
                 }
             }
         }
     }
-    val onOpenApiKeysStudio = remember(openExternalUrl) {
-        { openExternalUrl(GoogleAiStudioLinks.API_KEYS_URL) }
+    val providerLinks = AiProviderLinks.linksFor(uiState.aiPreferences.providerPreset)
+    val activeModelId = remember(uiState.aiPreferences) {
+        uiState.aiPreferences.activeModelId
     }
-    val onOpenModelIdsDocs = remember(openExternalUrl) {
-        { openExternalUrl(GoogleAiStudioLinks.MODEL_IDS_URL) }
+    val onOpenApiKeysDocs = remember(openExternalUrl, providerLinks) {
+        {
+            providerLinks?.apiKeysUrl?.let(openExternalUrl)
+            Unit
+        }
+    }
+    val onOpenModelIdsDocs = remember(openExternalUrl, providerLinks) {
+        {
+            providerLinks?.modelIdsUrl?.let(openExternalUrl)
+            Unit
+        }
     }
     val onOpenGithubRepo = remember(openExternalUrl) {
         { openExternalUrl(KcalioProjectLinks.GITHUB_REPO_URL) }
@@ -361,10 +488,14 @@ fun SettingsScreen(
         (if (isExpandedTwoPane) selectedExpandedCategory else activeCategory) ==
             SettingsCategory.AI_ESTIMATOR
 
-    LaunchedEffect(isAiEstimatorActive) {
-        if (!isAiEstimatorActive) {
+    if (!isAiEstimatorActive) {
+        SideEffect(apiKeyFieldState) {
             clearApiKeyDraft(apiKeyFieldState)
         }
+    }
+
+    SideEffect(uiState.aiPreferences.providerPreset) {
+        clearApiKeyDraft(apiKeyFieldState)
     }
 
     DisposableEffect(apiKeyFieldState) {
@@ -375,12 +506,15 @@ fun SettingsScreen(
 
     val emphasizeGoalPrimary = uiState.activeGoal == null
     val detailCanLeadPrimary = !isExpandedTwoPane || !emphasizeGoalPrimary
-    val emphasizeNanoPrimary = detailCanLeadPrimary &&
-        uiState.aiPreferences.routingMode == AiRoutingMode.NANO_ONLY &&
+    val effectiveRoutingMode = uiState.effectiveRoutingMode
+    val emphasizeNanoPrimary = uiState.onDeviceNanoSupported &&
+        detailCanLeadPrimary &&
+        effectiveRoutingMode == AiRoutingMode.NANO_ONLY &&
         uiState.nanoAvailabilityState is NanoAvailabilityState.Downloadable
     val emphasizeSaveKeyPrimary = detailCanLeadPrimary && !emphasizeNanoPrimary &&
-        (uiState.aiPreferences.routingMode == AiRoutingMode.AUTO ||
-            uiState.aiPreferences.routingMode == AiRoutingMode.BYOK_ONLY) &&
+        (effectiveRoutingMode == AiRoutingMode.AUTO ||
+            effectiveRoutingMode == AiRoutingMode.BYOK_ONLY) &&
+        uiState.aiPreferences.requiresApiKey &&
         !uiState.apiKeyStatus.isConfigured
 
     BackHandler(enabled = !isExpandedTwoPane && activeCategory != null) {
@@ -398,7 +532,7 @@ fun SettingsScreen(
         ""
     }
     val aiEstimatorSummary = if (uiState.isLoaded) {
-        settingsReadinessSubtitle(uiState)
+        settingsReadinessSubtitle(uiState, activeModelId)
     } else {
         ""
     }
@@ -546,7 +680,10 @@ fun SettingsScreen(
                             .weight(1f)
                             .fillMaxHeight(),
                     ) {
-                        val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                        val motionScheme = MaterialTheme.motionScheme
+                        val effectsSpec = remember(motionScheme) {
+                            motionScheme.fastEffectsSpec<Float>()
+                        }
                         AnimatedContent(
                             targetState = selectedExpandedCategory,
                             transitionSpec = { fadeIn(effectsSpec) togetherWith fadeOut(effectsSpec) },
@@ -591,6 +728,8 @@ fun SettingsScreen(
                                         formulaSnapshot = formulaSnapshot,
                                         apiKeyFieldState = apiKeyFieldState,
                                         isAiEstimatorActive = isAiEstimatorActive,
+                                        activeModelId = activeModelId,
+                                        providerLinks = providerLinks,
                                         emphasizeNanoPrimary = emphasizeNanoPrimary,
                                         emphasizeSaveKeyPrimary = emphasizeSaveKeyPrimary,
                                         vaultLaunchers = vaultLaunchers,
@@ -604,7 +743,13 @@ fun SettingsScreen(
                                             onClearApiKey()
                                         },
                                         onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
-                                        onOpenApiKeysStudio = onOpenApiKeysStudio,
+                                        onOpenApiKeysStudio = onOpenApiKeysDocs,
+                                        onSelectProviderPreset = onSelectProviderPreset,
+                                        onSelectCustomProtocol = onSelectCustomProtocol,
+                                        onEndpointUrlDraftChange = onEndpointUrlDraftChange,
+                                        onApplyEndpointUrl = onApplyEndpointUrl,
+                                        onSetAllowLocalHttp = onSetAllowLocalHttp,
+                                        onSelectModel = onSelectModel,
                                         onSelectPresetModel = onSelectPresetModel,
                                         onSelectCustomModelOption = onSelectCustomModelOption,
                                         onCustomModelDraftChange = onCustomModelDraftChange,
@@ -627,8 +772,13 @@ fun SettingsScreen(
                 // Hoist hub scroll state above AnimatedContent so returning from a subscreen
                 // preserves the user's exact scroll offset without recreating ScrollState.
                 val hubScrollState = rememberScrollState()
-                val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
-                val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+                val motionScheme = MaterialTheme.motionScheme
+                val spatialSpec = remember(motionScheme) {
+                    motionScheme.defaultSpatialSpec<IntOffset>()
+                }
+                val effectsSpec = remember(motionScheme) {
+                    motionScheme.fastEffectsSpec<Float>()
+                }
                 AnimatedContent(
                     targetState = activeCategory,
                     modifier = contentModifier,
@@ -718,6 +868,8 @@ fun SettingsScreen(
                                 formulaSnapshot = formulaSnapshot,
                                 apiKeyFieldState = apiKeyFieldState,
                                 isAiEstimatorActive = isAiEstimatorActive,
+                                activeModelId = activeModelId,
+                                providerLinks = providerLinks,
                                 emphasizeNanoPrimary = emphasizeNanoPrimary,
                                 emphasizeSaveKeyPrimary = emphasizeSaveKeyPrimary,
                                 vaultLaunchers = vaultLaunchers,
@@ -731,7 +883,13 @@ fun SettingsScreen(
                                     onClearApiKey()
                                 },
                                 onTestConnection = { onTestConnection(apiKeyFieldState.text.toString()) },
-                                onOpenApiKeysStudio = onOpenApiKeysStudio,
+                                onOpenApiKeysStudio = onOpenApiKeysDocs,
+                                onSelectProviderPreset = onSelectProviderPreset,
+                                onSelectCustomProtocol = onSelectCustomProtocol,
+                                onEndpointUrlDraftChange = onEndpointUrlDraftChange,
+                                onApplyEndpointUrl = onApplyEndpointUrl,
+                                onSetAllowLocalHttp = onSetAllowLocalHttp,
+                                onSelectModel = onSelectModel,
                                 onSelectPresetModel = onSelectPresetModel,
                                 onSelectCustomModelOption = onSelectCustomModelOption,
                                 onCustomModelDraftChange = onCustomModelDraftChange,
@@ -870,6 +1028,12 @@ private fun SettingsCategoryDetailContent(
     onClearApiKey: () -> Unit,
     onTestConnection: () -> Unit,
     onOpenApiKeysStudio: () -> Unit,
+    onSelectProviderPreset: (AiProviderPreset) -> Unit,
+    onSelectCustomProtocol: (AiProviderProtocol) -> Unit,
+    onEndpointUrlDraftChange: (String) -> Unit,
+    onApplyEndpointUrl: () -> Unit,
+    onSetAllowLocalHttp: (Boolean) -> Unit,
+    onSelectModel: (String) -> Unit,
     onSelectPresetModel: (GeminiModelPreset) -> Unit,
     onSelectCustomModelOption: () -> Unit,
     onCustomModelDraftChange: (String) -> Unit,
@@ -883,6 +1047,8 @@ private fun SettingsCategoryDetailContent(
     onExportWeightCsv: (Uri) -> Unit,
     onDismissVaultMessage: () -> Unit,
     modifier: Modifier = Modifier,
+    activeModelId: String = uiState.aiPreferences.activeModelId,
+    providerLinks: ProviderLinks? = AiProviderLinks.linksFor(uiState.aiPreferences.providerPreset),
 ) {
     when (category) {
         SettingsCategory.GOAL_FORMULA -> {
@@ -894,13 +1060,24 @@ private fun SettingsCategoryDetailContent(
         }
 
         SettingsCategory.AI_ESTIMATOR -> {
-            val routingMode = uiState.aiPreferences.routingMode
-            val showNano = routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY
+            val routingMode = uiState.effectiveRoutingMode
+            val showNano = uiState.onDeviceNanoSupported &&
+                (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.NANO_ONLY)
             val showCloud = routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.BYOK_ONLY
             val isDisabled = routingMode == AiRoutingMode.DISABLED
+            val providerPreset = uiState.aiPreferences.providerPreset
+            val motionScheme = MaterialTheme.motionScheme
+            val sectionEnter = remember(motionScheme) {
+                fadeIn(motionScheme.fastEffectsSpec()) +
+                    expandVertically(motionScheme.fastSpatialSpec())
+            }
+            val sectionExit = remember(motionScheme) {
+                fadeOut(motionScheme.fastEffectsSpec()) +
+                    shrinkVertically(motionScheme.fastSpatialSpec())
+            }
 
-            LaunchedEffect(showCloud) {
-                if (!showCloud) {
+            if (!showCloud) {
+                SideEffect(apiKeyFieldState) {
                     clearApiKeyDraft(apiKeyFieldState)
                 }
             }
@@ -911,18 +1088,23 @@ private fun SettingsCategoryDetailContent(
             ) {
                 AiRoutingModeSection(
                     selectedMode = routingMode,
+                    onDeviceNanoSupported = uiState.onDeviceNanoSupported,
                     onSelectMode = onSelectRoutingMode,
                 )
 
                 AnimatedVisibility(
                     visible = isDisabled,
-                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    enter = sectionEnter,
+                    exit = sectionExit,
                 ) {
                     Text(
-                        text = stringResource(R.string.settings_ai_disabled_detail_note),
+                        text = stringResource(
+                            if (uiState.onDeviceNanoSupported) {
+                                R.string.settings_ai_disabled_detail_note
+                            } else {
+                                R.string.settings_ai_disabled_detail_note_foss
+                            },
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
@@ -935,10 +1117,8 @@ private fun SettingsCategoryDetailContent(
 
                 AnimatedVisibility(
                     visible = showNano,
-                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    enter = sectionEnter,
+                    exit = sectionExit,
                 ) {
                     NanoDownloadCard(
                         availabilityState = uiState.nanoAvailabilityState,
@@ -950,12 +1130,29 @@ private fun SettingsCategoryDetailContent(
 
                 AnimatedVisibility(
                     visible = showCloud,
-                    enter = fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        expandVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
-                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                        shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()),
+                    enter = sectionEnter,
+                    exit = sectionExit,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        AiProviderPresetSection(
+                            selectedPreset = providerPreset,
+                            onSelectPreset = onSelectProviderPreset,
+                        )
+
+                        if (providerPreset.supportsBaseUrlEdit) {
+                            EndpointConfigSection(
+                                providerPreset = providerPreset,
+                                customProtocol = uiState.aiPreferences.customProtocol,
+                                endpointUrlDraft = uiState.endpointUrlDraft,
+                                endpointUrlError = uiState.endpointUrlError,
+                                allowLocalHttpDraft = uiState.allowLocalHttpDraft,
+                                onSelectCustomProtocol = onSelectCustomProtocol,
+                                onEndpointUrlDraftChange = onEndpointUrlDraftChange,
+                                onApplyEndpointUrl = onApplyEndpointUrl,
+                                onSetAllowLocalHttp = onSetAllowLocalHttp,
+                            )
+                        }
+
                         ApiKeySettingsSection(
                             apiKeyStatus = uiState.apiKeyStatus,
                             apiKeyFieldState = apiKeyFieldState,
@@ -969,6 +1166,10 @@ private fun SettingsCategoryDetailContent(
                             onOpenApiKeysStudio = onOpenApiKeysStudio,
                             opensInBrowserLabel = opensInBrowserLabel,
                             isCategoryActive = isAiEstimatorActive,
+                            providerPreset = providerPreset,
+                            requiresApiKey = uiState.aiPreferences.requiresApiKey,
+                            providerLinks = providerLinks,
+                            clearDraftOnPresetChange = false,
                         )
 
                         ModelAndGroundingSection(
@@ -983,6 +1184,9 @@ private fun SettingsCategoryDetailContent(
                             onToggleGoogleSearchGrounding = onToggleGoogleSearchGrounding,
                             onOpenModelIdsDocs = onOpenModelIdsDocs,
                             opensInBrowserLabel = opensInBrowserLabel,
+                            onSelectModel = onSelectModel,
+                            providerLinks = providerLinks,
+                            activeModelId = activeModelId,
                         )
                     }
                 }
@@ -990,6 +1194,7 @@ private fun SettingsCategoryDetailContent(
                 UsageStatsSection(
                     cloudByokUsage = uiState.cloudByokUsage,
                     onDeviceNanoUsage = uiState.onDeviceNanoUsage,
+                    showOnDeviceNano = uiState.onDeviceNanoSupported,
                 )
             }
         }
@@ -1046,14 +1251,18 @@ private fun dataBackupCategorySummary(
 }
 
 @Composable
-private fun settingsReadinessSubtitle(uiState: SettingsUiState): String {
-    val modeLabel = when (uiState.aiPreferences.routingMode) {
+private fun settingsReadinessSubtitle(
+    uiState: SettingsUiState,
+    activeModelId: String = uiState.aiPreferences.activeModelId,
+): String {
+    val effectiveMode = uiState.effectiveRoutingMode
+    val modeLabel = when (effectiveMode) {
         AiRoutingMode.AUTO -> stringResource(R.string.settings_routing_auto_title)
         AiRoutingMode.BYOK_ONLY -> stringResource(R.string.settings_routing_byok_title)
         AiRoutingMode.NANO_ONLY -> stringResource(R.string.settings_routing_nano_title)
         AiRoutingMode.DISABLED -> return stringResource(R.string.ai_estimator_disabled_title)
     }
-    val detail = when (uiState.aiPreferences.routingMode) {
+    val detail = when (effectiveMode) {
         AiRoutingMode.NANO_ONLY -> when (uiState.nanoAvailabilityState) {
             NanoAvailabilityState.Available -> stringResource(R.string.settings_nano_status_available)
             NanoAvailabilityState.Downloadable -> stringResource(R.string.settings_nano_status_downloadable)
@@ -1064,8 +1273,12 @@ private fun settingsReadinessSubtitle(uiState: SettingsUiState): String {
         }
 
         AiRoutingMode.AUTO,
-        AiRoutingMode.BYOK_ONLY -> if (uiState.apiKeyStatus.isConfigured) {
-            uiState.aiPreferences.activeModelId
+        AiRoutingMode.BYOK_ONLY -> if (!uiState.aiPreferences.requiresApiKey || uiState.apiKeyStatus.isConfigured) {
+            val providerName = uiState.aiPreferences.providerPreset.displayName
+            val targetLabel = activeModelId.ifBlank {
+                uiState.aiPreferences.effectiveBaseUrl
+            }
+            if (targetLabel.isNotBlank()) "$providerName · $targetLabel" else providerName
         } else {
             stringResource(R.string.settings_api_key_not_configured)
         }
@@ -1079,9 +1292,15 @@ private fun settingsReadinessSubtitle(uiState: SettingsUiState): String {
 @Composable
 private fun AiRoutingModeSection(
     selectedMode: AiRoutingMode,
+    onDeviceNanoSupported: Boolean,
     onSelectMode: (AiRoutingMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val descriptors = if (onDeviceNanoSupported) {
+        RoutingModeDescriptors
+    } else {
+        FossRoutingModeDescriptors
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1094,9 +1313,9 @@ private fun AiRoutingModeSection(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-            val count = RoutingModeDescriptors.size
-            for (index in RoutingModeDescriptors.indices) {
-                val descriptor = RoutingModeDescriptors[index]
+            val count = descriptors.size
+            for (index in descriptors.indices) {
+                val descriptor = descriptors[index]
                 val isSelected = selectedMode == descriptor.mode
                 SettingsSegmentedRow(
                     title = stringResource(descriptor.titleRes),
@@ -1122,6 +1341,256 @@ private fun AiRoutingModeSection(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
+private fun AiProviderPresetSection(
+    selectedPreset: AiProviderPreset,
+    onSelectPreset: (AiProviderPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val customSummary = stringResource(R.string.settings_provider_custom_summary)
+    val keylessBadge = stringResource(R.string.settings_provider_keyless_badge)
+    val count = AllAiProviderPresets.size
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_provider_heading),
+            style = MaterialTheme.typography.titleMediumEmphasized,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() },
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            for (index in AllAiProviderPresets.indices) {
+                val preset = AllAiProviderPresets[index]
+                val isSelected = selectedPreset == preset
+                val supportingText = preset.defaultBaseUrl.ifBlank { customSummary }
+                SettingsSegmentedRow(
+                    title = preset.displayName,
+                    supportingText = supportingText,
+                    supportingStyle = if (preset.defaultBaseUrl.isNotBlank()) {
+                        DataNumeralSmallStyle
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    selected = isSelected,
+                    onClick = { onSelectPreset(preset) },
+                    index = index,
+                    count = count,
+                    leadingContent = {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                        )
+                    },
+                    trailingContent = if (!preset.requiresApiKey) {
+                        {
+                            Text(
+                                text = keylessBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier
+                                    .background(
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.surfaceContainerLowest
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        },
+                                        shape = CircleShape,
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.semantics {
+                        role = Role.RadioButton
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EndpointConfigSection(
+    providerPreset: AiProviderPreset,
+    customProtocol: AiProviderProtocol,
+    endpointUrlDraft: String,
+    endpointUrlError: String?,
+    allowLocalHttpDraft: Boolean,
+    onSelectCustomProtocol: (AiProviderProtocol) -> Unit,
+    onEndpointUrlDraftChange: (String) -> Unit,
+    onApplyEndpointUrl: () -> Unit,
+    onSetAllowLocalHttp: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val endpointSync = rememberSyncedTextFieldState(
+        externalText = endpointUrlDraft,
+        resetKey = providerPreset,
+        onDraftChange = onEndpointUrlDraftChange,
+    )
+    val endpointFieldState = endpointSync.fieldState
+    val motionScheme = MaterialTheme.motionScheme
+    val sizeAnimSpec = remember(motionScheme) {
+        motionScheme.fastSpatialSpec<IntSize>()
+    }
+    val colorScheme = MaterialTheme.colorScheme
+    val fieldContainerColor = colorScheme.surfaceContainerLowest
+    val baseFieldColors = TextFieldDefaults.tonalColors()
+    val endpointFieldColors = remember(colorScheme, fieldContainerColor, baseFieldColors.textSelectionColors) {
+        baseFieldColors.copy(
+            focusedContainerColor = fieldContainerColor,
+            unfocusedContainerColor = fieldContainerColor,
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = sizeAnimSpec),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.settings_endpoint_heading),
+            style = MaterialTheme.typography.titleMediumEmphasized,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() },
+        )
+
+        if (providerPreset == AiProviderPreset.CUSTOM) {
+            Text(
+                text = stringResource(R.string.settings_protocol_heading),
+                style = MaterialTheme.typography.titleSmallEmphasized,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { heading() },
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                val count = CustomProtocolDescriptors.size
+                for (index in CustomProtocolDescriptors.indices) {
+                    val descriptor = CustomProtocolDescriptors[index]
+                    val isSelected = customProtocol == descriptor.protocol
+                    SettingsSegmentedRow(
+                        title = stringResource(descriptor.titleRes),
+                        supportingText = stringResource(descriptor.summaryRes),
+                        selected = isSelected,
+                        onClick = { onSelectCustomProtocol(descriptor.protocol) },
+                        index = index,
+                        count = count,
+                        leadingContent = {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                        },
+                        modifier = Modifier.semantics {
+                            role = Role.RadioButton
+                        },
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.extraLarge)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextField(
+                    state = endpointFieldState,
+                    label = { Text(stringResource(R.string.settings_endpoint_url_label)) },
+                    placeholder = {
+                        Text(
+                            stringResource(
+                                if (providerPreset == AiProviderPreset.OLLAMA_LOCAL) {
+                                    R.string.settings_endpoint_ollama_placeholder
+                                } else {
+                                    R.string.settings_endpoint_url_placeholder
+                                },
+                            ),
+                        )
+                    },
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    shape = TextFieldDefaults.roundedShape,
+                    colors = endpointFieldColors,
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                val buttonHeight = ButtonDefaults.MinHeight
+                FilledTonalButton(
+                    onClick = {
+                        endpointSync.clearPendingEchoes()
+                        onApplyEndpointUrl()
+                    },
+                    shapes = ButtonDefaults.shapesFor(buttonHeight),
+                    contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_endpoint_url_apply),
+                        style = ButtonDefaults.textStyleFor(buttonHeight),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            if (endpointUrlError != null) {
+                Text(
+                    text = endpointUrlError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+
+        SettingsSegmentedRow(
+            title = stringResource(R.string.settings_allow_local_http_title),
+            supportingText = stringResource(R.string.settings_allow_local_http_summary),
+            onClick = { onSetAllowLocalHttp(!allowLocalHttpDraft) },
+            index = 0,
+            count = 1,
+            leadingContent = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_public),
+                    contentDescription = null,
+                )
+            },
+            trailingContent = {
+                Switch(
+                    checked = allowLocalHttpDraft,
+                    onCheckedChange = null,
+                )
+            },
+            modifier = Modifier.semantics {
+                role = Role.Switch
+                toggleableState = ToggleableState(allowLocalHttpDraft)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
 internal fun ApiKeySettingsSection(
     apiKeyStatus: ApiKeyStatus,
     apiKeyFieldState: TextFieldState,
@@ -1136,23 +1605,39 @@ internal fun ApiKeySettingsSection(
     opensInBrowserLabel: String,
     modifier: Modifier = Modifier,
     isCategoryActive: Boolean = true,
+    providerPreset: AiProviderPreset = AiProviderPreset.GEMINI,
+    requiresApiKey: Boolean = providerPreset.requiresApiKey,
+    providerLinks: ProviderLinks? = AiProviderLinks.linksFor(providerPreset),
+    clearDraftOnPresetChange: Boolean = true,
 ) {
-    var revealKey by remember { mutableStateOf(false) }
+    var revealKey by remember(providerPreset, isCategoryActive) { mutableStateOf(false) }
     val activity = LocalActivity.current
+    val motionScheme = MaterialTheme.motionScheme
+    val sizeAnimSpec = remember(motionScheme) {
+        motionScheme.fastSpatialSpec<IntSize>()
+    }
+    val colorScheme = MaterialTheme.colorScheme
+    val fieldContainerColor = colorScheme.surfaceContainerLowest
+    val baseFieldColors = TextFieldDefaults.tonalColors()
+    val apiKeyFieldColors = remember(colorScheme, fieldContainerColor, baseFieldColors.textSelectionColors) {
+        baseFieldColors.copy(
+            focusedContainerColor = fieldContainerColor,
+            unfocusedContainerColor = fieldContainerColor,
+        )
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         revealKey = false
     }
 
-    LaunchedEffect(isCategoryActive) {
-        if (!isCategoryActive) {
-            revealKey = false
+    if (clearDraftOnPresetChange) {
+        SideEffect(providerPreset) {
+            clearApiKeyDraft(apiKeyFieldState)
         }
     }
 
     DisposableEffect(apiKeyFieldState) {
         onDispose {
-            revealKey = false
             clearApiKeyDraft(apiKeyFieldState)
         }
     }
@@ -1187,7 +1672,10 @@ internal fun ApiKeySettingsSection(
                     .padding(end = 8.dp)
                     .semantics { heading() },
             )
-            ApiKeyStatusPill(status = apiKeyStatus)
+            ApiKeyStatusPill(
+                status = apiKeyStatus,
+                requiresApiKey = requiresApiKey,
+            )
         }
 
         Column(
@@ -1195,24 +1683,31 @@ internal fun ApiKeySettingsSection(
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.extraLarge)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec())
+                .animateContentSize(animationSpec = sizeAnimSpec)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SecureTextField(
                 state = apiKeyFieldState,
                 label = { Text(stringResource(R.string.settings_api_key_label)) },
-                placeholder = { Text(stringResource(R.string.settings_api_key_placeholder)) },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            if (requiresApiKey) {
+                                R.string.settings_api_key_placeholder
+                            } else {
+                                R.string.settings_api_key_optional_placeholder
+                            },
+                        ),
+                    )
+                },
                 textObfuscationMode = if (revealKey) {
                     TextObfuscationMode.Visible
                 } else {
                     TextObfuscationMode.Hidden
                 },
                 shape = TextFieldDefaults.roundedShape,
-                colors = TextFieldDefaults.tonalColors().copy(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                ),
+                colors = apiKeyFieldColors,
                 keyboardOptions = KeyboardOptions(
                     autoCorrectEnabled = false,
                     keyboardType = if (revealKey) {
@@ -1238,7 +1733,9 @@ internal fun ApiKeySettingsSection(
                             painter = painterResource(
                                 if (revealKey) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
                             ),
-                            contentDescription = if (revealKey) "Hide API key" else "Show API key",
+                            contentDescription = stringResource(
+                                if (revealKey) R.string.settings_api_key_hide_cd else R.string.settings_api_key_show_cd,
+                            ),
                         )
                     }
                 },
@@ -1379,7 +1876,10 @@ internal fun ApiKeySettingsSection(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = "Connected to ${testConnectionState.modelId}.",
+                            text = stringResource(
+                                R.string.settings_api_key_connected_format,
+                                testConnectionState.modelId,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
@@ -1415,19 +1915,22 @@ internal fun ApiKeySettingsSection(
             }
         }
 
-        SettingsExternalLinkRow(
-            title = stringResource(R.string.settings_api_key_studio_link_title),
-            urlLabel = GoogleAiStudioLinks.API_KEYS_DISPLAY_HOST,
-            leadingIconRes = R.drawable.ic_key,
-            opensInBrowserLabel = opensInBrowserLabel,
-            onClick = onOpenApiKeysStudio,
-        )
+        if (providerLinks != null) {
+            SettingsExternalLinkRow(
+                title = stringResource(R.string.settings_api_key_studio_link_title),
+                urlLabel = providerLinks.apiKeysDisplayHost,
+                leadingIconRes = R.drawable.ic_key,
+                opensInBrowserLabel = opensInBrowserLabel,
+                onClick = onOpenApiKeysStudio,
+            )
+        }
     }
 }
 
 @Composable
 private fun ApiKeyStatusPill(
     status: ApiKeyStatus,
+    requiresApiKey: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val container = if (status.isConfigured) {
@@ -1442,7 +1945,13 @@ private fun ApiKeyStatusPill(
     }
     val label = if (status.isConfigured) {
         val preview = status.maskedPreview
-        if (preview != null) "Configured ($preview)" else "Configured"
+        if (preview != null) {
+            stringResource(R.string.settings_api_key_configured_preview, preview)
+        } else {
+            stringResource(R.string.settings_api_key_configured_label)
+        }
+    } else if (!requiresApiKey) {
+        stringResource(R.string.settings_api_key_optional_not_configured)
     } else {
         stringResource(R.string.settings_api_key_not_configured)
     }
@@ -1485,14 +1994,23 @@ private fun ModelAndGroundingSection(
     onOpenModelIdsDocs: () -> Unit,
     opensInBrowserLabel: String,
     modifier: Modifier = Modifier,
+    onSelectModel: (String) -> Unit = {},
+    providerLinks: ProviderLinks? = AiProviderLinks.linksFor(aiPreferences.providerPreset),
+    activeModelId: String = aiPreferences.activeModelId,
 ) {
-    val presets = AllGeminiModelPresets
+    val presets = aiPreferences.providerPreset.modelOptions
     val totalRows = presets.size + 1
+    val isCustomExpanded = isCustomSelected || presets.isEmpty()
+    val isGeminiProvider = aiPreferences.providerPreset == AiProviderPreset.GEMINI
+    val motionScheme = MaterialTheme.motionScheme
+    val sizeAnimSpec = remember(motionScheme) {
+        motionScheme.fastSpatialSpec<IntSize>()
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = MaterialTheme.motionScheme.fastSpatialSpec()),
+            .animateContentSize(animationSpec = sizeAnimSpec),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -1509,28 +2027,41 @@ private fun ModelAndGroundingSection(
                     .padding(end = 8.dp)
                     .semantics { heading() },
             )
-            Text(
-                text = aiPreferences.activeModelId,
-                style = DataNumeralSmallStyle,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+            if (activeModelId.isNotBlank()) {
+                Text(
+                    text = activeModelId,
+                    style = DataNumeralSmallStyle,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             for (index in presets.indices) {
-                val preset = presets[index]
+                val option = presets[index]
                 val isSelected = !isCustomSelected &&
                     !aiPreferences.useCustomModel &&
-                    aiPreferences.selectedPreset == preset
+                    activeModelId == option.modelId
+                val geminiPreset = if (isGeminiProvider) {
+                    GeminiPresetsByModelId[option.modelId]
+                } else {
+                    null
+                }
                 SettingsSegmentedRow(
-                    title = preset.displayName,
-                    supportingText = preset.modelId,
+                    title = option.displayName,
+                    supportingText = option.modelId,
                     supportingStyle = DataNumeralSmallStyle,
                     selected = isSelected,
-                    onClick = { onSelectPreset(preset) },
+                    onClick = {
+                        if (geminiPreset != null) {
+                            onSelectPreset(geminiPreset)
+                        } else {
+                            onSelectModel(option.modelId)
+                        }
+                    },
                     index = index,
                     count = totalRows,
                     leadingContent = {
@@ -1550,22 +2081,22 @@ private fun ModelAndGroundingSection(
             SettingsSegmentedRow(
                 title = stringResource(R.string.settings_custom_model_option),
                 supportingText = if (hasActiveCustom) {
-                    "Active: $activeCustom"
+                    stringResource(R.string.settings_custom_model_active_format, activeCustom)
                 } else {
-                    "Specify any Gemini model ID"
+                    stringResource(R.string.settings_custom_model_supporting)
                 },
                 supportingStyle = if (hasActiveCustom) {
                     DataNumeralSmallStyle
                 } else {
                     MaterialTheme.typography.bodySmall
                 },
-                selected = isCustomSelected,
+                selected = isCustomExpanded,
                 onClick = onSelectCustomOption,
                 index = presets.size,
                 count = totalRows,
                 leadingContent = {
                     RadioButton(
-                        selected = isCustomSelected,
+                        selected = isCustomExpanded,
                         onClick = null,
                     )
                 },
@@ -1575,8 +2106,10 @@ private fun ModelAndGroundingSection(
             )
         }
 
-        if (isCustomSelected) {
+        if (isCustomExpanded) {
             CustomModelInputRow(
+                providerPreset = aiPreferences.providerPreset,
+                effectiveProtocol = aiPreferences.effectiveProtocol,
                 customModelDraft = customModelDraft,
                 customModelError = customModelError,
                 onCustomModelDraftChange = onCustomModelDraftChange,
@@ -1584,66 +2117,66 @@ private fun ModelAndGroundingSection(
             )
         }
 
-        SettingsExternalLinkRow(
-            title = stringResource(R.string.settings_model_ids_link_title),
-            urlLabel = GoogleAiStudioLinks.MODEL_IDS_DISPLAY_HOST,
-            leadingIconRes = R.drawable.ic_auto_awesome,
-            opensInBrowserLabel = opensInBrowserLabel,
-            onClick = onOpenModelIdsDocs,
-        )
+        if (providerLinks != null) {
+            SettingsExternalLinkRow(
+                title = stringResource(R.string.settings_model_ids_link_title),
+                urlLabel = providerLinks.modelIdsDisplayHost,
+                leadingIconRes = R.drawable.ic_auto_awesome,
+                opensInBrowserLabel = opensInBrowserLabel,
+                onClick = onOpenModelIdsDocs,
+            )
+        }
 
-        SettingsSegmentedRow(
-            title = stringResource(R.string.settings_grounding_title),
-            supportingText = stringResource(R.string.settings_grounding_summary),
-            onClick = { onToggleGoogleSearchGrounding(!aiPreferences.googleSearchGroundingEnabled) },
-            index = 0,
-            count = 1,
-            leadingContent = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_public),
-                    contentDescription = null,
-                )
-            },
-            trailingContent = {
-                Switch(
-                    checked = aiPreferences.googleSearchGroundingEnabled,
-                    onCheckedChange = null,
-                )
-            },
-            modifier = Modifier.semantics {
-                role = Role.Switch
-                toggleableState = ToggleableState(aiPreferences.googleSearchGroundingEnabled)
-            },
-        )
+        if (aiPreferences.effectiveProtocol == AiProviderProtocol.GEMINI) {
+            SettingsSegmentedRow(
+                title = stringResource(R.string.settings_grounding_title),
+                supportingText = stringResource(R.string.settings_grounding_summary),
+                onClick = { onToggleGoogleSearchGrounding(!aiPreferences.googleSearchGroundingEnabled) },
+                index = 0,
+                count = 1,
+                leadingContent = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_public),
+                        contentDescription = null,
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = aiPreferences.googleSearchGroundingEnabled,
+                        onCheckedChange = null,
+                    )
+                },
+                modifier = Modifier.semantics {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(aiPreferences.googleSearchGroundingEnabled)
+                },
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CustomModelInputRow(
+    providerPreset: AiProviderPreset,
+    effectiveProtocol: AiProviderProtocol,
     customModelDraft: String,
     customModelError: String?,
     onCustomModelDraftChange: (String) -> Unit,
     onApplyCustomModel: () -> Unit,
 ) {
-    val customModelFieldState = rememberTextFieldState(initialText = customModelDraft)
-    val latestCustomModelDraft by rememberUpdatedState(customModelDraft)
-    val currentOnCustomModelDraftChange by rememberUpdatedState(onCustomModelDraftChange)
+    val customModelSync = rememberSyncedTextFieldState(
+        externalText = customModelDraft,
+        resetKey = providerPreset,
+        onDraftChange = onCustomModelDraftChange,
+    )
+    val customModelFieldState = customModelSync.fieldState
 
-    LaunchedEffect(customModelFieldState) {
-        snapshotFlow { customModelFieldState.text.toString() }
-            .drop(1)
-            .collect { draft ->
-                if (draft != latestCustomModelDraft) {
-                    currentOnCustomModelDraftChange(draft)
-                }
-            }
-    }
-
-    SideEffect(customModelDraft) {
-        if (customModelFieldState.text.toString() != customModelDraft) {
-            customModelFieldState.setTextAndPlaceCursorAtEnd(customModelDraft)
-        }
+    val placeholderRes = when {
+        providerPreset == AiProviderPreset.OLLAMA_LOCAL -> R.string.settings_custom_model_placeholder_ollama
+        effectiveProtocol == AiProviderProtocol.GEMINI -> R.string.settings_custom_model_placeholder_gemini
+        effectiveProtocol == AiProviderProtocol.ANTHROPIC -> R.string.settings_custom_model_placeholder_anthropic
+        else -> R.string.settings_custom_model_placeholder_default
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1655,7 +2188,7 @@ private fun CustomModelInputRow(
             TextField(
                 state = customModelFieldState,
                 label = { Text(stringResource(R.string.settings_custom_model_label)) },
-                placeholder = { Text("e.g., gemini-2.5-pro") },
+                placeholder = { Text(stringResource(placeholderRes)) },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 shape = TextFieldDefaults.roundedShape,
                 colors = TextFieldDefaults.tonalColors(),
@@ -1666,7 +2199,10 @@ private fun CustomModelInputRow(
             )
             val buttonHeight = ButtonDefaults.MinHeight
             FilledTonalButton(
-                onClick = onApplyCustomModel,
+                onClick = {
+                    customModelSync.clearPendingEchoes()
+                    onApplyCustomModel()
+                },
                 shapes = ButtonDefaults.shapesFor(buttonHeight),
                 contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
                 modifier = Modifier.heightIn(min = 48.dp),
@@ -1694,6 +2230,7 @@ private fun CustomModelInputRow(
 private fun UsageStatsSection(
     cloudByokUsage: AiUsageSummary,
     onDeviceNanoUsage: AiUsageSummary,
+    showOnDeviceNano: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -1713,11 +2250,13 @@ private fun UsageStatsSection(
             usage = cloudByokUsage,
         )
 
-        UsageEngineBlock(
-            title = stringResource(R.string.settings_usage_nano_heading),
-            iconRes = R.drawable.ic_bolt,
-            usage = onDeviceNanoUsage,
-        )
+        if (showOnDeviceNano) {
+            UsageEngineBlock(
+                title = stringResource(R.string.settings_usage_nano_heading),
+                iconRes = R.drawable.ic_bolt,
+                usage = onDeviceNanoUsage,
+            )
+        }
     }
 }
 

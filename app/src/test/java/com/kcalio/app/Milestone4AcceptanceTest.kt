@@ -9,15 +9,13 @@ import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.kcalio.app.data.ai.AiRoutingEngine
-import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
 import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.ai.MultiProviderByokClient
 import com.kcalio.app.data.ai.NanoDownloadEvent
 import com.kcalio.app.data.ai.NanoImagePreprocessor
 import com.kcalio.app.data.ai.NanoMealImage
-import com.kcalio.app.data.ai.NanoParsedFoodItem
-import com.kcalio.app.data.ai.NanoParsedMealResult
 import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.backup.BackupResult
@@ -35,11 +33,16 @@ import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomWeightRepository
 import com.kcalio.app.domain.model.AiFallbackReason
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
+import com.kcalio.app.domain.model.ConfidenceLevel
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.ParsedFoodItem
+import com.kcalio.app.domain.model.ParsedMealResult
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
@@ -118,10 +121,31 @@ class Milestone4AcceptanceTest {
         assertTrue(versionsToml.contains("""name = "genai-schema-compiler""""))
 
         val buildGradle = resolveAppFile("build.gradle.kts").readText()
-        assertTrue(buildGradle.contains("implementation(libs.mlkit.genai.prompt)"))
-        assertTrue(buildGradle.contains("implementation(libs.mlkit.genai.schema)"))
-        assertTrue(buildGradle.contains("ksp(libs.mlkit.genai.schema.compiler)"))
+        assertTrue(buildGradle.contains(""""fullImplementation"(libs.mlkit.genai.prompt)"""))
+        assertTrue(buildGradle.contains(""""fullImplementation"(libs.mlkit.genai.schema)"""))
+        assertTrue(buildGradle.contains(""""kspFull"(libs.mlkit.genai.schema.compiler)"""))
+        assertFalse(buildGradle.contains("implementation(libs.mlkit.genai.prompt)"))
+        assertFalse(buildGradle.contains("implementation(libs.mlkit.genai.schema)"))
+        assertFalse(buildGradle.contains("ksp(libs.mlkit.genai.schema.compiler)"))
+        assertTrue(buildGradle.contains("flavorDimensions += \"distribution\""))
+        assertTrue(buildGradle.contains("create(\"foss\")"))
+        assertTrue(buildGradle.contains("create(\"full\")"))
+        assertTrue(buildGradle.contains("dependenciesInfo"))
+        assertTrue(buildGradle.contains("includeInApk = false"))
+        assertTrue(buildGradle.contains("includeInBundle = false"))
+        assertTrue(buildGradle.contains("verifyFossDependencies"))
         assertTrue(buildGradle.contains("schemaDirectory("))
+
+        val settingsGradle = resolveProjectFile("settings.gradle.kts").readText()
+        assertFalse(
+            "foojay-resolver-convention must be removed for F-Droid reproducibility",
+            settingsGradle.contains("foojay-resolver-convention"),
+        )
+        val daemonJvmProps = listOf(
+            File("gradle/gradle-daemon-jvm.properties"),
+            File("../gradle/gradle-daemon-jvm.properties"),
+        ).any { it.exists() }
+        assertFalse("gradle/gradle-daemon-jvm.properties must be deleted for F-Droid compliance", daemonJvmProps)
 
         val userSchemaJson = resolveAppFile("schemas/com.kcalio.app.data.local.user.UserDatabase/2.json")
         assertTrue("Exported UserDatabase schema 2.json must exist", userSchemaJson.isFile)
@@ -143,10 +167,16 @@ class Milestone4AcceptanceTest {
         )
         assertTrue((declaredPermissions intersect forbiddenPermissions).isEmpty())
 
-        // ProGuard / R8 keep rules for @Generable models
-        val keepRules = resolveAppFile("src/main/keepRules/rules.keep").readText()
-        assertTrue(keepRules.contains("com.kcalio.app.data.ai.NanoParsedMealResult"))
-        assertTrue(keepRules.contains("com.kcalio.app.data.ai.NanoParsedFoodItem"))
+        // ProGuard / R8 keep rules for @Generable models belong strictly in full flavor
+        val mainKeepRules = resolveAppFile("src/main/keepRules/rules.keep").readText()
+        assertFalse(mainKeepRules.contains("NanoParsedMealResult"))
+        assertFalse(mainKeepRules.contains("ComponentRegistrar"))
+
+        val fullKeepRules = resolveAppFile("src/full/keepRules/rules.keep").readText()
+        assertTrue(fullKeepRules.contains("com.kcalio.app.data.ai.NanoParsedMealResult"))
+        assertTrue(fullKeepRules.contains("com.kcalio.app.data.ai.NanoParsedFoodItem"))
+        assertTrue(fullKeepRules.contains("com.google.mlkit.genai.schema.guided.GenerableProvider"))
+        assertTrue(fullKeepRules.contains("com.google.firebase.components.ComponentRegistrar"))
 
         // Recursively scan ALL subdirectories under ui/, ignoring comments.
         // Design token definitions in ui/theme/Color.kt are allowed to construct Color(0x...) literals.
@@ -196,7 +226,7 @@ class Milestone4AcceptanceTest {
             val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogCopy.absolutePath)
 
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            val restClient = ByokGeminiRestClient(
+            val restClient = MultiProviderByokClient(
                 engine = MockEngine {
                     respond(
                         content = """{"error":{"code":429,"message":"Quota exceeded"}}""",
@@ -218,10 +248,10 @@ class Milestone4AcceptanceTest {
                 override suspend fun generateStructuredMeal(
                     prompt: String,
                     image: NanoMealImage?,
-                ): NanoParsedMealResult {
-                    return NanoParsedMealResult(
+                ): ParsedMealResult {
+                    return ParsedMealResult(
                         items = listOf(
-                            NanoParsedFoodItem(
+                            ParsedFoodItem(
                                 name = "Chicken Quinoa Bowl",
                                 estimatedGrams = 380.0,
                                 kcal = 510.0,
@@ -229,7 +259,7 @@ class Milestone4AcceptanceTest {
                                 carbsG = 52.0,
                                 fatG = 14.0,
                                 assumptions = "Grilled chicken, cooked quinoa, olive oil drizzle",
-                                confidence = "MEDIUM",
+                                confidence = ConfidenceLevel.MEDIUM,
                             ),
                         ),
                     )
@@ -283,7 +313,7 @@ class Milestone4AcceptanceTest {
                                 override fun close() = Unit
                             }
                     },
-                    geminiCloudClient = restClient,
+                    byokAiClient = restClient,
                     geminiNanoClient = nanoClient,
                     aiUsageRepository = usageRepo,
                 )
@@ -299,7 +329,7 @@ class Milestone4AcceptanceTest {
                             override suspend fun prepareImage(uriString: String): EncodedMealImage =
                                 EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
                         },
-                        geminiCloudClient = restClient,
+                        byokAiClient = restClient,
                         aiUsageRepository = usageRepo,
                     ),
                     reconcileAiItemsWithCatalogUseCase = ReconcileAiItemsWithCatalogUseCase(
@@ -372,7 +402,7 @@ class Milestone4AcceptanceTest {
                     savedStateHandle = SavedStateHandle(),
                     apiKeyStore = apiKeyStore,
                     userPreferencesStore = prefsStore,
-                    geminiCloudClient = restClient,
+                    byokAiClient = restClient,
                     aiUsageRepository = usageRepo,
                     geminiNanoClient = nanoClient,
                     backupManager = backupManager,
@@ -489,6 +519,10 @@ class Milestone4AcceptanceTest {
                 assertFalse(jsonText.contains("kcalio_tink_keyset"))
                 val decodedJson = Json.decodeFromString(KcalioJsonExport.serializer(), jsonText)
                 assertEquals("AUTO", decodedJson.settings.aiRoutingMode)
+                assertEquals(AiProviderPreset.GEMINI.name, decodedJson.settings.aiProviderPreset)
+                assertEquals(AiProviderProtocol.GEMINI.name, decodedJson.settings.aiProviderProtocol)
+                assertFalse(decodedJson.settings.aiAllowLocalHttp)
+                assertEquals("gemini-helium", decodedJson.settings.selectedModelId)
                 assertEquals(1, decodedJson.data.foodLogs.size)
                 assertEquals("ON_DEVICE_NANO", decodedJson.data.foodLogs.single().aiSource)
                 assertEquals(1, decodedJson.data.customFoods.size)

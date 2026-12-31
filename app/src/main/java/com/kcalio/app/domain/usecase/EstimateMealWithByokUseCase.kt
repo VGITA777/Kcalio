@@ -1,13 +1,16 @@
 package com.kcalio.app.domain.usecase
 
-import com.kcalio.app.data.ai.GeminiClientError
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokClientError
+import com.kcalio.app.data.ai.ByokEstimateResult
+import com.kcalio.app.data.ai.ByokRequestConfig
 import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.repository.AiUsageRepository
+import com.kcalio.app.domain.model.AiEndpointValidation
 import com.kcalio.app.domain.model.AiSource
+import com.kcalio.app.domain.model.EndpointValidationResult
 import com.kcalio.app.domain.model.ParsedMealResult
 import kotlinx.coroutines.CancellationException
 
@@ -34,7 +37,7 @@ sealed interface EstimateMealByokOutcome {
         ) : Failure
 
         data class ClientFailure(
-            val error: GeminiClientError,
+            val error: ByokClientError,
             val modelId: String,
         ) : Failure {
             override val message: String
@@ -47,7 +50,7 @@ class EstimateMealWithByokUseCase(
     private val apiKeyStore: ApiKeyStore,
     private val userPreferencesStore: UserPreferencesStore,
     private val imagePreprocessor: ImagePreprocessor,
-    private val geminiCloudClient: GeminiCloudClient,
+    private val byokAiClient: ByokAiClient,
     private val aiUsageRepository: AiUsageRepository,
 ) {
     suspend operator fun invoke(
@@ -62,13 +65,28 @@ class EstimateMealWithByokUseCase(
             )
         }
 
-        val apiKey = apiKeyStore.getApiKey()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return EstimateMealByokOutcome.Failure.MissingApiKey(
-                "Configure your Gemini API key in Settings before using Cloud BYOK."
-            )
-
         val aiPreferences = userPreferencesStore.getAiPreferences()
+        val endpoint = when (
+            val validation = AiEndpointValidation.validate(
+                rawUrl = aiPreferences.effectiveBaseUrl,
+                allowLocalHttp = aiPreferences.effectiveAllowLocalHttp,
+            )
+        ) {
+            is EndpointValidationResult.Valid -> validation
+            is EndpointValidationResult.Invalid -> {
+                return EstimateMealByokOutcome.Failure.ValidationError(validation.message)
+            }
+        }
+
+        val apiKey = apiKeyStore.getApiKey(aiPreferences.providerPreset)?.trim().orEmpty()
+        if (aiPreferences.requiresApiKey && apiKey.isEmpty()) {
+            return EstimateMealByokOutcome.Failure.MissingApiKey(
+                "Configure your ${aiPreferences.providerPreset.displayName} API key in Settings before using Cloud BYOK."
+            )
+        }
+
         val activeModelId = aiPreferences.activeModelId
+        val groundingUsed = aiPreferences.effectiveGoogleSearchGroundingEnabled
 
         val encodedImage = if (normalizedImageUri != null) {
             try {
@@ -85,13 +103,21 @@ class EstimateMealWithByokUseCase(
             null
         }
 
+        val config = ByokRequestConfig(
+            protocol = aiPreferences.effectiveProtocol,
+            baseUrl = endpoint.normalizedUrl,
+            modelId = activeModelId,
+            apiKey = apiKey,
+            allowLocalHttp = aiPreferences.effectiveAllowLocalHttp,
+            enableGoogleSearchGrounding = groundingUsed,
+            requiresApiKey = aiPreferences.requiresApiKey,
+        )
+
         val clientResult = try {
-            geminiCloudClient.estimateMeal(
-                modelId = activeModelId,
-                apiKey = apiKey,
+            byokAiClient.estimateMeal(
+                config = config,
                 prompt = trimmedPrompt,
                 image = encodedImage,
-                enableGoogleSearchGrounding = aiPreferences.googleSearchGroundingEnabled,
             )
         } catch (e: CancellationException) {
             throw e
@@ -99,16 +125,16 @@ class EstimateMealWithByokUseCase(
 
         aiUsageRepository.recordUsage(
             engine = AiSource.CLOUD_BYOK,
-            success = clientResult is GeminiEstimateResult.Success,
+            success = clientResult is ByokEstimateResult.Success,
         )
 
         return when (clientResult) {
-            is GeminiEstimateResult.Success -> EstimateMealByokOutcome.Success(
+            is ByokEstimateResult.Success -> EstimateMealByokOutcome.Success(
                 result = clientResult.result,
                 modelId = activeModelId,
-                groundingUsed = aiPreferences.googleSearchGroundingEnabled,
+                groundingUsed = groundingUsed,
             )
-            is GeminiEstimateResult.Failure -> EstimateMealByokOutcome.Failure.ClientFailure(
+            is ByokEstimateResult.Failure -> EstimateMealByokOutcome.Failure.ClientFailure(
                 error = clientResult.error,
                 modelId = activeModelId,
             )

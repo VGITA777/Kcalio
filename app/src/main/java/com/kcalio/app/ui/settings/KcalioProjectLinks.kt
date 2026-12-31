@@ -28,5 +28,5 @@ object KcalioProjectLinks {
      * @return `true` if the URI was dispatched cleanly, `false` if no handler could open it.
      */
     fun openExternalUriSafely(uriHandler: UriHandler, uri: String): Boolean =
-        GoogleAiStudioLinks.openExternalUriSafely(uriHandler, uri)
+        AiProviderLinks.openExternalUriSafely(uriHandler, uri)
 }

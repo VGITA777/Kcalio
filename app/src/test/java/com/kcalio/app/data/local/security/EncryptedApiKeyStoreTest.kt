@@ -5,6 +5,7 @@ import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
+import com.kcalio.app.domain.model.AiProviderPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,14 +54,12 @@ class EncryptedApiKeyStoreTest {
         try {
             val store = EncryptedApiKeyStore.createForAead(storeFile, aead, scope)
 
-            // Initial empty state
             val initialStatus = store.status.first()
             assertFalse(initialStatus.isConfigured)
             assertNull(initialStatus.maskedPreview)
             assertNull(store.getApiKey())
             assertFalse(store.hasApiKey())
 
-            // Save key with special URL/header-safe ASCII chars and surrounding whitespace [X-18]
             val rawKey = "AIzaSy+Special/Key=With_Chars-1234"
             store.saveApiKey(" \t $rawKey \n ")
 
@@ -71,7 +70,6 @@ class EncryptedApiKeyStoreTest {
             assertEquals("••••1234", savedStatus.maskedPreview)
             assertFalse(store.toString().contains(rawKey))
 
-            // Verify file on disk exists and does not contain plaintext key
             assertTrue(storeFile.exists())
             val diskBytes = storeFile.readBytes()
             assertTrue(diskBytes.isNotEmpty())
@@ -79,7 +77,6 @@ class EncryptedApiKeyStoreTest {
             assertFalse("Plaintext API key must not appear on disk", diskString.contains(rawKey))
             assertFalse("Plaintext key prefix must not appear on disk", diskString.contains("AIzaSy+Special"))
 
-            // Update key
             val updatedKey = "AIzaSyUpdatedSecretKey9999"
             store.saveApiKey(updatedKey)
             assertEquals(updatedKey, store.getApiKey())
@@ -88,7 +85,6 @@ class EncryptedApiKeyStoreTest {
             assertFalse(updatedDiskString.contains(updatedKey))
             assertFalse(updatedDiskString.contains(rawKey))
 
-            // Clear key
             store.clearApiKey()
             assertFalse(store.hasApiKey())
             assertNull(store.getApiKey())
@@ -97,6 +93,125 @@ class EncryptedApiKeyStoreTest {
             assertNull(clearedStatus.maskedPreview)
         } finally {
             scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun perProviderStorage_isolatesAllSevenPresetsAcrossSaveUpdateAndClear() = runBlocking {
+        val storeFile = File(tempFolder.newFolder(), "per_provider_keys.pb")
+        val aead = newAead()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = EncryptedApiKeyStore.createForAead(storeFile, aead, scope)
+            val keysByPreset = mapOf(
+                AiProviderPreset.GEMINI to "AIzaGeminiKey1111",
+                AiProviderPreset.OPENAI to "sk-openai-Key2222",
+                AiProviderPreset.ANTHROPIC to "sk-ant-Key3333",
+                AiProviderPreset.OPENROUTER to "sk-or-Key4444",
+                AiProviderPreset.GROQ to "gsk_GroqKey5555",
+                AiProviderPreset.OLLAMA_LOCAL to "ollama-local-token-6666",
+                AiProviderPreset.CUSTOM to "custom-proxy-token-7777",
+            )
+
+            for ((preset, key) in keysByPreset) {
+                store.saveApiKey(preset, key)
+            }
+
+            // Every provider retains its own independent key and masked preview
+            for ((preset, key) in keysByPreset) {
+                assertTrue(store.hasApiKey(preset))
+                assertEquals(key, store.getApiKey(preset))
+                assertEquals(
+                    ApiKeyStatus(isConfigured = true, maskedPreview = "••••${key.takeLast(4)}"),
+                    store.statusFor(preset).first(),
+                )
+            }
+
+            // Updating OPENAI and clearing ANTHROPIC leaves all other providers intact
+            store.saveApiKey(AiProviderPreset.OPENAI, "sk-openai-Rotated8888")
+            store.clearApiKey(AiProviderPreset.ANTHROPIC)
+
+            assertEquals("sk-openai-Rotated8888", store.getApiKey(AiProviderPreset.OPENAI))
+            assertEquals("••••8888", store.statusFor(AiProviderPreset.OPENAI).first().maskedPreview)
+
+            assertFalse(store.hasApiKey(AiProviderPreset.ANTHROPIC))
+            assertNull(store.getApiKey(AiProviderPreset.ANTHROPIC))
+            assertEquals(ApiKeyStatus(false, null), store.statusFor(AiProviderPreset.ANTHROPIC).first())
+
+            assertEquals("AIzaGeminiKey1111", store.getApiKey(AiProviderPreset.GEMINI))
+            assertEquals("sk-or-Key4444", store.getApiKey(AiProviderPreset.OPENROUTER))
+            assertEquals("gsk_GroqKey5555", store.getApiKey(AiProviderPreset.GROQ))
+            assertEquals("ollama-local-token-6666", store.getApiKey(AiProviderPreset.OLLAMA_LOCAL))
+            assertEquals("custom-proxy-token-7777", store.getApiKey(AiProviderPreset.CUSTOM))
+
+            val diskText = storeFile.readBytes().decodeToString()
+            for (secret in keysByPreset.values + "sk-openai-Rotated8888") {
+                assertFalse(diskText.contains(secret))
+            }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun legacyEnvelope_transparentlyMigratesToGeminiAndRewritesDisk() = runBlocking {
+        // 1. Legacy envelope read via getApiKey(GEMINI) migrates to keysByProvider["GEMINI"] and clears legacy slot on disk
+        run {
+            val storeFile = File(tempFolder.newFolder(), "legacy_read_migration.pb")
+            val aead = newAead()
+            val legacyJson = """{"apiKey":"AIzaLegacySecretKey4321"}""".encodeToByteArray()
+            storeFile.writeBytes(aead.encrypt(legacyJson, associatedData))
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store = EncryptedApiKeyStore.createForAead(storeFile, aead, scope)
+
+                // Status flow immediately reflects legacy key as configured for GEMINI and unconfigured for OPENAI
+                assertEquals(
+                    ApiKeyStatus(isConfigured = true, maskedPreview = "••••4321"),
+                    store.statusFor(AiProviderPreset.GEMINI).first(),
+                )
+                assertEquals(
+                    ApiKeyStatus(isConfigured = false, maskedPreview = null),
+                    store.statusFor(AiProviderPreset.OPENAI).first(),
+                )
+
+                // Reading OPENAI does not lose GEMINI
+                assertNull(store.getApiKey(AiProviderPreset.OPENAI))
+                assertEquals("AIzaLegacySecretKey4321", store.getApiKey(AiProviderPreset.GEMINI))
+                assertEquals("AIzaLegacySecretKey4321", store.getApiKey())
+
+                // Verify on-disk encrypted payload now has apiKey="" and keysByProvider.GEMINI populated
+                val decryptedDisk = aead.decrypt(storeFile.readBytes(), associatedData).decodeToString()
+                assertTrue(decryptedDisk.contains("\"apiKey\":\"\""))
+                assertTrue(decryptedDisk.contains("\"GEMINI\":\"AIzaLegacySecretKey4321\""))
+            } finally {
+                scope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+
+        // 2. Saving a different provider (OPENAI) against an un-migrated legacy envelope atomically preserves GEMINI
+        run {
+            val storeFile = File(tempFolder.newFolder(), "legacy_write_migration.pb")
+            val aead = newAead()
+            val legacyJson = """{"apiKey":"AIzaLegacyPreserved9999"}""".encodeToByteArray()
+            storeFile.writeBytes(aead.encrypt(legacyJson, associatedData))
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store = EncryptedApiKeyStore.createForAead(storeFile, aead, scope)
+                store.saveApiKey(AiProviderPreset.OPENAI, "sk-openai-New1111")
+
+                assertEquals("AIzaLegacyPreserved9999", store.getApiKey(AiProviderPreset.GEMINI))
+                assertEquals("sk-openai-New1111", store.getApiKey(AiProviderPreset.OPENAI))
+
+                val decryptedDisk = aead.decrypt(storeFile.readBytes(), associatedData).decodeToString()
+                assertTrue(decryptedDisk.contains("\"apiKey\":\"\""))
+                assertTrue(decryptedDisk.contains("\"GEMINI\":\"AIzaLegacyPreserved9999\""))
+                assertTrue(decryptedDisk.contains("\"OPENAI\":\"sk-openai-New1111\""))
+            } finally {
+                scope.coroutineContext.job.cancelAndJoin()
+            }
         }
     }
 
@@ -132,9 +247,13 @@ class EncryptedApiKeyStoreTest {
         assertEquals("••••5678", EncryptedApiKeyStore.maskApiKey("12345678"))
         assertEquals("••••6789", EncryptedApiKeyStore.maskApiKey("123456789"))
 
-        val secretEnvelope = EncryptedApiKeyEnvelope(apiKey = "AIzaSySecretEnvelopeValue99")
+        val secretEnvelope = EncryptedApiKeyEnvelope(
+            apiKey = "AIzaSySecretEnvelopeValue99",
+            keysByProvider = mapOf("OPENAI" to "sk-secret-value-88"),
+        )
         assertEquals("EncryptedApiKeyEnvelope(configured=true)", secretEnvelope.toString())
         assertFalse(secretEnvelope.toString().contains("AIzaSySecretEnvelopeValue99"))
+        assertFalse(secretEnvelope.toString().contains("sk-secret-value-88"))
         assertEquals("EncryptedApiKeyEnvelope(configured=false)", EncryptedApiKeyEnvelope().toString())
 
         val storeFile = File(tempFolder.newFolder(), "boundary_key.pb")
@@ -151,60 +270,63 @@ class EncryptedApiKeyStoreTest {
     }
 
     @Test
-    fun blankKeyIsRejectedWithoutModifyingExistingKey() = runBlocking {
+    fun blankKeyIsRejectedWithProviderNeutralMessageWithoutModifyingExistingKey() = runBlocking {
         val storeFile = File(tempFolder.newFolder(), "blank_reject.pb")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val store = EncryptedApiKeyStore.createForAead(storeFile, newAead(), scope)
-            val existing = "AIzaSyExistingValidKey0001"
-            store.saveApiKey(existing)
+            val existing = "sk-existing-ValidKey0001"
+            store.saveApiKey(AiProviderPreset.OPENAI, existing)
 
             for (badInput in listOf("", "   ", "\n\t ")) {
                 try {
-                    store.saveApiKey(badInput)
+                    store.saveApiKey(AiProviderPreset.OPENAI, badInput)
                     fail("Expected IllegalArgumentException for blank input")
                 } catch (e: IllegalArgumentException) {
-                    assertNotNull(e.message)
+                    val msg = e.message.orEmpty()
+                    assertEquals("API key must not be blank", msg)
+                    assertFalse(msg.contains("Gemini", ignoreCase = true))
                 }
             }
 
-            assertEquals(existing, store.getApiKey())
+            assertEquals(existing, store.getApiKey(AiProviderPreset.OPENAI))
         } finally {
             scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
     @Test
-    fun invalidCharactersInKeyAreRejectedWithoutLeakingKey() = runBlocking {
+    fun invalidCharactersInKeyAreRejectedWithProviderNeutralMessageWithoutLeakingKey() = runBlocking {
         val storeFile = File(tempFolder.newFolder(), "invalid_chars_reject.pb")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val store = EncryptedApiKeyStore.createForAead(storeFile, newAead(), scope)
-            val existing = "AIzaSyExistingValidKey0001"
-            store.saveApiKey(existing)
+            val existing = "sk-ant-ExistingValidKey0001"
+            store.saveApiKey(AiProviderPreset.ANTHROPIC, existing)
 
             val malformedInputs = listOf(
-                "AIzaSecret\nNextLine",
-                "AIzaSecret\rNextLine",
-                "AIzaSecret\u0000Null",
-                "AIzaSecret WithSpace",
-                "AIzaSecret\tWithTab",
-                "AIzaSecret\u007FDel",
-                "AIzaSecretNonAsciié",
+                "SecretProbe\nNextLine",
+                "SecretProbe\rNextLine",
+                "SecretProbe\u0000Null",
+                "SecretProbe WithSpace",
+                "SecretProbe\tWithTab",
+                "SecretProbe\u007FDel",
+                "SecretProbeNonAsciié",
             )
             for (badInput in malformedInputs) {
                 try {
-                    store.saveApiKey(badInput)
+                    store.saveApiKey(AiProviderPreset.ANTHROPIC, badInput)
                     fail("Expected IllegalArgumentException for malformed key")
                 } catch (e: IllegalArgumentException) {
                     val msg = e.message.orEmpty()
-                    assertEquals("Gemini API key contains invalid characters.", msg)
-                    assertFalse("Exception message must not leak key", msg.contains("AIzaSecret"))
+                    assertEquals("API key contains invalid characters.", msg)
+                    assertFalse("Error must be provider-neutral", msg.contains("Gemini", ignoreCase = true))
+                    assertFalse("Exception message must not leak key", msg.contains("SecretProbe"))
                     assertFalse("Exception message must not leak input", msg.contains(badInput))
                 }
             }
 
-            assertEquals(existing, store.getApiKey())
+            assertEquals(existing, store.getApiKey(AiProviderPreset.ANTHROPIC))
         } finally {
             scope.coroutineContext.job.cancelAndJoin()
         }
@@ -239,7 +361,6 @@ class EncryptedApiKeyStoreTest {
                     store.status.first(),
                 )
 
-                // Write-after-recovery persists cleanly
                 val newSecret = "AIzaSyRecoveredSecret5678"
                 store.saveApiKey(newSecret)
                 assertEquals("[$label]", newSecret, store.getApiKey())
@@ -248,7 +369,6 @@ class EncryptedApiKeyStoreTest {
                 recoveryScope.coroutineContext.job.cancelAndJoin()
             }
 
-            // Reopen and verify write-after-recovery persisted on disk
             val reopenScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             try {
                 val reopened = EncryptedApiKeyStore.createForAead(storeFile, aead, reopenScope)

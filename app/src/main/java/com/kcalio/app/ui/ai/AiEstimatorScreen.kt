@@ -68,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -154,7 +155,7 @@ fun AiEstimatorScreen(
     }
 
     SideEffect(uiState.promptText) {
-        if (promptFieldState.text.toString() != uiState.promptText) {
+        if (!promptFieldState.text.contentEquals(uiState.promptText)) {
             promptFieldState.setTextAndPlaceCursorAtEnd(uiState.promptText)
         }
     }
@@ -196,6 +197,10 @@ fun AiEstimatorScreen(
     val breakpoints = rememberWindowBreakpoints()
     val isExpandedTwoPane = breakpoints.isExpandedTwoPane
     val horizontalMargin = breakpoints.horizontalMargin
+    val headerSubtitle = remember(uiState.targetDate, uiState.mealSlot) {
+        "${formatEstimatorDate(uiState.targetDate)} · ${uiState.mealSlot.displayName}"
+    }
+    val stagedReviewItemCount = if (uiState.isReviewSheetOpen) 0 else uiState.reviewItems.size
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -210,7 +215,7 @@ fun AiEstimatorScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${formatEstimatorDate(uiState.targetDate)} · ${uiState.mealSlot.displayName}",
+                                text = headerSubtitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -291,11 +296,14 @@ fun AiEstimatorScreen(
                                 aiPreferences = uiState.aiPreferences,
                                 isOnline = uiState.isOnline,
                                 nanoAvailability = uiState.nanoAvailability,
+                                onDeviceNanoSupported = uiState.onDeviceNanoSupported,
+                                isEndpointLocalOrPrivate = uiState.isEndpointLocalOrPrivate,
                                 onOpenSettings = onOpenSettings,
                             )
                         }
                         AiDisabledBanner(
                             visible = uiState.isAiDisabled,
+                            onDeviceNanoSupported = uiState.onDeviceNanoSupported,
                             onOpenSettings = onOpenSettings,
                             onEnterManually = onEnterManually,
                         )
@@ -318,7 +326,9 @@ fun AiEstimatorScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         EstimateActionSection(
-                            uiState = uiState,
+                            canEstimate = uiState.canEstimate,
+                            isEstimating = uiState.isEstimating,
+                            stagedReviewItemCount = stagedReviewItemCount,
                             onEstimateMeal = onEstimateMeal,
                             onOpenReviewSheet = onOpenReviewSheet,
                         )
@@ -349,6 +359,7 @@ fun AiEstimatorScreen(
                         }
                         EstimationErrorBanner(
                             error = uiState.estimationError,
+                            onDeviceNanoSupported = uiState.onDeviceNanoSupported,
                             onOpenSettings = onOpenSettings,
                             onUseNanoFallback = onUseNanoFallback,
                             onEnterManually = onEnterManually,
@@ -379,12 +390,15 @@ fun AiEstimatorScreen(
                                 aiPreferences = uiState.aiPreferences,
                                 isOnline = uiState.isOnline,
                                 nanoAvailability = uiState.nanoAvailability,
+                                onDeviceNanoSupported = uiState.onDeviceNanoSupported,
+                                isEndpointLocalOrPrivate = uiState.isEndpointLocalOrPrivate,
                                 onOpenSettings = onOpenSettings,
                             )
                         }
 
                         AiDisabledBanner(
                             visible = uiState.isAiDisabled,
+                            onDeviceNanoSupported = uiState.onDeviceNanoSupported,
                             onOpenSettings = onOpenSettings,
                             onEnterManually = onEnterManually,
                         )
@@ -425,13 +439,16 @@ fun AiEstimatorScreen(
 
                         EstimationErrorBanner(
                             error = uiState.estimationError,
+                            onDeviceNanoSupported = uiState.onDeviceNanoSupported,
                             onOpenSettings = onOpenSettings,
                             onUseNanoFallback = onUseNanoFallback,
                             onEnterManually = onEnterManually,
                         )
 
                         EstimateActionSection(
-                            uiState = uiState,
+                            canEstimate = uiState.canEstimate,
+                            isEstimating = uiState.isEstimating,
+                            stagedReviewItemCount = stagedReviewItemCount,
                             onEstimateMeal = onEstimateMeal,
                             onOpenReviewSheet = onOpenReviewSheet,
                         )
@@ -474,8 +491,13 @@ private fun ActiveEnginePill(
     nanoAvailability: NanoAvailabilityState,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onDeviceNanoSupported: Boolean = true,
+    isEndpointLocalOrPrivate: Boolean = false,
 ) {
-    val routingMode = aiPreferences.routingMode
+    val routingMode = aiPreferences.effectiveRoutingMode(onDeviceNanoSupported)
+    val effectiveBaseUrl = aiPreferences.effectiveBaseUrl
+    val requiresApiKey = aiPreferences.requiresApiKey
+    val activeModelId = aiPreferences.activeModelId
     val modeLabel = when (routingMode) {
         AiRoutingMode.AUTO -> stringResource(R.string.ai_routing_mode_auto)
         AiRoutingMode.BYOK_ONLY -> stringResource(R.string.ai_routing_mode_byok_only)
@@ -491,9 +513,13 @@ private fun ActiveEnginePill(
         is NanoAvailabilityState.DownloadFailed -> stringResource(R.string.ai_nano_status_download_failed)
     }
 
+    val isKeyMissing = requiresApiKey && !apiKeyStatus.isConfigured
+    val isEndpointMissing = effectiveBaseUrl.isBlank()
+    val isNetworkBlocked = !isOnline && !isEndpointLocalOrPrivate
+
     val isWarningState = when (routingMode) {
-        AiRoutingMode.AUTO -> !isOnline || !apiKeyStatus.isConfigured
-        AiRoutingMode.BYOK_ONLY -> !isOnline || !apiKeyStatus.isConfigured
+        AiRoutingMode.AUTO -> isNetworkBlocked || isKeyMissing || isEndpointMissing
+        AiRoutingMode.BYOK_ONLY -> isNetworkBlocked || isKeyMissing || isEndpointMissing
         AiRoutingMode.NANO_ONLY -> nanoAvailability !is NanoAvailabilityState.Available
         AiRoutingMode.DISABLED -> false
     }
@@ -509,32 +535,38 @@ private fun ActiveEnginePill(
         else -> MaterialTheme.colorScheme.onSecondaryContainer
     }
 
+    val providerName = aiPreferences.providerPreset.displayName
+    val modelOrEndpoint = activeModelId.ifBlank { effectiveBaseUrl }
+    val configuredTarget = if (modelOrEndpoint.isNotBlank()) {
+        "$providerName · $modelOrEndpoint"
+    } else {
+        providerName
+    }
+
     val subtitleText = when (routingMode) {
         AiRoutingMode.AUTO -> {
-            if (isOnline && apiKeyStatus.isConfigured) {
-                "${aiPreferences.activeModelId} · $nanoStatusLabel"
+            if (!isNetworkBlocked && !isKeyMissing && !isEndpointMissing) {
+                if (onDeviceNanoSupported) "$configuredTarget · $nanoStatusLabel" else configuredTarget
             } else {
-                val reasonPrefix = if (!isOnline) {
-                    stringResource(R.string.ai_network_offline)
-                } else {
-                    stringResource(R.string.ai_estimator_configure_key)
+                val reasonPrefix = when {
+                    isNetworkBlocked -> stringResource(R.string.ai_network_offline)
+                    isEndpointMissing -> stringResource(R.string.ai_estimator_configure_endpoint)
+                    else -> stringResource(R.string.ai_estimator_configure_key)
                 }
-                "$reasonPrefix · $nanoStatusLabel"
+                if (onDeviceNanoSupported) "$reasonPrefix · $nanoStatusLabel" else reasonPrefix
             }
         }
-        AiRoutingMode.BYOK_ONLY -> {
-            if (apiKeyStatus.isConfigured) {
-                aiPreferences.activeModelId
-            } else {
-                stringResource(R.string.ai_estimator_configure_key)
-            }
+        AiRoutingMode.BYOK_ONLY -> when {
+            isEndpointMissing -> stringResource(R.string.ai_estimator_configure_endpoint)
+            isKeyMissing -> stringResource(R.string.ai_estimator_configure_key)
+            else -> configuredTarget
         }
         AiRoutingMode.NANO_ONLY -> nanoStatusLabel
         AiRoutingMode.DISABLED -> stringResource(R.string.ai_estimator_disabled_title)
     }
 
     val needsSettingsTap = (routingMode == AiRoutingMode.BYOK_ONLY || routingMode == AiRoutingMode.AUTO) &&
-        !apiKeyStatus.isConfigured
+        (isKeyMissing || isEndpointMissing)
 
     val pillContent: @Composable () -> Unit = {
         Column(
@@ -565,11 +597,12 @@ private fun ActiveEnginePill(
                     modifier = Modifier.weight(1f),
                 )
                 if (routingMode != AiRoutingMode.DISABLED) {
-                    val networkIcon = if (isOnline) R.drawable.ic_public else R.drawable.ic_warning
-                    val networkLabel = if (isOnline) {
-                        stringResource(R.string.ai_network_online)
-                    } else {
-                        stringResource(R.string.ai_network_offline)
+                    val showLocal = isEndpointLocalOrPrivate && routingMode != AiRoutingMode.NANO_ONLY
+                    val networkIcon = if (showLocal || isOnline) R.drawable.ic_public else R.drawable.ic_warning
+                    val networkLabel = when {
+                        showLocal -> stringResource(R.string.ai_network_local)
+                        isOnline -> stringResource(R.string.ai_network_online)
+                        else -> stringResource(R.string.ai_network_offline)
                     }
                     Surface(
                         shape = CircleShape,
@@ -611,9 +644,9 @@ private fun ActiveEnginePill(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (aiPreferences.googleSearchGroundingEnabled &&
+                if (aiPreferences.effectiveGoogleSearchGroundingEnabled &&
                     (routingMode == AiRoutingMode.AUTO || routingMode == AiRoutingMode.BYOK_ONLY) &&
-                    apiKeyStatus.isConfigured
+                    !isKeyMissing
                 ) {
                     Surface(
                         shape = CircleShape,
@@ -656,6 +689,7 @@ private fun AiDisabledBanner(
     onOpenSettings: () -> Unit,
     onEnterManually: () -> Unit,
     modifier: Modifier = Modifier,
+    onDeviceNanoSupported: Boolean = true,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -697,7 +731,13 @@ private fun AiDisabledBanner(
                             modifier = Modifier.semantics { heading() },
                         )
                         Text(
-                            text = stringResource(R.string.ai_estimator_disabled_body),
+                            text = stringResource(
+                                if (onDeviceNanoSupported) {
+                                    R.string.ai_estimator_disabled_body
+                                } else {
+                                    R.string.ai_estimator_disabled_body_foss
+                                },
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                         )
@@ -775,7 +815,7 @@ private fun PhotoAttachmentSection(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Meal photo (optional)",
+                text = stringResource(R.string.ai_estimator_photo_heading),
                 style = MaterialTheme.typography.titleSmallEmphasized,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.semantics { heading() },
@@ -796,7 +836,7 @@ private fun PhotoAttachmentSection(
                     if (thumbnailBitmap != null) {
                         Image(
                             bitmap = thumbnailBitmap,
-                            contentDescription = "Attached meal photo preview",
+                            contentDescription = stringResource(R.string.ai_estimator_photo_cd),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -893,6 +933,7 @@ private fun EstimationErrorBanner(
     onUseNanoFallback: () -> Unit,
     onEnterManually: () -> Unit,
     modifier: Modifier = Modifier,
+    onDeviceNanoSupported: Boolean = true,
 ) {
     AnimatedVisibility(
         visible = error != null,
@@ -905,7 +946,9 @@ private fun EstimationErrorBanner(
         val currentError = error ?: return@AnimatedVisibility
         val showSettingsAction = currentError.requiresSettingsAction
         val showNanoFallbackAction =
-            currentError is AiEstimatorError.Unauthorized && currentError.canFallbackToNano
+            onDeviceNanoSupported &&
+                currentError is AiEstimatorError.Unauthorized &&
+                currentError.canFallbackToNano
         val showManualEntryAction =
             currentError is AiEstimatorError.Unauthorized || currentError.suggestManualEntry
 
@@ -1016,7 +1059,9 @@ private fun EstimationErrorBanner(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun EstimateActionSection(
-    uiState: AiEstimatorUiState,
+    canEstimate: Boolean,
+    isEstimating: Boolean,
+    stagedReviewItemCount: Int,
     onEstimateMeal: () -> Unit,
     onOpenReviewSheet: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1028,14 +1073,14 @@ private fun EstimateActionSection(
         val primaryHeight = ButtonDefaults.MediumContainerHeight
         Button(
             onClick = onEstimateMeal,
-            enabled = uiState.canEstimate,
+            enabled = canEstimate,
             shapes = ButtonDefaults.shapesFor(primaryHeight),
             contentPadding = ButtonDefaults.contentPaddingFor(primaryHeight),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(primaryHeight),
         ) {
-            if (uiState.isEstimating) {
+            if (isEstimating) {
                 ContainedLoadingIndicator(
                     modifier = Modifier.size(24.dp),
                 )
@@ -1062,7 +1107,7 @@ private fun EstimateActionSection(
             }
         }
 
-        if (uiState.reviewItems.isNotEmpty() && !uiState.isReviewSheetOpen) {
+        if (stagedReviewItemCount > 0) {
             val secondaryHeight = ButtonDefaults.MinHeight
             FilledTonalButton(
                 onClick = onOpenReviewSheet,
@@ -1075,7 +1120,7 @@ private fun EstimateActionSection(
                 Text(
                     text = stringResource(
                         R.string.ai_estimator_review_staged_cta,
-                        uiState.reviewItems.size,
+                        stagedReviewItemCount,
                     ),
                     style = ButtonDefaults.textStyleFor(secondaryHeight),
                 )

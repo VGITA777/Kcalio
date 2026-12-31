@@ -10,6 +10,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStoreFile
 import androidx.datastore.tink.AeadSerializer
 import com.google.crypto.tink.Aead
+import com.kcalio.app.domain.model.AiProviderPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,17 +32,40 @@ data class ApiKeyStatus(
 
 interface ApiKeyStore {
     val status: Flow<ApiKeyStatus>
-    suspend fun getApiKey(): String?
-    suspend fun hasApiKey(): Boolean
-    suspend fun saveApiKey(rawKey: String)
-    suspend fun clearApiKey()
+        get() = statusFor(AiProviderPreset.GEMINI)
+
+    fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus>
+    suspend fun getApiKey(provider: AiProviderPreset): String?
+    suspend fun getApiKey(): String? = getApiKey(AiProviderPreset.GEMINI)
+    suspend fun hasApiKey(provider: AiProviderPreset): Boolean
+    suspend fun hasApiKey(): Boolean = hasApiKey(AiProviderPreset.GEMINI)
+    suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String)
+    suspend fun saveApiKey(rawKey: String) = saveApiKey(AiProviderPreset.GEMINI, rawKey)
+    suspend fun clearApiKey(provider: AiProviderPreset)
+    suspend fun clearApiKey() = clearApiKey(AiProviderPreset.GEMINI)
 }
 
 @Serializable
 internal data class EncryptedApiKeyEnvelope(
     val apiKey: String = "",
+    val keysByProvider: Map<String, String> = emptyMap(),
 ) {
-    override fun toString(): String = "EncryptedApiKeyEnvelope(configured=${apiKey.isNotBlank()})"
+    internal fun resolvedMap(): Map<String, String> {
+        val map = keysByProvider
+            .mapValues { (_, value) -> value.trim() }
+            .filterValues { it.isNotEmpty() }
+            .toMutableMap()
+        val legacy = apiKey.trim()
+        if (legacy.isNotEmpty() && AiProviderPreset.GEMINI.name !in map) {
+            map[AiProviderPreset.GEMINI.name] = legacy
+        }
+        return map
+    }
+
+    override fun toString(): String {
+        val configured = apiKey.isNotBlank() || keysByProvider.values.any { it.isNotBlank() }
+        return "EncryptedApiKeyEnvelope(configured=$configured)"
+    }
 }
 
 internal object EncryptedApiKeyEnvelopeSerializer : Serializer<EncryptedApiKeyEnvelope> {
@@ -77,31 +101,64 @@ class EncryptedApiKeyStore internal constructor(
     private val dataStore: DataStore<EncryptedApiKeyEnvelope>,
 ) : ApiKeyStore {
 
-    override val status: Flow<ApiKeyStatus> = dataStore.data.map { envelope ->
-        val trimmed = envelope.apiKey.trim()
-        if (trimmed.isEmpty()) {
-            ApiKeyStatus(isConfigured = false, maskedPreview = null)
-        } else {
-            ApiKeyStatus(isConfigured = true, maskedPreview = maskApiKey(trimmed))
+    override fun statusFor(provider: AiProviderPreset): Flow<ApiKeyStatus> =
+        dataStore.data.map { envelope ->
+            val trimmed = envelope.resolvedMap()[provider.name].orEmpty()
+            if (trimmed.isEmpty()) {
+                ApiKeyStatus(isConfigured = false, maskedPreview = null)
+            } else {
+                ApiKeyStatus(isConfigured = true, maskedPreview = maskApiKey(trimmed))
+            }
+        }.distinctUntilChanged()
+
+    private suspend fun migrateLegacyKeyIfNeeded() {
+        if (dataStore.data.first().apiKey.isNotBlank()) {
+            dataStore.updateData { current ->
+                if (current.apiKey.isBlank()) {
+                    current
+                } else {
+                    EncryptedApiKeyEnvelope(
+                        apiKey = "",
+                        keysByProvider = current.resolvedMap(),
+                    )
+                }
+            }
         }
-    }.distinctUntilChanged()
+    }
 
-    override suspend fun getApiKey(): String? =
-        dataStore.data.first().apiKey.trim().takeIf { it.isNotEmpty() }
+    override suspend fun getApiKey(provider: AiProviderPreset): String? {
+        migrateLegacyKeyIfNeeded()
+        return dataStore.data.first().resolvedMap()[provider.name]?.takeIf { it.isNotEmpty() }
+    }
 
-    override suspend fun hasApiKey(): Boolean = getApiKey() != null
+    override suspend fun hasApiKey(provider: AiProviderPreset): Boolean =
+        getApiKey(provider) != null
 
-    override suspend fun saveApiKey(rawKey: String) {
+    override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {
         val trimmed = rawKey.trim()
         require(trimmed.isNotEmpty()) { "API key must not be blank" }
         require(trimmed.none { it.isISOControl() || it.code !in 0x21..0x7E }) {
-            "Gemini API key contains invalid characters."
+            "API key contains invalid characters."
         }
-        dataStore.updateData { EncryptedApiKeyEnvelope(apiKey = trimmed) }
+        dataStore.updateData { current ->
+            val updated = current.resolvedMap().toMutableMap()
+            updated[provider.name] = trimmed
+            EncryptedApiKeyEnvelope(
+                apiKey = "",
+                keysByProvider = updated,
+            )
+        }
     }
 
-    override suspend fun clearApiKey() {
-        dataStore.updateData { EncryptedApiKeyEnvelope() }
+    override suspend fun clearApiKey(provider: AiProviderPreset) {
+        dataStore.updateData { current ->
+            val updated = current.resolvedMap().toMutableMap()
+            updated.remove(provider.name)
+            EncryptedApiKeyEnvelope(
+                apiKey = "",
+                keysByProvider = updated,
+            )
+        }
     }
 
     override fun toString(): String = "EncryptedApiKeyStore"

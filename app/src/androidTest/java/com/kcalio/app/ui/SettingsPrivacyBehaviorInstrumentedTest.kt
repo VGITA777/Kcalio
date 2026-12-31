@@ -12,7 +12,12 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -23,15 +28,20 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.kcalio.app.BuildConfig
 import com.kcalio.app.R
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
+import com.kcalio.app.ui.settings.AiProviderLinks
 import com.kcalio.app.ui.settings.ApiKeySettingsSection
 import com.kcalio.app.ui.settings.SettingsCategory
 import com.kcalio.app.ui.settings.SettingsScreen
@@ -503,6 +513,433 @@ class SettingsPrivacyBehaviorInstrumentedTest {
             composeRule.onNodeWithText(testConnLabel).performScrollTo().performClick()
             composeRule.waitForIdle()
             assertEquals("", testedKeys.last())
+        }
+    }
+
+    @Test
+    fun settingsScreen_sevenPresetSelectorSwitchesProvidersWipesKeyDraftAndUpdatesLinksAndModels() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val providerHeading = context.getString(R.string.settings_provider_heading)
+        val keylessBadge = context.getString(R.string.settings_provider_keyless_badge)
+        val apiKeyLabel = context.getString(R.string.settings_api_key_label)
+        val testConnLabel = context.getString(R.string.settings_api_key_test)
+        val showKeyCd = context.getString(R.string.settings_api_key_show_cd)
+        val hideKeyCd = context.getString(R.string.settings_api_key_hide_cd)
+        val endpointHeading = context.getString(R.string.settings_endpoint_heading)
+
+        var uiState by mutableStateOf(
+            SettingsUiState(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.GEMINI,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+                isLoaded = true,
+            ),
+        )
+        val selectedPresets = mutableListOf<AiProviderPreset>()
+        val selectedModels = mutableListOf<String>()
+        val testedKeys = mutableListOf<String>()
+
+        composeRule.setContent {
+            KcalioTheme(dynamicColor = false) {
+                SettingsScreen(
+                    uiState = uiState,
+                    onNavigateBack = {},
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestConnection = { unsaved -> testedKeys.add(unsaved) },
+                    onConsumeClearKeyInputEvent = {},
+                    onSelectPresetModel = {},
+                    onSelectCustomModelOption = {},
+                    onCustomModelDraftChange = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                    initialCategory = SettingsCategory.AI_ESTIMATOR,
+                    onSelectProviderPreset = { preset ->
+                        selectedPresets.add(preset)
+                        uiState = uiState.copy(
+                            aiPreferences = uiState.aiPreferences.copy(
+                                providerPreset = preset,
+                                selectedModelId = preset.defaultModelId,
+                                useCustomModel = false,
+                                allowLocalHttp = preset == AiProviderPreset.OLLAMA_LOCAL,
+                            ),
+                            endpointUrlDraft = preset.defaultBaseUrl,
+                            allowLocalHttpDraft = preset == AiProviderPreset.OLLAMA_LOCAL,
+                        )
+                    },
+                    onSelectModel = { modelId ->
+                        selectedModels.add(modelId)
+                        uiState = uiState.copy(
+                            aiPreferences = uiState.aiPreferences.copy(
+                                selectedModelId = modelId,
+                                useCustomModel = false,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(providerHeading).performScrollTo().assertIsDisplayed()
+
+        // All 7 presets render in the selector, with Key optional badges on Ollama & Custom
+        for (preset in AiProviderPreset.entries) {
+            composeRule.onNodeWithText(preset.displayName).performScrollTo().assertIsDisplayed()
+        }
+        composeRule.onAllNodesWithText(keylessBadge).assertCountEquals(2)
+        assertTrue(composeRule.onAllNodesWithText(endpointHeading).fetchSemanticsNodes().isEmpty())
+
+        // Gemini links are shown initially
+        val geminiLinks = requireNotNull(AiProviderLinks.linksFor(AiProviderPreset.GEMINI))
+        composeRule.onNodeWithText(geminiLinks.apiKeysDisplayHost).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(geminiLinks.modelIdsDisplayHost).performScrollTo().assertIsDisplayed()
+
+        // Enter an unsaved key draft & reveal it, then switch to OpenAI -> draft & reveal must wipe
+        composeRule.onNodeWithText(apiKeyLabel).performScrollTo().performTextInput("AIzaSwitchWipe")
+        composeRule.onNodeWithContentDescription(showKeyCd).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(hideKeyCd).assertIsDisplayed()
+
+        composeRule.onNodeWithText(AiProviderPreset.OPENAI.displayName).performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(AiProviderPreset.OPENAI), selectedPresets)
+        composeRule.onNode(hasText(AiProviderPreset.OPENAI.displayName) and isSelected())
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(showKeyCd).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(apiKeyLabel).performScrollTo().assert(isPasswordObfuscated(true))
+        composeRule.onNodeWithText(testConnLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("", testedKeys.last())
+
+        // Ctrl+Z must not resurrect the cleared draft from the prior provider
+        composeRule.onNodeWithText(apiKeyLabel).performScrollTo().performClick()
+        composeRule.onNodeWithText(apiKeyLabel).performKeyInput {
+            withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(testConnLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("", testedKeys.last())
+
+        // OpenAI links & model options appear, and selecting a non-Gemini model invokes onSelectModel
+        val openAiLinks = requireNotNull(AiProviderLinks.linksFor(AiProviderPreset.OPENAI))
+        composeRule.onNodeWithText(openAiLinks.apiKeysDisplayHost).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(openAiLinks.modelIdsDisplayHost).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(geminiLinks.apiKeysDisplayHost).fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithText("GPT-4.1 mini").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("gpt-4.1-mini"), selectedModels)
+    }
+
+    @Test
+    fun settingsScreen_ollamaAndCustomEndpointControlsToggleLocalHttpValidateUrlAndHideProviderLinks() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val endpointHeading = context.getString(R.string.settings_endpoint_heading)
+        val protocolHeading = context.getString(R.string.settings_protocol_heading)
+        val protocolGemini = context.getString(R.string.settings_protocol_gemini)
+        val protocolOpenAi = context.getString(R.string.settings_protocol_openai)
+        val protocolAnthropic = context.getString(R.string.settings_protocol_anthropic)
+        val baseUrlLabel = context.getString(R.string.settings_endpoint_url_label)
+        val applyLabel = context.getString(R.string.settings_endpoint_url_apply)
+        val allowLocalHttpTitle = context.getString(R.string.settings_allow_local_http_title)
+        val optionalKeyPill = context.getString(R.string.settings_api_key_optional_not_configured)
+        val testConnLabel = context.getString(R.string.settings_api_key_test)
+        val studioLinkTitle = context.getString(R.string.settings_api_key_studio_link_title)
+        val modelIdsLinkTitle = context.getString(R.string.settings_model_ids_link_title)
+        val customModelLabel = context.getString(R.string.settings_custom_model_label)
+
+        var uiState by mutableStateOf(
+            SettingsUiState(
+                apiKeyStatus = ApiKeyStatus(isConfigured = false, maskedPreview = null),
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.OLLAMA_LOCAL,
+                    customBaseUrl = AiProviderPreset.OLLAMA_LOCAL.defaultBaseUrl,
+                    allowLocalHttp = true,
+                    selectedModelId = AiProviderPreset.OLLAMA_LOCAL.defaultModelId,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+                endpointUrlDraft = AiProviderPreset.OLLAMA_LOCAL.defaultBaseUrl,
+                allowLocalHttpDraft = true,
+                isLoaded = true,
+            ),
+        )
+        var applyEndpointCalls = 0
+        val localHttpToggles = mutableListOf<Boolean>()
+        val selectedProtocols = mutableListOf<AiProviderProtocol>()
+        var keylessTests = 0
+
+        composeRule.setContent {
+            KcalioTheme(dynamicColor = false) {
+                SettingsScreen(
+                    uiState = uiState,
+                    onNavigateBack = {},
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestConnection = { keylessTests++ },
+                    onConsumeClearKeyInputEvent = {},
+                    onSelectPresetModel = {},
+                    onSelectCustomModelOption = {},
+                    onCustomModelDraftChange = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                    initialCategory = SettingsCategory.AI_ESTIMATOR,
+                    onSelectCustomProtocol = { protocol ->
+                        selectedProtocols.add(protocol)
+                        uiState = uiState.copy(
+                            aiPreferences = uiState.aiPreferences.copy(customProtocol = protocol),
+                        )
+                    },
+                    onEndpointUrlDraftChange = { draft ->
+                        uiState = uiState.copy(endpointUrlDraft = draft, endpointUrlError = null)
+                    },
+                    onApplyEndpointUrl = { applyEndpointCalls++ },
+                    onSetAllowLocalHttp = { enabled ->
+                        localHttpToggles.add(enabled)
+                        uiState = uiState.copy(allowLocalHttpDraft = enabled)
+                    },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Ollama shows Endpoint & local network, Base URL, Allow local HTTP (ON), Optional key, keyless Test, and hides Custom protocol & external links
+        composeRule.onNodeWithText(endpointHeading).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(protocolHeading).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText(baseUrlLabel).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(allowLocalHttpTitle).performScrollTo().assertIsOn()
+        composeRule.onNodeWithText(optionalKeyPill).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(studioLinkTitle).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(modelIdsLinkTitle).fetchSemanticsNodes().isEmpty())
+
+        // Keyless Test connection fires cleanly without a saved key
+        composeRule.onNodeWithText(testConnLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, keylessTests)
+
+        // Toggle Allow local HTTP off, edit Base URL, click Apply, and display endpoint error
+        composeRule.onNodeWithText(allowLocalHttpTitle).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false), localHttpToggles)
+        composeRule.onNodeWithText(allowLocalHttpTitle).assertIsOff()
+
+        composeRule.onNodeWithText(baseUrlLabel).performScrollTo().performTextReplacement("http://192.168.1.50:11434/v1")
+        composeRule.waitForIdle()
+        assertEquals("http://192.168.1.50:11434/v1", uiState.endpointUrlDraft)
+
+        composeRule.onNodeWithText(applyLabel).performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, applyEndpointCalls)
+
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                endpointUrlError = "Cleartext http:// endpoints require enabling Allow local HTTP.",
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cleartext http:// endpoints require enabling Allow local HTTP.")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Custom preset reveals 3-protocol selector, auto-expands Custom Model ID input, and keeps external links hidden
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.CUSTOM,
+                    customProtocol = AiProviderProtocol.OPENAI_COMPATIBLE,
+                    customBaseUrl = "https://llm.internal/v1",
+                    allowLocalHttp = false,
+                    selectedModelId = "",
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+                endpointUrlDraft = "https://llm.internal/v1",
+                endpointUrlError = null,
+                allowLocalHttpDraft = false,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(protocolHeading).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(protocolGemini).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(protocolOpenAi).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(protocolAnthropic).performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(AiProviderProtocol.ANTHROPIC), selectedProtocols)
+        composeRule.onNodeWithText(customModelLabel).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(studioLinkTitle).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(modelIdsLinkTitle).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun settingsScreen_googleSearchGroundingShownOnlyForGeminiProtocol() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val groundingTitle = context.getString(R.string.settings_grounding_title)
+
+        var uiState by mutableStateOf(
+            SettingsUiState(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.GEMINI,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+                isLoaded = true,
+            ),
+        )
+
+        composeRule.setContent {
+            KcalioTheme(dynamicColor = false) {
+                SettingsScreen(
+                    uiState = uiState,
+                    onNavigateBack = {},
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestConnection = {},
+                    onConsumeClearKeyInputEvent = {},
+                    onSelectPresetModel = {},
+                    onSelectCustomModelOption = {},
+                    onCustomModelDraftChange = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                    initialCategory = SettingsCategory.AI_ESTIMATOR,
+                )
+            }
+        }
+
+        // Visible for GEMINI preset
+        composeRule.onNodeWithText(groundingTitle).performScrollTo().assertIsDisplayed()
+
+        // Hidden for all non-Gemini cloud & local presets
+        val nonGeminiPresets = listOf(
+            AiProviderPreset.OPENAI,
+            AiProviderPreset.ANTHROPIC,
+            AiProviderPreset.OPENROUTER,
+            AiProviderPreset.GROQ,
+            AiProviderPreset.OLLAMA_LOCAL,
+        )
+        for (preset in nonGeminiPresets) {
+            composeRule.runOnIdle {
+                uiState = uiState.copy(
+                    aiPreferences = AiPreferences(
+                        providerPreset = preset,
+                        selectedModelId = preset.defaultModelId,
+                        routingMode = AiRoutingMode.BYOK_ONLY,
+                    ),
+                )
+            }
+            composeRule.waitForIdle()
+            assertTrue(
+                "Google Search grounding must be hidden for ${preset.name}",
+                composeRule.onAllNodesWithText(groundingTitle).fetchSemanticsNodes().isEmpty(),
+            )
+        }
+
+        // CUSTOM with OPENAI_COMPATIBLE or ANTHROPIC hides grounding; CUSTOM with GEMINI protocol shows it
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.CUSTOM,
+                    customProtocol = AiProviderProtocol.ANTHROPIC,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+            )
+        }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText(groundingTitle).fetchSemanticsNodes().isEmpty())
+
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.CUSTOM,
+                    customProtocol = AiProviderProtocol.GEMINI,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(groundingTitle).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun settingsScreen_fossFlavorHidesNanoUiAndNormalizesNanoRoutingModes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val autoModeTitle = context.getString(R.string.settings_routing_auto_title)
+        val nanoModeTitle = context.getString(R.string.settings_routing_nano_title)
+        val byokModeTitle = context.getString(R.string.settings_routing_byok_title)
+        val fossByokSummary = context.getString(R.string.settings_routing_foss_byok_summary)
+        val nanoHeading = context.getString(R.string.settings_nano_heading)
+        val nanoUsageHeading = context.getString(R.string.settings_usage_nano_heading)
+        val byokUsageHeading = context.getString(R.string.settings_usage_byok_heading)
+        val providerHeading = context.getString(R.string.settings_provider_heading)
+        val fossDisabledNote = context.getString(R.string.settings_ai_disabled_detail_note_foss)
+        val fullDisabledNote = context.getString(R.string.settings_ai_disabled_detail_note)
+
+        var uiState by mutableStateOf(
+            SettingsUiState(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.GEMINI,
+                    routingMode = AiRoutingMode.AUTO,
+                ),
+                onDeviceNanoSupported = false,
+                isLoaded = true,
+            ),
+        )
+
+        composeRule.setContent {
+            KcalioTheme(dynamicColor = false) {
+                SettingsScreen(
+                    uiState = uiState,
+                    onNavigateBack = {},
+                    onSaveApiKey = {},
+                    onClearApiKey = {},
+                    onTestConnection = {},
+                    onConsumeClearKeyInputEvent = {},
+                    onSelectPresetModel = {},
+                    onSelectCustomModelOption = {},
+                    onCustomModelDraftChange = {},
+                    onApplyCustomModel = {},
+                    onToggleGoogleSearchGrounding = {},
+                    initialCategory = SettingsCategory.AI_ESTIMATOR,
+                )
+            }
+        }
+
+        // In FOSS, AUTO normalizes to BYOK_ONLY; Nano routing rows, download card, and Nano usage stay hidden
+        composeRule.onNodeWithText(byokModeTitle).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(fossByokSummary).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(autoModeTitle).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(nanoModeTitle).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(nanoHeading).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText(providerHeading).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(byokUsageHeading).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(nanoUsageHeading).fetchSemanticsNodes().isEmpty())
+
+        // Stored NANO_ONLY normalizes to DISABLED in FOSS with FOSS-specific note and hidden BYOK controls
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = uiState.aiPreferences.copy(routingMode = AiRoutingMode.NANO_ONLY),
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(fossDisabledNote).performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(fullDisabledNote).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(providerHeading).fetchSemanticsNodes().isEmpty())
+
+        // Verify BuildConfig.ENABLE_ON_DEVICE_NANO matches the active build flavor
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = uiState.aiPreferences.copy(routingMode = AiRoutingMode.AUTO),
+                onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
+            )
+        }
+        composeRule.waitForIdle()
+        if (BuildConfig.ENABLE_ON_DEVICE_NANO) {
+            composeRule.onNodeWithText(autoModeTitle).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText(nanoHeading).performScrollTo().assertIsDisplayed()
+        } else {
+            assertTrue(composeRule.onAllNodesWithText(autoModeTitle).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText(nanoHeading).fetchSemanticsNodes().isEmpty())
         }
     }
 

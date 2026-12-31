@@ -1,6 +1,5 @@
 package com.kcalio.app.data.ai
 
-import com.google.mlkit.genai.common.GenAiException
 import com.kcalio.app.data.repository.ValidationGuards
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.NanoFeatureStatus
@@ -38,7 +37,7 @@ sealed interface NanoEstimateResult {
 }
 
 class GeminiNanoClient(
-    private val gatewayFactory: () -> NanoPromptGateway = { MlKitNanoPromptGateway() },
+    private val gatewayFactory: () -> NanoPromptGateway = ::createDefaultNanoPromptGateway,
     private val isAppInForeground: () -> Boolean = { true },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
@@ -74,7 +73,7 @@ class GeminiNanoClient(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: GenAiException) {
+        } catch (_: NanoGatewayException) {
             NanoFeatureStatus.UNAVAILABLE
         } catch (_: IllegalStateException) {
             NanoFeatureStatus.UNAVAILABLE
@@ -208,7 +207,7 @@ class GeminiNanoClient(
                 }
             }
             throw e
-        } catch (e: GenAiException) {
+        } catch (e: NanoGatewayException) {
             updateDownloadStateIfActive(
                 token,
                 NanoAvailabilityState.DownloadFailed(
@@ -241,7 +240,7 @@ class GeminiNanoClient(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: GenAiException) {
+        } catch (_: NanoGatewayException) {
             // Warmup is a latency optimization; failures are non-fatal.
         } catch (_: IllegalStateException) {
             // Ignore non-fatal warmup failure.
@@ -297,9 +296,8 @@ class GeminiNanoClient(
 
                 if (structuredSupported) {
                     try {
-                        val typed = gateway.generateStructuredMeal(trimmedPrompt, image)
-                        if (typed != null) {
-                            val domainResult = typed.toDomain()
+                        val domainResult = gateway.generateStructuredMeal(trimmedPrompt, image)
+                        if (domainResult != null) {
                             val validationError = validateParsedMealResult(domainResult)
                             if (validationError == null) {
                                 return@withContext NanoEstimateResult.Success(
@@ -310,9 +308,9 @@ class GeminiNanoClient(
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: GenAiException) {
-                        if (!isStructuredOutputFallbackCode(e.errorCode)) {
-                            return@withContext mapGenAiException(e)
+                    } catch (e: NanoGatewayException) {
+                        if (e.reason != NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK) {
+                            return@withContext mapGatewayException(e)
                         }
                     }
                 }
@@ -322,8 +320,8 @@ class GeminiNanoClient(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GenAiException) {
-            mapGenAiException(e)
+        } catch (e: NanoGatewayException) {
+            mapGatewayException(e)
         } catch (e: IllegalStateException) {
             NanoEstimateResult.Failure(
                 message = e.message?.takeIf { it.isNotBlank() }
@@ -360,20 +358,9 @@ class GeminiNanoClient(
         }
     }
 
-    private fun isStructuredOutputFallbackCode(errorCode: Int): Boolean =
-        errorCode == GenAiException.ErrorCode.STRUCTURED_OUTPUT_REQUEST_ERROR ||
-            errorCode == GenAiException.ErrorCode.STRUCTURED_OUTPUT_RESPONSE_ERROR ||
-            errorCode == GenAiException.ErrorCode.STRUCTURED_OUTPUT_MAX_TOKENS_ERROR ||
-            errorCode == GenAiException.ErrorCode.FEATURE_NOT_FOUND ||
-            errorCode == GenAiException.ErrorCode.NOT_SUPPORTED
-
-    private fun mapGenAiException(exception: GenAiException): NanoEstimateResult {
-        return when (exception.errorCode) {
-            GenAiException.ErrorCode.NOT_AVAILABLE,
-            GenAiException.ErrorCode.NOT_SUPPORTED,
-            GenAiException.ErrorCode.FEATURE_NOT_FOUND,
-            GenAiException.ErrorCode.AICORE_INCOMPATIBLE,
-            GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE -> {
+    private fun mapGatewayException(exception: NanoGatewayException): NanoEstimateResult {
+        return when (exception.reason) {
+            NanoGatewayErrorReason.UNAVAILABLE -> {
                 _availabilityState.value = NanoAvailabilityState.Unavailable(
                     reason = exception.message?.takeIf { it.isNotBlank() }
                         ?: "Gemini Nano is unavailable on this device."
@@ -384,32 +371,33 @@ class GeminiNanoClient(
                         ?: "On-device Gemini Nano is unavailable on this device.",
                 )
             }
-            GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED ->
+            NanoGatewayErrorReason.BACKGROUND_USE_BLOCKED ->
                 NanoEstimateResult.Failure(
                     message = "On-device Gemini Nano only runs while the app is open.",
                     isUnavailable = false,
                 )
-            GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED ->
+            NanoGatewayErrorReason.BATTERY_QUOTA_EXCEEDED ->
                 NanoEstimateResult.Failure(
                     message = "On-device Gemini Nano battery quota exceeded. Try again later or log manually.",
                     isUnavailable = false,
                 )
-            GenAiException.ErrorCode.BUSY ->
+            NanoGatewayErrorReason.BUSY ->
                 NanoEstimateResult.Failure(
                     message = "On-device Gemini Nano is busy. Please try again in a moment.",
                     isUnavailable = false,
                 )
-            GenAiException.ErrorCode.REQUEST_TOO_LARGE ->
+            NanoGatewayErrorReason.REQUEST_TOO_LARGE ->
                 NanoEstimateResult.Failure(
                     message = "Meal description or photo is too large for on-device Gemini Nano.",
                     isUnavailable = false,
                 )
-            GenAiException.ErrorCode.INVALID_INPUT_IMAGE ->
+            NanoGatewayErrorReason.INVALID_INPUT_IMAGE ->
                 NanoEstimateResult.Failure(
                     message = "The selected photo could not be processed by Gemini Nano.",
                     isUnavailable = false,
                 )
-            else ->
+            NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
+            NanoGatewayErrorReason.OTHER ->
                 NanoEstimateResult.Failure(
                     message = exception.message?.takeIf { it.isNotBlank() }
                         ?: "On-device Gemini Nano failed to estimate this meal.",

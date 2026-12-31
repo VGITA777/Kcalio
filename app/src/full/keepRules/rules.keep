@@ -1,0 +1,9 @@
+# Keep rules specific to the full flavor (ML Kit GenAI / Firebase components).
+-keep class com.kcalio.app.data.ai.NanoParsedMealResult { *; }
+-keep class com.kcalio.app.data.ai.NanoParsedFoodItem { *; }
+-keep class * implements com.google.mlkit.genai.schema.guided.GenerableProvider { *; }
+# firebase-components:16.1.0 (used by mlkit:common) omits <init>() in its consumer rule,
+# causing R8 full mode to strip CommonComponentRegistrar.<init>() and break MlKitContext init.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}

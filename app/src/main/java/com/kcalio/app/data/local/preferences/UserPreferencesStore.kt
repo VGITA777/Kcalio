@@ -11,8 +11,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.kcalio.app.domain.model.ActivityLevel
+import com.kcalio.app.domain.model.AiEndpointValidation
 import com.kcalio.app.domain.model.AiModelValidation
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AppColorPalette
 import com.kcalio.app.domain.model.GeminiModelPreset
@@ -95,20 +98,53 @@ class UserPreferencesStore(
     }
 
     val aiPreferences: Flow<AiPreferences> = dataStore.data.map { prefs ->
-        val preset = prefs[KEY_AI_MODEL_PRESET]?.let { raw ->
+        val providerPreset = prefs.resolveProviderPreset()
+        val customProtocol = prefs.resolveCustomProtocol()
+        val effectiveProtocol = if (providerPreset == AiProviderPreset.CUSTOM) {
+            customProtocol
+        } else {
+            providerPreset.defaultProtocol
+        }
+
+        val selectedPreset = prefs[KEY_AI_MODEL_PRESET]?.let { raw ->
             runCatching { GeminiModelPreset.valueOf(raw) }.getOrNull()
                 ?: GeminiModelPreset.entries.firstOrNull { it.modelId == raw }
         } ?: GeminiModelPreset.GEMINI_HELIUM
 
+        val selectedModelId = prefs[KEY_AI_SELECTED_MODEL_ID]?.trim()
+            ?.takeIf { AiModelValidation.isValidModelId(it, effectiveProtocol) }
+            ?: if (providerPreset == AiProviderPreset.GEMINI) {
+                selectedPreset.modelId
+            } else {
+                providerPreset.defaultModelId
+            }
+
         val rawCustomId = prefs[KEY_AI_CUSTOM_MODEL_ID]?.trim().orEmpty()
-        val validCustomId = rawCustomId.takeIf { AiModelValidation.isValidModelId(it) }.orEmpty()
+        val validCustomId = rawCustomId.takeIf {
+            AiModelValidation.isValidModelId(it, effectiveProtocol)
+        }.orEmpty()
         val useCustom = (prefs[KEY_AI_USE_CUSTOM_MODEL] ?: false) && validCustomId.isNotEmpty()
+
+        val customBaseUrl = prefs[KEY_AI_PROVIDER_BASE_URL]?.trim().orEmpty()
+        val allowLocalHttp = if (providerPreset == AiProviderPreset.OLLAMA_LOCAL &&
+            KEY_AI_ALLOW_LOCAL_HTTP !in prefs
+        ) {
+            true
+        } else {
+            prefs[KEY_AI_ALLOW_LOCAL_HTTP] ?: false
+        }
+
         val routingMode = prefs[KEY_AI_ROUTING_MODE]?.let { raw ->
             runCatching { AiRoutingMode.valueOf(raw) }.getOrNull()
         } ?: AiRoutingMode.AUTO
 
         AiPreferences(
-            selectedPreset = preset,
+            providerPreset = providerPreset,
+            customProtocol = customProtocol,
+            customBaseUrl = customBaseUrl,
+            allowLocalHttp = allowLocalHttp,
+            selectedModelId = selectedModelId,
+            selectedPreset = selectedPreset,
             useCustomModel = useCustom,
             customModelId = validCustomId,
             googleSearchGroundingEnabled = prefs[KEY_AI_GROUNDING_ENABLED] ?: false,
@@ -118,20 +154,155 @@ class UserPreferencesStore(
 
     suspend fun getAiPreferences(): AiPreferences = aiPreferences.first()
 
+    suspend fun selectProviderPreset(preset: AiProviderPreset) {
+        dataStore.edit { prefs ->
+            val previousPreset = prefs.resolveProviderPreset()
+            prefs[KEY_AI_PROVIDER_PRESET] = preset.name
+            prefs[KEY_AI_USE_CUSTOM_MODEL] = false
+            prefs[KEY_AI_SELECTED_MODEL_ID] = preset.defaultModelId
+            when (preset) {
+                AiProviderPreset.GEMINI -> {
+                    prefs[KEY_AI_MODEL_PRESET] = GeminiModelPreset.GEMINI_HELIUM.name
+                    prefs[KEY_AI_ALLOW_LOCAL_HTTP] = false
+                }
+                AiProviderPreset.OLLAMA_LOCAL -> {
+                    prefs[KEY_AI_ALLOW_LOCAL_HTTP] = true
+                    if (previousPreset != AiProviderPreset.OLLAMA_LOCAL ||
+                        prefs[KEY_AI_PROVIDER_BASE_URL].isNullOrBlank()
+                    ) {
+                        prefs[KEY_AI_PROVIDER_BASE_URL] = preset.defaultBaseUrl
+                    }
+                }
+                AiProviderPreset.CUSTOM -> {
+                    if (previousPreset != AiProviderPreset.CUSTOM) {
+                        prefs.remove(KEY_AI_PROVIDER_BASE_URL)
+                        prefs[KEY_AI_ALLOW_LOCAL_HTTP] = false
+                    }
+                }
+                AiProviderPreset.OPENAI,
+                AiProviderPreset.ANTHROPIC,
+                AiProviderPreset.OPENROUTER,
+                AiProviderPreset.GROQ -> {
+                    prefs[KEY_AI_ALLOW_LOCAL_HTTP] = false
+                }
+            }
+        }
+    }
+
+    suspend fun selectModel(modelId: String) {
+        dataStore.edit { prefs ->
+            val preset = prefs.resolveProviderPreset()
+            val protocol = prefs.resolveEffectiveProtocol(preset)
+            val validated = AiModelValidation.requireValidModelId(modelId, protocol)
+            prefs[KEY_AI_SELECTED_MODEL_ID] = validated
+            prefs[KEY_AI_USE_CUSTOM_MODEL] = false
+            if (preset == AiProviderPreset.GEMINI) {
+                GeminiModelPreset.entries.firstOrNull { it.modelId == validated }?.let { matched ->
+                    prefs[KEY_AI_MODEL_PRESET] = matched.name
+                }
+            }
+        }
+    }
+
     suspend fun selectPresetModel(preset: GeminiModelPreset) {
         dataStore.edit { prefs ->
+            prefs[KEY_AI_PROVIDER_PRESET] = AiProviderPreset.GEMINI.name
             prefs[KEY_AI_MODEL_PRESET] = preset.name
+            prefs[KEY_AI_SELECTED_MODEL_ID] = preset.modelId
             prefs[KEY_AI_USE_CUSTOM_MODEL] = false
+            prefs[KEY_AI_ALLOW_LOCAL_HTTP] = false
         }
     }
 
     suspend fun setCustomModel(modelId: String) {
-        val validated = AiModelValidation.requireValidModelId(modelId)
         dataStore.edit { prefs ->
+            val preset = prefs.resolveProviderPreset()
+            val protocol = prefs.resolveEffectiveProtocol(preset)
+            val validated = AiModelValidation.requireValidModelId(modelId, protocol)
             prefs[KEY_AI_CUSTOM_MODEL_ID] = validated
             prefs[KEY_AI_USE_CUSTOM_MODEL] = true
         }
     }
+
+    suspend fun setCustomProtocol(protocol: AiProviderProtocol) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_PROVIDER_PROTOCOL] = protocol.name
+            val rawCustom = prefs[KEY_AI_CUSTOM_MODEL_ID]?.trim().orEmpty()
+            if (rawCustom.isNotEmpty() && !AiModelValidation.isValidModelId(rawCustom, protocol)) {
+                prefs[KEY_AI_USE_CUSTOM_MODEL] = false
+            }
+        }
+    }
+
+    suspend fun updateEndpointConfig(
+        baseUrl: String,
+        allowLocalHttp: Boolean,
+        protocol: AiProviderProtocol? = null,
+    ) {
+        val trimmed = baseUrl.trim()
+        val normalized = if (trimmed.isNotEmpty()) {
+            AiEndpointValidation.normalizeAndValidate(trimmed, allowLocalHttp)
+        } else {
+            ""
+        }
+        dataStore.edit { prefs ->
+            if (normalized.isNotEmpty()) {
+                prefs[KEY_AI_PROVIDER_BASE_URL] = normalized
+            } else {
+                prefs.remove(KEY_AI_PROVIDER_BASE_URL)
+            }
+            prefs[KEY_AI_ALLOW_LOCAL_HTTP] = allowLocalHttp
+            if (protocol != null) {
+                prefs[KEY_AI_PROVIDER_PROTOCOL] = protocol.name
+                val rawCustom = prefs[KEY_AI_CUSTOM_MODEL_ID]?.trim().orEmpty()
+                if (rawCustom.isNotEmpty() && !AiModelValidation.isValidModelId(rawCustom, protocol)) {
+                    prefs[KEY_AI_USE_CUSTOM_MODEL] = false
+                }
+            }
+        }
+    }
+
+    suspend fun setProviderBaseUrl(baseUrl: String) {
+        dataStore.edit { prefs ->
+            val preset = prefs.resolveProviderPreset()
+            val storedAllowLocal = if (preset == AiProviderPreset.OLLAMA_LOCAL &&
+                KEY_AI_ALLOW_LOCAL_HTTP !in prefs
+            ) {
+                true
+            } else {
+                prefs[KEY_AI_ALLOW_LOCAL_HTTP] ?: false
+            }
+            val effectiveAllowLocal = preset.supportsLocalHttp && storedAllowLocal
+            val trimmed = baseUrl.trim()
+            if (trimmed.isEmpty()) {
+                prefs.remove(KEY_AI_PROVIDER_BASE_URL)
+            } else {
+                prefs[KEY_AI_PROVIDER_BASE_URL] = AiEndpointValidation.normalizeAndValidate(
+                    rawUrl = trimmed,
+                    allowLocalHttp = effectiveAllowLocal,
+                )
+            }
+        }
+    }
+
+    suspend fun setAllowLocalHttp(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AI_ALLOW_LOCAL_HTTP] = enabled
+        }
+    }
+
+    private fun Preferences.resolveProviderPreset(): AiProviderPreset =
+        this[KEY_AI_PROVIDER_PRESET]?.let { raw ->
+            runCatching { AiProviderPreset.valueOf(raw) }.getOrNull()
+        } ?: AiProviderPreset.GEMINI
+
+    private fun Preferences.resolveCustomProtocol(): AiProviderProtocol =
+        this[KEY_AI_PROVIDER_PROTOCOL]?.let { raw ->
+            runCatching { AiProviderProtocol.valueOf(raw) }.getOrNull()
+        } ?: AiProviderProtocol.OPENAI_COMPATIBLE
+
+    private fun Preferences.resolveEffectiveProtocol(preset: AiProviderPreset): AiProviderProtocol =
+        if (preset == AiProviderPreset.CUSTOM) resolveCustomProtocol() else preset.defaultProtocol
 
     suspend fun setGoogleSearchGroundingEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
@@ -182,6 +353,11 @@ class UserPreferencesStore(
         private val KEY_HEIGHT_CM = doublePreferencesKey("height_cm")
         private val KEY_ACTIVITY_LEVEL = stringPreferencesKey("activity_level")
 
+        private val KEY_AI_PROVIDER_PRESET = stringPreferencesKey("ai_provider_preset")
+        private val KEY_AI_PROVIDER_PROTOCOL = stringPreferencesKey("ai_provider_protocol")
+        private val KEY_AI_PROVIDER_BASE_URL = stringPreferencesKey("ai_provider_base_url")
+        private val KEY_AI_ALLOW_LOCAL_HTTP = booleanPreferencesKey("ai_allow_local_http")
+        private val KEY_AI_SELECTED_MODEL_ID = stringPreferencesKey("ai_selected_model_id")
         private val KEY_AI_MODEL_PRESET = stringPreferencesKey("ai_model_preset")
         private val KEY_AI_USE_CUSTOM_MODEL = booleanPreferencesKey("ai_use_custom_model")
         private val KEY_AI_CUSTOM_MODEL_ID = stringPreferencesKey("ai_custom_model_id")

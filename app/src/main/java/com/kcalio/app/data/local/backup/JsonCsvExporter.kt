@@ -210,6 +210,11 @@ class JsonCsvExporter(
                 googleSearchGroundingEnabled = aiPrefs.googleSearchGroundingEnabled,
                 themeMode = themePrefs.mode.name,
                 colorPalette = themePrefs.palette.name,
+                aiProviderPreset = aiPrefs.providerPreset.name,
+                aiProviderProtocol = aiPrefs.effectiveProtocol.name,
+                aiProviderBaseUrl = aiPrefs.effectiveBaseUrl,
+                aiAllowLocalHttp = aiPrefs.effectiveAllowLocalHttp,
+                selectedModelId = aiPrefs.activeModelId,
             ),
             data = ExportedUserData(
                 customFoods = customFoods.map { row ->

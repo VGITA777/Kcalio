@@ -3,7 +3,8 @@
     <string name="settings_routing_auto_title">Auto (BYOK → Nano)</string>
     <string name="settings_routing_auto_summary">Uses Cloud BYOK when online and configured; automatically falls back to on-device Gemini Nano.</string>
     <string name="settings_routing_byok_title">Cloud BYOK only</string>
-    <string name="settings_routing_byok_summary">Uses your Gemini API key only. Never calls on-device Gemini Nano automatically.</string>
+    <string name="settings_routing_byok_summary">Uses your selected AI provider endpoint and BYOK key (or local server). Never calls on-device Gemini Nano automatically.</string>
+    <string name="settings_routing_foss_byok_summary">Uses your selected AI provider endpoint and BYOK key (or local server).</string>
     <string name="settings_routing_nano_title">On-device Nano only</string>
     <string name="settings_routing_nano_summary">Keeps meal prompts and photos 100% on-device with Gemini Nano.</string>
     <string name="settings_routing_disabled_title">Disabled</string>
@@ -60,4 +61,5 @@
     <string name="settings_category_data_title">Data &amp; backup</string>
     <string name="settings_category_data_summary">SQLite backup, restore, JSON &amp; CSV exports</string>
     <string name="settings_ai_disabled_detail_note">AI meal estimation is disabled. Switch routing mode above to enable on-device Gemini Nano or Cloud BYOK.</string>
+    <string name="settings_ai_disabled_detail_note_foss">AI meal estimation is disabled. Switch routing mode above to enable Cloud BYOK.</string>
 </resources>

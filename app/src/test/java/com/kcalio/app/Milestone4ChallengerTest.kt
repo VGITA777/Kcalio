@@ -4,14 +4,13 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.useWriterConnection
 import androidx.sqlite.SQLiteException
 import com.kcalio.app.data.ai.AiRoutingEngine
-import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
 import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.ai.MultiProviderByokClient
 import com.kcalio.app.data.ai.NanoDownloadEvent
 import com.kcalio.app.data.ai.NanoImagePreprocessor
 import com.kcalio.app.data.ai.NanoMealImage
-import com.kcalio.app.data.ai.NanoParsedMealResult
 import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
@@ -21,8 +20,10 @@ import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.domain.model.AiEstimateOutcome
+import com.kcalio.app.domain.model.AiProviderPreset
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.ParsedMealResult
 import com.kcalio.app.ui.ai.AiEstimatorViewModelTest
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -118,13 +119,13 @@ class Milestone4ChallengerTest {
             override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
         }
         val apiKeyStore = object : ApiKeyStore {
-            override val status = MutableStateFlow(ApiKeyStatus(true, "••••1234"))
-            override suspend fun getApiKey(): String = "AIzaBadKey1234"
-            override suspend fun hasApiKey(): Boolean = true
-            override suspend fun saveApiKey(rawKey: String) = Unit
-            override suspend fun clearApiKey() = Unit
+            override fun statusFor(provider: AiProviderPreset) = MutableStateFlow(ApiKeyStatus(true, "••••1234"))
+            override suspend fun getApiKey(provider: AiProviderPreset): String = "AIzaBadKey1234"
+            override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = true
+            override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) = Unit
+            override suspend fun clearApiKey(provider: AiProviderPreset) = Unit
         }
-        val cloudClient = ByokGeminiRestClient(
+        val cloudClient = MultiProviderByokClient(
             engine = MockEngine {
                 respond(
                     content = """{"error":{"code":401,"message":"Invalid API key"}}""",
@@ -149,7 +150,7 @@ class Milestone4ChallengerTest {
             override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
             override suspend fun warmup() = Unit
             override suspend fun supportsStructuredOutput(): Boolean = true
-            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? {
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? {
                 if (throwOnGenerate) throw RuntimeException("AICore crash")
                 return null
             }
@@ -170,7 +171,7 @@ class Milestone4ChallengerTest {
                     EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
             },
             nanoImagePreprocessor = nanoImagePreprocessor,
-            geminiCloudClient = cloudClient,
+            byokAiClient = cloudClient,
             geminiNanoClient = nanoClient,
             aiUsageRepository = usageRepo,
         )
@@ -190,6 +191,109 @@ class Milestone4ChallengerTest {
             val crashed = engine.estimateMeal("Omelette", imageUri = "content://photo/2")
             assertTrue(crashed is AiEstimateOutcome.Failure)
             assertEquals(2, nanoImagesClosed.get())
+        } finally {
+            nanoClient.close()
+            cloudClient.close()
+            prefsScope.coroutineContext.job.cancelAndJoin()
+            userDb.close()
+        }
+    }
+
+    @Test
+    fun aiRoutingEngine_fossFlavor_normalizesNanoOnlyToDisabledAndAutoToByokOnlyWithoutTouchingNano() = runBlocking {
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val usageRepo = RoomAiUsageRepository(userDb, nowEpochMs = { 1_735_400_000_000L })
+        val prefsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = UserPreferencesStore(
+            PreferenceDataStoreFactory.create(
+                scope = prefsScope,
+                produceFile = { File(tempFolder.newFolder(), "foss_routing_prefs.preferences_pb") },
+            ),
+        )
+        val networkMonitor = object : NetworkMonitor {
+            override val isOnline: StateFlow<Boolean> = MutableStateFlow(true)
+        }
+        val apiKeyStore = object : ApiKeyStore {
+            override fun statusFor(provider: AiProviderPreset) = MutableStateFlow(ApiKeyStatus(true, "••••1234"))
+            override suspend fun getApiKey(provider: AiProviderPreset): String = "AIzaValidKey1234"
+            override suspend fun hasApiKey(provider: AiProviderPreset): Boolean = true
+            override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) = Unit
+            override suspend fun clearApiKey(provider: AiProviderPreset) = Unit
+        }
+        val cloudClient = MultiProviderByokClient(
+            engine = MockEngine {
+                respond(
+                    content = """{"error":{"code":429,"message":"Rate limited"}}""",
+                    status = HttpStatusCode.TooManyRequests,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        )
+        val nanoCalls = AtomicInteger(0)
+        val gateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus {
+                nanoCalls.incrementAndGet()
+                return NanoFeatureStatus.AVAILABLE
+            }
+            override fun download(): Flow<NanoDownloadEvent> = emptyFlow()
+            override suspend fun warmup() {
+                nanoCalls.incrementAndGet()
+            }
+            override suspend fun supportsStructuredOutput(): Boolean = false
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? {
+                nanoCalls.incrementAndGet()
+                return null
+            }
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String {
+                nanoCalls.incrementAndGet()
+                return "{}"
+            }
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { gateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+        val fossEngine = AiRoutingEngine(
+            networkMonitor = networkMonitor,
+            apiKeyStore = apiKeyStore,
+            userPreferencesStore = prefsStore,
+            imagePreprocessor = object : ImagePreprocessor {
+                override suspend fun prepareImage(uriString: String): EncodedMealImage =
+                    EncodedMealImage("image/jpeg", "ZmFrZQ==", 640, 480, 128)
+            },
+            nanoImagePreprocessor = object : NanoImagePreprocessor {
+                override suspend fun prepareImageForNano(uriString: String): NanoMealImage {
+                    nanoCalls.incrementAndGet()
+                    return object : NanoMealImage {
+                        override fun close() = Unit
+                    }
+                }
+            },
+            byokAiClient = cloudClient,
+            geminiNanoClient = nanoClient,
+            aiUsageRepository = usageRepo,
+            onDeviceNanoSupported = false,
+        )
+
+        try {
+            // Stored NANO_ONLY behaves as DISABLED in FOSS without touching Nano
+            prefsStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+            val nanoDisabled = fossEngine.estimateMeal("Omelette", imageUri = "content://photo/3")
+            assertTrue(nanoDisabled is AiEstimateOutcome.Disabled)
+            assertEquals(0, nanoCalls.get())
+
+            // Stored AUTO behaves as BYOK_ONLY in FOSS: 429 does NOT fall back to Nano
+            prefsStore.setAiRoutingMode(AiRoutingMode.AUTO)
+            val auto429 = fossEngine.estimateMeal("Omelette")
+            assertTrue(auto429 is AiEstimateOutcome.Failure)
+            assertEquals(0, nanoCalls.get())
+
+            // Explicit Nano fallback is also refused in FOSS
+            val explicitFallback = fossEngine.estimateWithExplicitNanoFallback("Omelette")
+            assertTrue(explicitFallback is AiEstimateOutcome.Failure)
+            assertEquals(0, nanoCalls.get())
         } finally {
             nanoClient.close()
             cloudClient.close()

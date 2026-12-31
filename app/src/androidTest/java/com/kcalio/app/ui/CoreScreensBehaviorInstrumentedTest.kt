@@ -20,8 +20,11 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.kcalio.app.BuildConfig
 import com.kcalio.app.R
+import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.domain.model.AiPreferences
+import com.kcalio.app.domain.model.AiProviderPreset
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.DailyNutritionSummary
@@ -404,6 +407,206 @@ class CoreScreensBehaviorInstrumentedTest {
             .performClick()
         composeRule.waitForIdle()
         assertEquals(1, fallbackClicks)
+    }
+
+    @Test
+    fun aiEstimatorScreen_fossModeHidesNanoUiNormalizesRoutingAndShowsFossDisabledCopy() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val byokOnlyLabel = context.getString(R.string.ai_routing_mode_byok_only)
+        val autoLabel = context.getString(R.string.ai_routing_mode_auto)
+        val disabledTitle = context.getString(R.string.ai_estimator_disabled_title)
+        val fossDisabledBody = context.getString(R.string.ai_estimator_disabled_body_foss)
+        val fullDisabledBody = context.getString(R.string.ai_estimator_disabled_body)
+        val useNanoCta = context.getString(R.string.ai_estimator_use_nano_cta)
+        val nanoStatuses = listOf(
+            context.getString(R.string.ai_nano_status_checking),
+            context.getString(R.string.ai_nano_status_available),
+            context.getString(R.string.ai_nano_status_downloadable),
+            context.getString(R.string.ai_nano_status_downloading),
+            context.getString(R.string.ai_nano_status_unavailable),
+            context.getString(R.string.ai_nano_status_download_failed),
+        )
+
+        var uiState by mutableStateOf(
+            AiEstimatorUiState(
+                targetDate = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.LUNCH,
+                promptText = "Chicken adobo and rice",
+                apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••1234"),
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.GEMINI,
+                    routingMode = AiRoutingMode.AUTO,
+                ),
+                nanoAvailability = NanoAvailabilityState.Available,
+                estimationError = AiEstimatorError.Unauthorized(
+                    message = "API key rejected (401)",
+                    canFallbackToNano = true,
+                ),
+                onDeviceNanoSupported = false,
+            ),
+        )
+
+        composeRule.setContent {
+            KcalioTheme(dynamicColor = false) {
+                AiEstimatorScreen(
+                    uiState = uiState,
+                    onNavigateBack = {},
+                    onOpenSettings = {},
+                    onPromptTextChange = {},
+                    onSelectMealSlot = {},
+                    onPhotoPicked = {},
+                    onPrepareCameraCapture = {},
+                    onCameraCaptureResult = {},
+                    onRemoveAttachedImage = {},
+                    onEstimateMeal = {},
+                    onOpenReviewSheet = {},
+                    onDismissReviewSheet = {},
+                    onToggleItemIncluded = { _, _ -> },
+                    onUpdateItemName = { _, _ -> },
+                    onUpdateItemGrams = { _, _ -> },
+                    onUpdateItemNutrition = { _, _, _, _, _ -> },
+                    onUpdateItemAssumptions = { _, _ -> },
+                    onUpdateItemConfidence = { _, _ -> },
+                    onToggleSaveToMyFoods = { _, _ -> },
+                    onConfirmAndLog = {},
+                    onConsumeConfirmedNavigationEvent = {},
+                    onConfirmedLogged = {},
+                )
+            }
+        }
+
+        // AUTO normalizes to BYOK_ONLY in FOSS; Nano status & Nano fallback CTA stay hidden
+        composeRule.onNodeWithText(byokOnlyLabel).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(autoLabel).fetchSemanticsNodes().isEmpty())
+        for (statusText in nanoStatuses) {
+            assertTrue(
+                "FOSS must hide Nano status '$statusText'",
+                composeRule.onAllNodesWithText(statusText, substring = true).fetchSemanticsNodes().isEmpty(),
+            )
+        }
+        composeRule.onNodeWithText("API key rejected (401)").performScrollTo().assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(useNanoCta).fetchSemanticsNodes().isEmpty())
+
+        // NANO_ONLY normalizes to DISABLED in FOSS with FOSS-specific disabled banner copy
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = uiState.aiPreferences.copy(routingMode = AiRoutingMode.NANO_ONLY),
+                estimationError = null,
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(disabledTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(fossDisabledBody).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(fullDisabledBody).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText(context.getString(R.string.ai_estimator_prompt_label))
+            .performScrollTo()
+            .assertIsNotEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.ai_estimator_estimate_cta))
+            .performScrollTo()
+            .assertIsNotEnabled()
+    }
+
+    @Test
+    fun aiEstimatorScreen_multiProviderLocalBadgeAndGroundingBadgeRespectProviderAndBuildConfig() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val localLabel = context.getString(R.string.ai_network_local)
+        val offlineLabel = context.getString(R.string.ai_network_offline)
+        val configureKeyLabel = context.getString(R.string.ai_estimator_configure_key)
+        val groundedBadge = context.getString(R.string.ai_estimator_grounded_badge)
+
+        var uiState by mutableStateOf(
+            AiEstimatorUiState(
+                targetDate = LocalDate.of(2026, 12, 28),
+                mealSlot = MealSlot.DINNER,
+                apiKeyStatus = ApiKeyStatus(isConfigured = false, maskedPreview = null),
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.OLLAMA_LOCAL,
+                    allowLocalHttp = true,
+                    selectedModelId = "qwen2.5:7b",
+                    googleSearchGroundingEnabled = true,
+                    routingMode = AiRoutingMode.AUTO,
+                ),
+                isOnline = false,
+                nanoAvailability = NanoAvailabilityState.Available,
+                onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
+                isEndpointLocalOrPrivate = true,
+            ),
+        )
+
+        composeRule.setContent {
+            KcalioTheme(dynamicColor = false) {
+                AiEstimatorScreen(
+                    uiState = uiState,
+                    onNavigateBack = {},
+                    onOpenSettings = {},
+                    onPromptTextChange = {},
+                    onSelectMealSlot = {},
+                    onPhotoPicked = {},
+                    onPrepareCameraCapture = {},
+                    onCameraCaptureResult = {},
+                    onRemoveAttachedImage = {},
+                    onEstimateMeal = {},
+                    onOpenReviewSheet = {},
+                    onDismissReviewSheet = {},
+                    onToggleItemIncluded = { _, _ -> },
+                    onUpdateItemName = { _, _ -> },
+                    onUpdateItemGrams = { _, _ -> },
+                    onUpdateItemNutrition = { _, _, _, _, _ -> },
+                    onUpdateItemAssumptions = { _, _ -> },
+                    onUpdateItemConfidence = { _, _ -> },
+                    onToggleSaveToMyFoods = { _, _ -> },
+                    onConfirmAndLog = {},
+                    onConsumeConfirmedNavigationEvent = {},
+                    onConfirmedLogged = {},
+                )
+            }
+        }
+
+        // Local Ollama endpoint bypasses offline & missing-key warnings, and never shows Grounded
+        composeRule.onNodeWithText(localLabel).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText(offlineLabel).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(configureKeyLabel).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText(groundedBadge).fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("Ollama (Local) · qwen2.5:7b", substring = true).assertIsDisplayed()
+
+        // Verify active flavor matches BuildConfig.ENABLE_ON_DEVICE_NANO
+        val expectedModeLabel = if (BuildConfig.ENABLE_ON_DEVICE_NANO) {
+            context.getString(R.string.ai_routing_mode_auto)
+        } else {
+            context.getString(R.string.ai_routing_mode_byok_only)
+        }
+        composeRule.onNodeWithText(expectedModeLabel).assertIsDisplayed()
+
+        // Non-Gemini cloud preset suppresses Grounded badge even if googleSearchGroundingEnabled = true
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                apiKeyStatus = ApiKeyStatus(isConfigured = true, maskedPreview = "••••9999"),
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.OPENAI,
+                    selectedModelId = "gpt-4o-mini",
+                    googleSearchGroundingEnabled = true,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+                isOnline = true,
+                isEndpointLocalOrPrivate = false,
+            )
+        }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText(groundedBadge).fetchSemanticsNodes().isEmpty())
+
+        // Gemini preset shows Grounded badge when grounding is enabled and key is configured
+        composeRule.runOnIdle {
+            uiState = uiState.copy(
+                aiPreferences = AiPreferences(
+                    providerPreset = AiProviderPreset.GEMINI,
+                    selectedModelId = "gemini-helium",
+                    googleSearchGroundingEnabled = true,
+                    routingMode = AiRoutingMode.BYOK_ONLY,
+                ),
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(groundedBadge).assertIsDisplayed()
     }
 
     // =========================================================================

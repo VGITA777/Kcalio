@@ -10,6 +10,7 @@ import com.google.crypto.tink.aead.AeadConfig
 import com.kcalio.app.data.ai.ByokGeminiRestClient
 import com.kcalio.app.data.ai.EncodedMealImage
 import com.kcalio.app.data.ai.ImagePreprocessor
+import com.kcalio.app.data.ai.MultiProviderByokClient
 import com.kcalio.app.data.local.Fts5QuerySanitizer
 import com.kcalio.app.data.local.catalog.CatalogDatabaseHolder
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
@@ -20,6 +21,7 @@ import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
+import com.kcalio.app.domain.model.AiProviderPreset
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.ConfidenceLevel
@@ -125,6 +127,10 @@ class Milestone3AcceptanceTest {
         assertEquals("false", application.getAttribute("android:allowBackup"))
         assertEquals("@xml/backup_rules", application.getAttribute("android:fullBackupContent"))
         assertEquals("@xml/data_extraction_rules", application.getAttribute("android:dataExtractionRules"))
+        assertEquals("@xml/network_security_config", application.getAttribute("android:networkSecurityConfig"))
+
+        val networkSecurityConfig = resolveAppFile("src/main/res/xml/network_security_config.xml").readText()
+        assertTrue(networkSecurityConfig.contains("cleartextTrafficPermitted=\"true\""))
 
         val fileProvider = application.childElements("provider")
             .single { it.getAttribute("android:name") == "androidx.core.content.FileProvider" }
@@ -168,7 +174,7 @@ class Milestone3AcceptanceTest {
         val capturedRequests = mutableListOf<CapturedHttpRequest>()
         var respondWithRateLimit = false
 
-        val restClient = ByokGeminiRestClient(
+        val restClient = MultiProviderByokClient(
             engine = MockEngine { request ->
                 capturedRequests.add(request.capture())
                 if (respondWithRateLimit) {
@@ -240,7 +246,7 @@ class Milestone3AcceptanceTest {
                 apiKeyStore = apiKeyStore,
                 userPreferencesStore = preferencesStore,
                 imagePreprocessor = imagePreprocessor,
-                geminiCloudClient = restClient,
+                byokAiClient = restClient,
                 aiUsageRepository = aiUsageRepo,
             )
 
@@ -408,7 +414,11 @@ class Milestone3AcceptanceTest {
     @Test
     fun sourceAndRuntimeSecretHygiene_noHardcodedKeysOrHeaderLogging() = runBlocking {
         val sensitiveFiles = listOf(
+            "src/main/java/com/kcalio/app/data/ai/ByokHttpSupport.kt",
             "src/main/java/com/kcalio/app/data/ai/ByokGeminiRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/OpenAiCompatibleRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/AnthropicRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/MultiProviderByokClient.kt",
             "src/main/java/com/kcalio/app/data/ai/GeminiNanoClient.kt",
             "src/main/java/com/kcalio/app/data/local/security/EncryptedApiKeyStore.kt",
             "src/main/java/com/kcalio/app/data/local/security/TinkKeyStoreManager.kt",
@@ -438,18 +448,32 @@ class Milestone3AcceptanceTest {
             )
         }
 
-        // Verify ByokGeminiRestClient never installs Ktor Logging plugin
-        val restClientSource = resolveAppFile("src/main/java/com/kcalio/app/data/ai/ByokGeminiRestClient.kt").readText()
-        assertFalse(
-            "ByokGeminiRestClient must not import or install Ktor Logging",
-            restClientSource.contains("io.ktor.client.plugins.logging"),
-        )
+        // Verify BYOK HTTP support and REST clients never install Ktor Logging plugin
+        listOf(
+            "src/main/java/com/kcalio/app/data/ai/ByokHttpSupport.kt",
+            "src/main/java/com/kcalio/app/data/ai/ByokGeminiRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/OpenAiCompatibleRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/AnthropicRestClient.kt",
+            "src/main/java/com/kcalio/app/data/ai/MultiProviderByokClient.kt",
+        ).forEach { relPath ->
+            val clientSource = resolveAppFile(relPath).readText()
+            assertFalse(
+                "$relPath must not import or install Ktor Logging",
+                clientSource.contains("io.ktor.client.plugins.logging"),
+            )
+        }
 
         // Verify EncryptedApiKeyEnvelope.toString() and EncryptedApiKeyStore status/toString() redact secret contents
         val probeSecret = "AIzaSyTopSecretValue0000"
-        val envelope = EncryptedApiKeyEnvelope(apiKey = probeSecret)
-        assertEquals("EncryptedApiKeyEnvelope(configured=true)", envelope.toString())
-        assertFalse(envelope.toString().contains(probeSecret))
+        val legacyEnvelope = EncryptedApiKeyEnvelope(apiKey = probeSecret)
+        assertEquals("EncryptedApiKeyEnvelope(configured=true)", legacyEnvelope.toString())
+        assertFalse(legacyEnvelope.toString().contains(probeSecret))
+
+        val multiProviderEnvelope = EncryptedApiKeyEnvelope(
+            keysByProvider = mapOf(AiProviderPreset.GEMINI.name to probeSecret),
+        )
+        assertEquals("EncryptedApiKeyEnvelope(configured=true)", multiProviderEnvelope.toString())
+        assertFalse(multiProviderEnvelope.toString().contains(probeSecret))
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {

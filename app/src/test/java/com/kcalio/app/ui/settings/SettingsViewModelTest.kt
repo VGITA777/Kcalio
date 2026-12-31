@@ -3,16 +3,16 @@ package com.kcalio.app.ui.settings
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import com.kcalio.app.cancelAndJoinScope
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokClientError
+import com.kcalio.app.data.ai.ByokEstimateResult
 import com.kcalio.app.data.ai.ByokGeminiRestClient
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.EncodedMealImage
-import com.kcalio.app.data.ai.GeminiClientError
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
 import com.kcalio.app.data.ai.GeminiNanoClient
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.ai.NanoDownloadEvent
 import com.kcalio.app.data.ai.NanoMealImage
-import com.kcalio.app.data.ai.NanoParsedMealResult
 import com.kcalio.app.data.ai.NanoPromptGateway
 import com.kcalio.app.data.local.backup.JsonCsvExporter
 import com.kcalio.app.data.local.backup.WalSafeSqliteBackupManager
@@ -23,6 +23,8 @@ import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
+import com.kcalio.app.domain.model.AiProviderPreset
+import com.kcalio.app.domain.model.AiProviderProtocol
 import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
@@ -34,6 +36,7 @@ import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.ParsedMealResult
 import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
@@ -121,7 +124,7 @@ class SettingsViewModelTest {
             vm.clearApiKey()
             val cleared = vm.awaitState { !it.apiKeyStatus.isConfigured && it.clearKeyInputEventId != null }
             assertNull(cleared.apiKeyStatus.maskedPreview)
-            assertEquals("Gemini API key cleared.", cleared.keyFeedbackMessage)
+            assertEquals("Google Gemini API key cleared.", cleared.keyFeedbackMessage)
             val clearAfterClearEventId = cleared.clearKeyInputEventId!!
             assertTrue(clearAfterClearEventId > clearEventId)
             vm.consumeClearKeyInputEvent(clearAfterClearEventId)
@@ -136,7 +139,7 @@ class SettingsViewModelTest {
     fun clearApiKey_doesNotEmitClearKeyInputEventWhenStoreFails() = runBlocking {
         val harness = createHarness()
         val failingKeyStore = object : ApiKeyStore by harness.apiKeyStore {
-            override suspend fun clearApiKey() {
+            override suspend fun clearApiKey(provider: AiProviderPreset) {
                 throw IllegalStateException("Keystore clear failed")
             }
         }
@@ -146,7 +149,7 @@ class SettingsViewModelTest {
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = failingKeyStore,
                 userPreferencesStore = harness.userPreferencesStore,
-                geminiCloudClient = harness.restClient,
+                byokAiClient = harness.restClient,
                 aiUsageRepository = harness.usageRepository,
             )
             vm.awaitState { it.isLoaded }
@@ -314,23 +317,20 @@ class SettingsViewModelTest {
         val keyStore = FakeApiKeyStore()
 
         val entered = Array(5) { CompletableDeferred<Unit>() }
-        val gates = Array(5) { CompletableDeferred<GeminiTestConnectionResult>() }
+        val gates = Array(5) { CompletableDeferred<ByokTestConnectionResult>() }
         val finished = Array(5) { CompletableDeferred<Unit>() }
         val testCallCount = AtomicInteger(0)
 
-        val controlledClient = object : GeminiCloudClient {
+        val controlledClient = object : ByokAiClient {
             override suspend fun estimateMeal(
-                modelId: String,
-                apiKey: String,
+                config: ByokRequestConfig,
                 prompt: String,
                 image: EncodedMealImage?,
-                enableGoogleSearchGrounding: Boolean,
-            ): GeminiEstimateResult = error("unused")
+            ): ByokEstimateResult = error("unused")
 
             override suspend fun testConnection(
-                modelId: String,
-                apiKey: String,
-            ): GeminiTestConnectionResult {
+                config: ByokRequestConfig,
+            ): ByokTestConnectionResult {
                 val idx = (testCallCount.incrementAndGet() - 1).coerceIn(0, entered.lastIndex)
                 return try {
                     entered[idx].complete(Unit)
@@ -345,7 +345,7 @@ class SettingsViewModelTest {
             savedStateHandle = SavedStateHandle(),
             apiKeyStore = keyStore,
             userPreferencesStore = prefsStore,
-            geminiCloudClient = controlledClient,
+            byokAiClient = controlledClient,
             aiUsageRepository = usageRepo,
         )
         var vmErr: SettingsViewModel? = null
@@ -361,7 +361,7 @@ class SettingsViewModelTest {
             withTimeout(5_000.milliseconds) { entered[0].await() }
             assertEquals(1, testCallCount.get())
 
-            gates[0].complete(GeminiTestConnectionResult.Success)
+            gates[0].complete(ByokTestConnectionResult.Success)
             withTimeout(5_000.milliseconds) { finished[0].await() }
             val successState = vm.awaitState { it.testConnectionState is TestConnectionUiState.Success }
             assertEquals("gemini-helium", (successState.testConnectionState as TestConnectionUiState.Success).modelId)
@@ -375,9 +375,9 @@ class SettingsViewModelTest {
 
             vm.saveApiKey("saved-key-3333")
             withTimeout(5_000.milliseconds) { finished[1].await() }
-            gates[1].complete(GeminiTestConnectionResult.Success)
+            gates[1].complete(ByokTestConnectionResult.Success)
             val afterSave = vm.awaitState {
-                it.apiKeyStatus.isConfigured && it.keyFeedbackMessage == "Gemini API key saved securely."
+                it.apiKeyStatus.isConfigured && it.keyFeedbackMessage == "Google Gemini API key saved securely."
             }
             assertEquals(TestConnectionUiState.Idle, afterSave.testConnectionState)
 
@@ -389,9 +389,9 @@ class SettingsViewModelTest {
 
             vm.clearApiKey()
             withTimeout(5_000.milliseconds) { finished[2].await() }
-            gates[2].complete(GeminiTestConnectionResult.Success)
+            gates[2].complete(ByokTestConnectionResult.Success)
             val afterClear = vm.awaitState {
-                !it.apiKeyStatus.isConfigured && it.keyFeedbackMessage == "Gemini API key cleared."
+                !it.apiKeyStatus.isConfigured && it.keyFeedbackMessage == "Google Gemini API key cleared."
             }
             assertEquals(TestConnectionUiState.Idle, afterClear.testConnectionState)
 
@@ -403,7 +403,7 @@ class SettingsViewModelTest {
 
             vm.selectPresetModel(GeminiModelPreset.GEMINI_3_5_FLASH_LITE)
             withTimeout(5_000.milliseconds) { finished[3].await() }
-            gates[3].complete(GeminiTestConnectionResult.Success)
+            gates[3].complete(ByokTestConnectionResult.Success)
             val afterPreset = vm.awaitState {
                 it.aiPreferences.selectedPreset == GeminiModelPreset.GEMINI_3_5_FLASH_LITE
             }
@@ -418,7 +418,7 @@ class SettingsViewModelTest {
             vm.updateCustomModelDraft("gemini-2.5-pro")
             vm.applyCustomModel()
             withTimeout(5_000.milliseconds) { finished[4].await() }
-            gates[4].complete(GeminiTestConnectionResult.Success)
+            gates[4].complete(ByokTestConnectionResult.Success)
             val afterCustom = vm.awaitState {
                 it.aiPreferences.useCustomModel && it.aiPreferences.activeModelId == "gemini-2.5-pro"
             }
@@ -426,20 +426,20 @@ class SettingsViewModelTest {
 
             // 6. Unexpected exceptions containing raw API keys are redacted
             val throwingKeyStore = object : ApiKeyStore by keyStore {
-                override suspend fun saveApiKey(rawKey: String) {
+                override suspend fun saveApiKey(provider: AiProviderPreset, rawKey: String) {
                     throw IllegalStateException("Store failed for key=$rawKey")
                 }
             }
-            val throwingClient = object : GeminiCloudClient by controlledClient {
-                override suspend fun testConnection(modelId: String, apiKey: String): GeminiTestConnectionResult {
-                    throw IllegalStateException("Transport failed with $apiKey")
+            val throwingClient = object : ByokAiClient by controlledClient {
+                override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult {
+                    throw IllegalStateException("Transport failed with ${config.apiKey}")
                 }
             }
             vmErr = SettingsViewModel(
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = throwingKeyStore,
                 userPreferencesStore = prefsStore,
-                geminiCloudClient = throwingClient,
+                byokAiClient = throwingClient,
                 aiUsageRepository = usageRepo,
             )
             vmErr.awaitState { it.isLoaded }
@@ -455,11 +455,11 @@ class SettingsViewModelTest {
             assertFalse(errMsg.contains("secret-test-key-8888"))
             assertTrue(errMsg.contains("[REDACTED]"))
 
-            // 7. Non-exception GeminiTestConnectionResult.Failure echoing raw API key is also redacted
-            val failingResultClient = object : GeminiCloudClient by controlledClient {
-                override suspend fun testConnection(modelId: String, apiKey: String): GeminiTestConnectionResult {
-                    return GeminiTestConnectionResult.Failure(
-                        GeminiClientError.ServerError(500, "Upstream echoed key=$apiKey"),
+            // 7. Non-exception ByokTestConnectionResult.Failure echoing raw API key is also redacted
+            val failingResultClient = object : ByokAiClient by controlledClient {
+                override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult {
+                    return ByokTestConnectionResult.Failure(
+                        ByokClientError.ServerError(500, "Upstream echoed key=${config.apiKey}"),
                     )
                 }
             }
@@ -467,7 +467,7 @@ class SettingsViewModelTest {
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = keyStore,
                 userPreferencesStore = prefsStore,
-                geminiCloudClient = failingResultClient,
+                byokAiClient = failingResultClient,
                 aiUsageRepository = usageRepo,
             )
             vmFailureRedact.awaitState { it.isLoaded }
@@ -477,7 +477,7 @@ class SettingsViewModelTest {
             assertFalse(failureMsg.contains("secret-failure-key-7777"))
             assertTrue(failureMsg.contains("[REDACTED]"))
         } finally {
-            gates.forEach { it.complete(GeminiTestConnectionResult.Success) }
+            gates.forEach { it.complete(ByokTestConnectionResult.Success) }
             vmFailureRedact?.cancelAndJoinScope()
             vmErr?.cancelAndJoinScope()
             vm.cancelAndJoinScope()
@@ -518,7 +518,7 @@ class SettingsViewModelTest {
             }
             override suspend fun warmup() = Unit
             override suspend fun supportsStructuredOutput(): Boolean = true
-            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
             override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = ""
             override fun close() = Unit
         }
@@ -574,7 +574,7 @@ class SettingsViewModelTest {
             savedStateHandle = SavedStateHandle(),
             apiKeyStore = keyStore,
             userPreferencesStore = prefsStore,
-            geminiCloudClient = restClient,
+            byokAiClient = restClient,
             aiUsageRepository = usageRepo,
             geminiNanoClient = nanoClient,
             backupManager = backupManager,
@@ -748,7 +748,7 @@ class SettingsViewModelTest {
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = harness.apiKeyStore,
                 userPreferencesStore = harness.userPreferencesStore,
-                geminiCloudClient = harness.restClient,
+                byokAiClient = harness.restClient,
                 aiUsageRepository = harness.usageRepository,
                 backupManager = null,
                 jsonCsvExporter = null,
@@ -821,7 +821,7 @@ class SettingsViewModelTest {
                 savedStateHandle = SavedStateHandle(),
                 apiKeyStore = harness.apiKeyStore,
                 userPreferencesStore = harness.userPreferencesStore,
-                geminiCloudClient = harness.restClient,
+                byokAiClient = harness.restClient,
                 aiUsageRepository = harness.usageRepository,
                 goalRepository = goalRepo,
                 todayProvider = { today },
@@ -888,7 +888,7 @@ class SettingsViewModelTest {
                 }
                 override suspend fun warmup() = Unit
                 override suspend fun supportsStructuredOutput(): Boolean = true
-                override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): NanoParsedMealResult? = null
+                override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
                 override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = ""
                 override fun close() = Unit
             }
@@ -904,7 +904,7 @@ class SettingsViewModelTest {
                     savedStateHandle = SavedStateHandle(),
                     apiKeyStore = harness.apiKeyStore,
                     userPreferencesStore = harness.userPreferencesStore,
-                    geminiCloudClient = harness.restClient,
+                    byokAiClient = harness.restClient,
                     aiUsageRepository = harness.usageRepository,
                     geminiNanoClient = nanoClient,
                 )
@@ -937,6 +937,317 @@ class SettingsViewModelTest {
         verifyGatedUntil(AiRoutingMode.NANO_ONLY)
     }
 
+    @Test
+    fun providerPresetSwitching_updatesProtocolBaseUrlLocalHttp_clearsDraftsAndEmitsClearEvent() = runBlocking {
+        val harness = createHarness()
+        val savedStateHandle = SavedStateHandle()
+        var vm: SettingsViewModel? = null
+        try {
+            vm = harness.createViewModel(savedStateHandle = savedStateHandle)
+            vm.awaitState { it.isLoaded && it.aiPreferences.providerPreset == AiProviderPreset.GEMINI }
+
+            // Seed custom model draft + error before switching presets
+            vm.selectCustomModelOption()
+            vm.updateCustomModelDraft("../bad-draft")
+            vm.applyCustomModel()
+            vm.awaitState { it.customModelError != null && it.isCustomModelOptionSelected }
+
+            var lastClearId = vm.uiState.value.clearKeyInputEventId ?: 0L
+
+            // Switch through all 7 presets and verify protocol, base URL, local HTTP flag, draft wipe, and clear event
+            val expectedPresets = listOf(
+                Triple(AiProviderPreset.OPENAI, AiProviderProtocol.OPENAI_COMPATIBLE, "https://api.openai.com/v1"),
+                Triple(AiProviderPreset.ANTHROPIC, AiProviderProtocol.ANTHROPIC, "https://api.anthropic.com"),
+                Triple(AiProviderPreset.OPENROUTER, AiProviderProtocol.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1"),
+                Triple(AiProviderPreset.GROQ, AiProviderProtocol.OPENAI_COMPATIBLE, "https://api.groq.com/openai/v1"),
+                Triple(AiProviderPreset.OLLAMA_LOCAL, AiProviderProtocol.OPENAI_COMPATIBLE, "http://127.0.0.1:11434/v1"),
+                Triple(AiProviderPreset.CUSTOM, AiProviderProtocol.OPENAI_COMPATIBLE, ""),
+                Triple(AiProviderPreset.GEMINI, AiProviderProtocol.GEMINI, "https://generativelanguage.googleapis.com"),
+            )
+
+            for ((preset, expectedProtocol, expectedBaseUrl) in expectedPresets) {
+                vm.selectProviderPreset(preset)
+                val state = vm.awaitState {
+                    it.aiPreferences.providerPreset == preset &&
+                        (it.clearKeyInputEventId ?: 0L) > lastClearId
+                }
+                lastClearId = state.clearKeyInputEventId!!
+                assertEquals(expectedProtocol, state.aiPreferences.effectiveProtocol)
+                assertEquals(expectedBaseUrl, state.aiPreferences.effectiveBaseUrl)
+                assertEquals(expectedBaseUrl, state.endpointUrlDraft)
+                assertEquals(preset.supportsLocalHttp && preset == AiProviderPreset.OLLAMA_LOCAL, state.allowLocalHttpDraft)
+                assertEquals(preset.requiresApiKey, state.aiPreferences.requiresApiKey)
+                assertFalse(state.isCustomModelOptionSelected)
+                assertEquals("", state.customModelDraft)
+                assertNull(state.customModelError)
+                assertNull(state.endpointUrlError)
+                assertNull(savedStateHandle.get<String>(SettingsViewModel.KEY_CUSTOM_MODEL_DRAFT))
+                assertNull(savedStateHandle.get<Boolean>(SettingsViewModel.KEY_IS_CUSTOM_SELECTED_DRAFT))
+            }
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun providerScopedKeys_saveClearAndObservePerPreset() = runBlocking {
+        val harness = createHarness()
+        var vm: SettingsViewModel? = null
+        try {
+            vm = harness.createViewModel()
+            vm.awaitState { it.isLoaded }
+
+            // Save Gemini key
+            vm.saveApiKey("AIzaGeminiKey1111")
+            val geminiSaved = vm.awaitState { it.apiKeyStatus.isConfigured }
+            assertEquals("••••1111", geminiSaved.apiKeyStatus.maskedPreview)
+
+            // Switch to OpenAI -> status is unconfigured for OpenAI
+            vm.selectProviderPreset(AiProviderPreset.OPENAI)
+            val openAiEmpty = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.OPENAI &&
+                    !it.apiKeyStatus.isConfigured
+            }
+            assertNull(openAiEmpty.apiKeyStatus.maskedPreview)
+
+            // Save OpenAI key -> status shows OpenAI key while Gemini stays intact
+            vm.saveApiKey("sk-openai-key-2222")
+            val openAiSaved = vm.awaitState { it.apiKeyStatus.isConfigured }
+            assertEquals("••••2222", openAiSaved.apiKeyStatus.maskedPreview)
+            assertEquals("AIzaGeminiKey1111", harness.apiKeyStore.getApiKey(AiProviderPreset.GEMINI))
+
+            // Switch to Anthropic -> unconfigured, save Anthropic key
+            vm.selectProviderPreset(AiProviderPreset.ANTHROPIC)
+            vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.ANTHROPIC &&
+                    !it.apiKeyStatus.isConfigured
+            }
+            vm.saveApiKey("sk-ant-key-3333")
+            val anthropicSaved = vm.awaitState { it.apiKeyStatus.isConfigured }
+            assertEquals("••••3333", anthropicSaved.apiKeyStatus.maskedPreview)
+
+            // Clear Anthropic key -> Gemini and OpenAI keys remain untouched
+            vm.clearApiKey()
+            val anthropicCleared = vm.awaitState { !it.apiKeyStatus.isConfigured }
+            assertEquals("Anthropic Claude API key cleared.", anthropicCleared.keyFeedbackMessage)
+            assertEquals("AIzaGeminiKey1111", harness.apiKeyStore.getApiKey(AiProviderPreset.GEMINI))
+            assertEquals("sk-openai-key-2222", harness.apiKeyStore.getApiKey(AiProviderPreset.OPENAI))
+            assertNull(harness.apiKeyStore.getApiKey(AiProviderPreset.ANTHROPIC))
+
+            // Switching back to Gemini restores Gemini's masked preview
+            vm.selectProviderPreset(AiProviderPreset.GEMINI)
+            val backToGemini = vm.awaitState {
+                it.aiPreferences.providerPreset == AiProviderPreset.GEMINI &&
+                    it.apiKeyStatus.isConfigured
+            }
+            assertEquals("••••1111", backToGemini.apiKeyStatus.maskedPreview)
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun keylessTestConnection_forOllamaAndCustom_andEndpointValidationWithAllowLocalHttp() = runBlocking {
+        val recordedConfigs = mutableListOf<ByokRequestConfig>()
+        val recordingClient = object : ByokAiClient {
+            override suspend fun estimateMeal(
+                config: ByokRequestConfig,
+                prompt: String,
+                image: EncodedMealImage?,
+            ): ByokEstimateResult = error("unused")
+
+            override suspend fun testConnection(config: ByokRequestConfig): ByokTestConnectionResult {
+                recordedConfigs.add(config)
+                return ByokTestConnectionResult.Success
+            }
+        }
+        val harness = createHarness()
+        var vm: SettingsViewModel? = null
+        try {
+            vm = harness.createViewModel(byokAiClient = recordingClient)
+            vm.awaitState { it.isLoaded }
+
+            // 1. Ollama allows keyless testConnection out of the box
+            vm.selectProviderPreset(AiProviderPreset.OLLAMA_LOCAL)
+            vm.awaitState { it.aiPreferences.providerPreset == AiProviderPreset.OLLAMA_LOCAL }
+            vm.testConnection(unsavedKeyInput = "")
+            val ollamaSuccess = vm.awaitState { it.testConnectionState is TestConnectionUiState.Success }
+            assertEquals("qwen2.5:7b", (ollamaSuccess.testConnectionState as TestConnectionUiState.Success).modelId)
+            assertEquals(1, recordedConfigs.size)
+            assertFalse(recordedConfigs.last().requiresApiKey)
+            assertEquals("", recordedConfigs.last().apiKey)
+            assertTrue(recordedConfigs.last().allowLocalHttp)
+            assertEquals("http://127.0.0.1:11434/v1", recordedConfigs.last().baseUrl)
+
+            // 2. Switch to CUSTOM: empty URL fails testConnection without hitting network
+            vm.selectProviderPreset(AiProviderPreset.CUSTOM)
+            vm.awaitState { it.aiPreferences.providerPreset == AiProviderPreset.CUSTOM }
+            vm.testConnection(unsavedKeyInput = "")
+            val emptyUrlErr = vm.awaitState { it.testConnectionState is TestConnectionUiState.Error }
+            assertTrue(
+                (emptyUrlErr.testConnectionState as TestConnectionUiState.Error).message
+                    .contains("blank", ignoreCase = true),
+            )
+            assertEquals(1, recordedConfigs.size)
+
+            // 3. Remote http:// URL rejected by applyEndpointUrl() even if Allow local HTTP is enabled
+            vm.setAllowLocalHttp(true)
+            vm.awaitState { it.allowLocalHttpDraft }
+            vm.updateEndpointUrlDraft("http://api.example.com/v1")
+            vm.applyEndpointUrl()
+            val remoteHttpErr = vm.awaitState { it.endpointUrlError != null }
+            assertTrue(remoteHttpErr.endpointUrlError!!.contains("https://", ignoreCase = true))
+            assertEquals("", remoteHttpErr.aiPreferences.effectiveBaseUrl)
+
+            // 4. Local http:// rejected when Allow local HTTP is false, then accepted when enabled
+            vm.setAllowLocalHttp(false)
+            vm.awaitState { !it.allowLocalHttpDraft }
+            vm.updateEndpointUrlDraft("http://192.168.1.42:8080/v1/")
+            vm.applyEndpointUrl()
+            val blockedLocalErr = vm.awaitState { it.endpointUrlError != null }
+            assertTrue(blockedLocalErr.endpointUrlError!!.contains("Allow local HTTP", ignoreCase = true))
+
+            vm.setAllowLocalHttp(true)
+            vm.awaitState { it.allowLocalHttpDraft && it.endpointUrlError == null }
+            vm.applyEndpointUrl()
+            val savedCustomUrl = vm.awaitState {
+                it.endpointUrlError == null &&
+                    it.aiPreferences.effectiveBaseUrl == "http://192.168.1.42:8080/v1"
+            }
+            assertEquals("http://192.168.1.42:8080/v1", savedCustomUrl.endpointUrlDraft)
+
+            // 5. Custom protocol switching + model ID + keyless testConnection
+            vm.setCustomProtocol(AiProviderProtocol.ANTHROPIC)
+            vm.awaitState { it.aiPreferences.effectiveProtocol == AiProviderProtocol.ANTHROPIC }
+            vm.updateCustomModelDraft("claude-sonnet-4-5")
+            vm.applyCustomModel()
+            vm.awaitState { it.aiPreferences.activeModelId == "claude-sonnet-4-5" }
+
+            vm.testConnection(unsavedKeyInput = "")
+            val customSuccess = vm.awaitState { it.testConnectionState is TestConnectionUiState.Success }
+            assertEquals("claude-sonnet-4-5", (customSuccess.testConnectionState as TestConnectionUiState.Success).modelId)
+            assertEquals(2, recordedConfigs.size)
+            assertEquals(AiProviderProtocol.ANTHROPIC, recordedConfigs.last().protocol)
+            assertEquals("http://192.168.1.42:8080/v1", recordedConfigs.last().baseUrl)
+            assertFalse(recordedConfigs.last().requiresApiKey)
+
+            // 6. Switching to a protocol that rejects '/' or ':' (GEMINI) clears incompatible custom model selection
+            vm.updateCustomModelDraft("org/model:tag")
+            vm.applyCustomModel()
+            vm.awaitState { it.aiPreferences.useCustomModel && it.aiPreferences.activeModelId == "org/model:tag" }
+            vm.setCustomProtocol(AiProviderProtocol.GEMINI)
+            val geminiProtocolState = vm.awaitState {
+                it.aiPreferences.effectiveProtocol == AiProviderProtocol.GEMINI
+            }
+            assertFalse(geminiProtocolState.aiPreferences.useCustomModel)
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun fossBuild_normalizesRoutingModes_ignoresNanoOnly_andSkipsNanoRefreshAndDownload() = runBlocking {
+        val harness = createHarness()
+        val checkStatusCalls = AtomicInteger(0)
+        val downloadCalls = AtomicInteger(0)
+        val gateway = object : NanoPromptGateway {
+            override suspend fun checkStatus(): NanoFeatureStatus {
+                checkStatusCalls.incrementAndGet()
+                return NanoFeatureStatus.AVAILABLE
+            }
+            override fun download(): Flow<NanoDownloadEvent> = flow {
+                downloadCalls.incrementAndGet()
+                emit(NanoDownloadEvent.Completed)
+            }
+            override suspend fun warmup() = Unit
+            override suspend fun supportsStructuredOutput(): Boolean = false
+            override suspend fun generateStructuredMeal(prompt: String, image: NanoMealImage?): ParsedMealResult? = null
+            override suspend fun generateTextMeal(prompt: String, image: NanoMealImage?): String = ""
+            override fun close() = Unit
+        }
+        val nanoClient = GeminiNanoClient(
+            gatewayFactory = { gateway },
+            isAppInForeground = { true },
+            ioDispatcher = Dispatchers.IO,
+        )
+        var vm: SettingsViewModel? = null
+        try {
+            // Seed NANO_ONLY in DataStore before opening Settings in FOSS flavor
+            harness.userPreferencesStore.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+
+            vm = harness.createViewModel(
+                geminiNanoClient = nanoClient,
+                onDeviceNanoSupported = false,
+            )
+            val initialFoss = vm.awaitState { it.isLoaded }
+            assertFalse(initialFoss.onDeviceNanoSupported)
+            assertEquals(AiRoutingMode.NANO_ONLY, initialFoss.aiPreferences.routingMode)
+            assertEquals(AiRoutingMode.DISABLED, initialFoss.effectiveRoutingMode)
+
+            // Stored AUTO normalizes to BYOK_ONLY in FOSS without mutating stored mode
+            vm.setAiRoutingMode(AiRoutingMode.AUTO)
+            val autoNormalized = vm.awaitState { it.aiPreferences.routingMode == AiRoutingMode.AUTO }
+            assertEquals(AiRoutingMode.BYOK_ONLY, autoNormalized.effectiveRoutingMode)
+
+            // setAiRoutingMode(NANO_ONLY) is ignored in FOSS
+            vm.setAiRoutingMode(AiRoutingMode.NANO_ONLY)
+            vm.refreshNanoStatus()
+            vm.startNanoDownload()
+            val afterIgnored = vm.awaitState { it.isLoaded }
+            assertEquals(AiRoutingMode.AUTO, afterIgnored.aiPreferences.routingMode)
+            assertEquals(AiRoutingMode.BYOK_ONLY, afterIgnored.effectiveRoutingMode)
+            assertEquals(0, checkStatusCalls.get())
+            assertEquals(0, downloadCalls.get())
+        } finally {
+            vm?.cancelAndJoinScope()
+            nanoClient.close()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun groundingToggle_isGatedToGeminiProtocolOnly() = runBlocking {
+        val harness = createHarness()
+        var vm: SettingsViewModel? = null
+        try {
+            vm = harness.createViewModel()
+            vm.awaitState { it.isLoaded }
+
+            vm.setGoogleSearchGroundingEnabled(true)
+            val geminiGrounded = vm.awaitState { it.aiPreferences.googleSearchGroundingEnabled }
+            assertTrue(geminiGrounded.aiPreferences.effectiveGoogleSearchGroundingEnabled)
+
+            for (nonGeminiPreset in listOf(
+                AiProviderPreset.OPENAI,
+                AiProviderPreset.ANTHROPIC,
+                AiProviderPreset.OPENROUTER,
+                AiProviderPreset.GROQ,
+                AiProviderPreset.OLLAMA_LOCAL,
+                AiProviderPreset.CUSTOM,
+            )) {
+                vm.selectProviderPreset(nonGeminiPreset)
+                val state = vm.awaitState { it.aiPreferences.providerPreset == nonGeminiPreset }
+                assertFalse(
+                    "Grounding must be effectively disabled for $nonGeminiPreset",
+                    state.aiPreferences.effectiveGoogleSearchGroundingEnabled,
+                )
+            }
+
+            // CUSTOM + GEMINI protocol re-enables grounding when stored flag is true
+            vm.setCustomProtocol(AiProviderProtocol.GEMINI)
+            val customGemini = vm.awaitState {
+                it.aiPreferences.effectiveProtocol == AiProviderProtocol.GEMINI
+            }
+            assertTrue(customGemini.aiPreferences.effectiveGoogleSearchGroundingEnabled)
+        } finally {
+            vm?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
     private inner class TestHarness(
         val userDatabase: UserDatabase,
         val usageRepository: RoomAiUsageRepository,
@@ -947,13 +1258,18 @@ class SettingsViewModelTest {
     ) {
         fun createViewModel(
             savedStateHandle: SavedStateHandle = SavedStateHandle(),
+            byokAiClient: ByokAiClient = restClient,
+            geminiNanoClient: GeminiNanoClient? = null,
+            onDeviceNanoSupported: Boolean = true,
         ): SettingsViewModel {
             return SettingsViewModel(
                 savedStateHandle = savedStateHandle,
                 apiKeyStore = apiKeyStore,
                 userPreferencesStore = userPreferencesStore,
-                geminiCloudClient = restClient,
+                byokAiClient = byokAiClient,
                 aiUsageRepository = usageRepository,
+                geminiNanoClient = geminiNanoClient,
+                onDeviceNanoSupported = onDeviceNanoSupported,
             )
         }
 

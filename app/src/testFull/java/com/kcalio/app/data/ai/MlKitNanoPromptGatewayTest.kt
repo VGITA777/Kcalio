@@ -8,14 +8,15 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * JVM unit tests for [MlKitNanoPromptGateway] factory-error, degradation, cancellation, and
- * close-idempotency paths.
+ * JVM unit tests for [MlKitNanoPromptGateway] factory-error, degradation, error-mapping,
+ * cancellation, default factory, and close-idempotency paths.
  *
  * SDK boundary note: ML Kit's `com.google.mlkit.genai.prompt.GenerativeModel` depends on Android
  * runtime / Play services / AICore and is not safely subclassable/fakeable on pure JVM with
@@ -24,6 +25,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * building require an instrumented/device environment or a test seam wrapping `GenerativeModel`.
  */
 class MlKitNanoPromptGatewayTest {
+
+    @Test
+    fun createDefaultNanoPromptGateway_returnsMlKitNanoPromptGateway() {
+        val gateway = createDefaultNanoPromptGateway()
+        try {
+            assertTrue(gateway is MlKitNanoPromptGateway)
+        } finally {
+            gateway.close()
+        }
+    }
 
     @Test
     fun checkStatus_mapsFactoryErrorsToUnavailable_andRethrowsCancellation() = runBlocking {
@@ -149,6 +160,96 @@ class MlKitNanoPromptGatewayTest {
             fail("Expected CancellationException to propagate from download()")
         } catch (_: CancellationException) {
             // Expected
+        } finally {
+            cancellingGateway.close()
+        }
+    }
+
+    @Test
+    fun generateAndWarmup_mapGenAiExceptionToNanoGatewayException_andRethrowCancellation() = runBlocking {
+        val structuredMappings = listOf(
+            GenAiException.ErrorCode.STRUCTURED_OUTPUT_REQUEST_ERROR to NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
+            GenAiException.ErrorCode.STRUCTURED_OUTPUT_RESPONSE_ERROR to NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
+            GenAiException.ErrorCode.STRUCTURED_OUTPUT_MAX_TOKENS_ERROR to NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
+            GenAiException.ErrorCode.FEATURE_NOT_FOUND to NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
+            GenAiException.ErrorCode.NOT_SUPPORTED to NanoGatewayErrorReason.STRUCTURED_OUTPUT_FALLBACK,
+            GenAiException.ErrorCode.NOT_AVAILABLE to NanoGatewayErrorReason.UNAVAILABLE,
+            GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED to NanoGatewayErrorReason.BACKGROUND_USE_BLOCKED,
+            GenAiException.ErrorCode.PER_APP_BATTERY_USE_QUOTA_EXCEEDED to NanoGatewayErrorReason.BATTERY_QUOTA_EXCEEDED,
+            GenAiException.ErrorCode.BUSY to NanoGatewayErrorReason.BUSY,
+            GenAiException.ErrorCode.REQUEST_TOO_LARGE to NanoGatewayErrorReason.REQUEST_TOO_LARGE,
+            GenAiException.ErrorCode.INVALID_INPUT_IMAGE to NanoGatewayErrorReason.INVALID_INPUT_IMAGE,
+            GenAiException.ErrorCode.UNKNOWN to NanoGatewayErrorReason.OTHER,
+        )
+
+        for ((errorCode, expectedReason) in structuredMappings) {
+            val cause = GenAiException("err-$errorCode", null, errorCode)
+            val gateway = MlKitNanoPromptGateway(modelFactory = { throw cause })
+            try {
+                gateway.generateStructuredMeal("oatmeal", null)
+                fail("Expected NanoGatewayException for structured errorCode=$errorCode")
+            } catch (e: NanoGatewayException) {
+                assertEquals(expectedReason, e.reason)
+                assertEquals("err-$errorCode", e.message)
+                assertSame(cause, e.cause)
+            } finally {
+                gateway.close()
+            }
+        }
+
+        val nonStructuredMappings = listOf(
+            GenAiException.ErrorCode.FEATURE_NOT_FOUND to NanoGatewayErrorReason.UNAVAILABLE,
+            GenAiException.ErrorCode.NOT_SUPPORTED to NanoGatewayErrorReason.UNAVAILABLE,
+            GenAiException.ErrorCode.AICORE_INCOMPATIBLE to NanoGatewayErrorReason.UNAVAILABLE,
+            GenAiException.ErrorCode.NEEDS_SYSTEM_UPDATE to NanoGatewayErrorReason.UNAVAILABLE,
+            GenAiException.ErrorCode.BUSY to NanoGatewayErrorReason.BUSY,
+            GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED to NanoGatewayErrorReason.BACKGROUND_USE_BLOCKED,
+        )
+
+        for ((errorCode, expectedReason) in nonStructuredMappings) {
+            val cause = GenAiException("text-$errorCode", null, errorCode)
+            val gateway = MlKitNanoPromptGateway(modelFactory = { throw cause })
+            try {
+                gateway.generateTextMeal("oatmeal", null)
+                fail("Expected NanoGatewayException for text errorCode=$errorCode")
+            } catch (e: NanoGatewayException) {
+                assertEquals(expectedReason, e.reason)
+                assertSame(cause, e.cause)
+            }
+
+            try {
+                gateway.warmup()
+                fail("Expected NanoGatewayException for warmup errorCode=$errorCode")
+            } catch (e: NanoGatewayException) {
+                assertEquals(expectedReason, e.reason)
+                assertSame(cause, e.cause)
+            } finally {
+                gateway.close()
+            }
+        }
+
+        val cancellingGateway = MlKitNanoPromptGateway(
+            modelFactory = { throw CancellationException("Cancelled call") },
+        )
+        try {
+            try {
+                cancellingGateway.generateStructuredMeal("oatmeal", null)
+                fail("Expected CancellationException from generateStructuredMeal")
+            } catch (_: CancellationException) {
+                // Expected
+            }
+            try {
+                cancellingGateway.generateTextMeal("oatmeal", null)
+                fail("Expected CancellationException from generateTextMeal")
+            } catch (_: CancellationException) {
+                // Expected
+            }
+            try {
+                cancellingGateway.warmup()
+                fail("Expected CancellationException from warmup")
+            } catch (_: CancellationException) {
+                // Expected
+            }
         } finally {
             cancellingGateway.close()
         }

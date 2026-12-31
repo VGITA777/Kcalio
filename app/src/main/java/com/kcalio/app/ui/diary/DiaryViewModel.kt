@@ -123,6 +123,7 @@ class DiaryViewModel(
     private val weightRepository: WeightRepository? = null,
     private val userPreferencesStore: UserPreferencesStore? = null,
     private val saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
+    private val onDeviceNanoSupported: Boolean = true,
 ) : ViewModel() {
 
     private val initialDate: LocalDate = todayProvider()
@@ -272,7 +273,7 @@ class DiaryViewModel(
 
     private val globalPreferencesFlow = combine(
         userPreferencesStore?.aiPreferences
-            ?.map { it.routingMode != AiRoutingMode.DISABLED }
+            ?.map { it.effectiveRoutingMode(onDeviceNanoSupported) != AiRoutingMode.DISABLED }
             ?.distinctUntilChanged()
             ?: flowOf(true),
         goalRepository.observeActiveGoal(initialDate.toString()).distinctUntilChanged(),
@@ -765,6 +766,7 @@ class DiaryViewModel(
             weightRepository: WeightRepository? = null,
             userPreferencesStore: UserPreferencesStore? = null,
             saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
+            onDeviceNanoSupported: Boolean = true,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -784,6 +786,7 @@ class DiaryViewModel(
                     weightRepository = weightRepository,
                     userPreferencesStore = userPreferencesStore,
                     saveGoalPlanUseCase = saveGoalPlanUseCase,
+                    onDeviceNanoSupported = onDeviceNanoSupported,
                 ) as T
             }
         }

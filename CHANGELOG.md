@@ -13,6 +13,15 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
+### Added
+- Added support for more AI providers when estimating meals, including **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **Ollama (Local)**, and custom servers.
+- Added separate encrypted API key storage for each AI provider so switching providers keeps your saved keys intact.
+- Added a fully open-source edition of Kcalio without Google AI components for F-Droid and privacy-focused installs.
+
+### Changed
+- Updated **Settings** so you can choose your AI provider, pick or enter a custom model, and optionally connect to a local network server.
+- Updated JSON exports to include your selected AI provider and model settings while keeping all API keys excluded.
+
 ## [1.0.2] - 2026-12-30
 
 ### Fixed

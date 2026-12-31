@@ -3,10 +3,11 @@ package com.kcalio.app.ui.settings
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import com.kcalio.app.cancelAndJoinScope
+import com.kcalio.app.data.ai.ByokAiClient
+import com.kcalio.app.data.ai.ByokEstimateResult
+import com.kcalio.app.data.ai.ByokRequestConfig
+import com.kcalio.app.data.ai.ByokTestConnectionResult
 import com.kcalio.app.data.ai.EncodedMealImage
-import com.kcalio.app.data.ai.GeminiCloudClient
-import com.kcalio.app.data.ai.GeminiEstimateResult
-import com.kcalio.app.data.ai.GeminiTestConnectionResult
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.user.UserDatabaseHolder
 import com.kcalio.app.data.repository.RoomAiUsageRepository
@@ -79,7 +80,7 @@ class SettingsGoalViewModelTest {
             savedStateHandle = SavedStateHandle(),
             apiKeyStore = FakeApiKeyStore(),
             userPreferencesStore = prefsStore,
-            geminiCloudClient = NoOpCloudClient(),
+            byokAiClient = NoOpCloudClient(),
             aiUsageRepository = usageRepo,
             goalRepository = goalRepo,
             weightRepository = weightRepo,
@@ -558,19 +559,16 @@ class SettingsGoalViewModelTest {
         uiState.first(predicate)
     }
 
-    private class NoOpCloudClient : GeminiCloudClient {
+    private class NoOpCloudClient : ByokAiClient {
         override suspend fun testConnection(
-            modelId: String,
-            apiKey: String,
-        ): GeminiTestConnectionResult = GeminiTestConnectionResult.Success
+            config: ByokRequestConfig,
+        ): ByokTestConnectionResult = ByokTestConnectionResult.Success
 
         override suspend fun estimateMeal(
-            modelId: String,
-            apiKey: String,
+            config: ByokRequestConfig,
             prompt: String,
             image: EncodedMealImage?,
-            enableGoogleSearchGrounding: Boolean,
-        ): GeminiEstimateResult {
+        ): ByokEstimateResult {
             error("Not used in goal test")
         }
     }
