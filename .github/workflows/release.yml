@@ -105,7 +105,16 @@ jobs:
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
-            echo "Manual workflow run: building signed full and foss APK artifacts for $TAG (versionCode=$VERSION_CODE) without publishing a GitHub Release."
+            if [ "${GITHUB_REF}" = "refs/heads/master" ] || [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "Manual workflow run: building signed full and foss APK artifacts for $TAG (versionCode=$VERSION_CODE) without publishing a GitHub Release."
+            else
+              echo "::warning::Manual workflow run on ${GITHUB_REF}: signing secrets and signed APK builds/uploads are restricted to master and v* tags. Running FOSS dependency check, unit tests, and release notes preview only."
+              {
+                echo "### Manual verification notice (${TAG})"
+                echo "- Signing secrets and signed APK builds/uploads are restricted to \`master\` and \`v*\` tags."
+                echo "- Running FOSS dependency hygiene, unit tests, and release notes preview on \`${GITHUB_REF}\`."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
           elif [ "$RELEASE_STATE" = "complete" ]; then
             echo "should_build=false" >> "$GITHUB_OUTPUT"
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
@@ -127,7 +136,7 @@ jobs:
 
               if [ -n "$PREV_TAG" ]; then
                 if PREV_GRADLE="$(gh api -X GET -H "Accept: application/vnd.github.raw+json" -f "ref=${PREV_TAG}" "repos/${GITHUB_REPOSITORY}/contents/app/build.gradle.kts" 2>/dev/null)"; then
-                  PREV_VERSION_CODE="$(printf '%s\n' "$PREV_GRADLE" | sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p; T; q')"
+                  PREV_VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p; T; q' <<< "$PREV_GRADLE")"
                   if [ -n "$PREV_VERSION_CODE" ] && [ "$VERSION_CODE" -le "$PREV_VERSION_CODE" ]; then
                     echo "::error::versionCode ($VERSION_CODE) must be greater than previous release $PREV_TAG's versionCode ($PREV_VERSION_CODE). Bump versionCode in app/build.gradle.kts."
                     exit 1
@@ -262,8 +271,8 @@ jobs:
           FOSS_VERIFY_OUT="$("$APKSIGNER" verify --verbose --print-certs "$FOSS_APK_OUTPUT")"
           printf '%s\n' "$FOSS_VERIFY_OUT"
 
-          FULL_CERT_SHA256="$(printf '%s\n' "$FULL_VERIFY_OUT" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
-          FOSS_CERT_SHA256="$(printf '%s\n' "$FOSS_VERIFY_OUT" | sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')"
+          FULL_CERT_SHA256="$(sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p; T; q' <<< "$FULL_VERIFY_OUT" | tr '[:upper:]' '[:lower:]')"
+          FOSS_CERT_SHA256="$(sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F]{64})[[:space:]]*$/\1/p; T; q' <<< "$FOSS_VERIFY_OUT" | tr '[:upper:]' '[:lower:]')"
           if [ -z "$FULL_CERT_SHA256" ] || [ -z "$FOSS_CERT_SHA256" ]; then
             echo "::error::Could not extract Signer #1 certificate SHA-256 digest from apksigner output."
             exit 1
@@ -283,19 +292,19 @@ jobs:
 
           for apk in "$FULL_APK_OUTPUT" "$FOSS_APK_OUTPUT"; do
             BADGING="$("$AAPT2" dump badging "$apk")"
-            PKG_LINE="$(printf '%s\n' "$BADGING" | grep '^package: ' | head -n 1)"
-            if ! printf '%s' "$PKG_LINE" | grep -Fq "name='com.kcalio.app'" || \
-               ! printf '%s' "$PKG_LINE" | grep -Fq "versionCode='${EXPECTED_VERSION_CODE}'" || \
-               ! printf '%s' "$PKG_LINE" | grep -Fq "versionName='${EXPECTED_VERSION_NAME}'"; then
+            PKG_LINE="$(sed -nE '/^package: /{p; q}' <<< "$BADGING")"
+            if ! grep -Fq "name='com.kcalio.app'" <<< "$PKG_LINE" || \
+               ! grep -Fq "versionCode='${EXPECTED_VERSION_CODE}'" <<< "$PKG_LINE" || \
+               ! grep -Fq "versionName='${EXPECTED_VERSION_NAME}'" <<< "$PKG_LINE"; then
               echo "::error::Unexpected package metadata in $apk: $PKG_LINE (expected com.kcalio.app / $EXPECTED_VERSION_CODE / $EXPECTED_VERSION_NAME)"
               exit 1
             fi
           done
 
           MANIFEST_DUMP="$("$AAPT2" dump xmltree "$FOSS_APK_OUTPUT" --file AndroidManifest.xml)"
-          if printf '%s' "$MANIFEST_DUMP" | grep -Eiq 'mlkit|MlKitInitProvider|aicore|com\.google\.android\.gms|com\.google\.android\.datatransport|com\.google\.firebase'; then
+          if grep -Eiq 'mlkit|MlKitInitProvider|aicore|com\.google\.android\.gms|com\.google\.android\.datatransport|com\.google\.firebase' <<< "$MANIFEST_DUMP"; then
             echo "::error::FOSS release APK AndroidManifest.xml contains forbidden proprietary Google/ML Kit/AICore entries!"
-            printf '%s\n' "$MANIFEST_DUMP" | grep -Ei 'mlkit|MlKitInitProvider|aicore|com\.google\.android\.gms|com\.google\.android\.datatransport|com\.google\.firebase'
+            grep -Ei 'mlkit|MlKitInitProvider|aicore|com\.google\.android\.gms|com\.google\.android\.datatransport|com\.google\.firebase' <<< "$MANIFEST_DUMP"
             exit 1
           fi
 
@@ -404,7 +413,7 @@ jobs:
                       dex_count += 1
                       dex_bytes = zf.read(name)
                       for desc in read_dex_strings(dex_bytes):
-                          if desc.startswith(forbidden_prefixes):
+                          if desc.lstrip("[").startswith(forbidden_prefixes):
                               violations.add(f"{name}: {desc}")
           if dex_count == 0:
               raise SystemExit(f"No classes*.dex found in {apk_path}")
@@ -421,6 +430,7 @@ jobs:
           fi
 
           ASSETS_DIR="$RUNNER_TEMP/release-assets"
+          rm -rf "$ASSETS_DIR"
           mkdir -p "$ASSETS_DIR"
           FULL_APK_NAME="Kcalio-${VERSION_LABEL}.apk"
           FOSS_APK_NAME="Kcalio-${VERSION_LABEL}-foss.apk"
@@ -899,6 +909,13 @@ jobs:
             gh release upload "$RELEASE_TAG" "$FULL_APK_PATH" "$FULL_SHA_PATH" "$FOSS_APK_PATH" "$FOSS_SHA_PATH" --repo "$GH_REPO" --clobber
             SUMMARY_NOTES_SOURCE="existing release notes preserved"
           else
+            # Re-check for an existing draft release with contents: write, because build's contents: read token cannot list drafts.
+            EXISTING_DRAFT="$(gh api --paginate "repos/${GH_REPO}/releases" | jq -sc --arg tag "$RELEASE_TAG" '((add // []) | map(select(.draft == true and .tag_name == $tag)) | .[0]) // empty')"
+            if [ -n "$EXISTING_DRAFT" ]; then
+              echo "::error::A draft GitHub Release for ${RELEASE_TAG} already exists. Publish or delete the draft release before pushing to master."
+              exit 1
+            fi
+
             RELEASE_ARGS=(
               "$RELEASE_TAG"
               "$FULL_APK_PATH"
