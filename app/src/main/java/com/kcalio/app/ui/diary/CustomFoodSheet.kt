@@ -32,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +50,7 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -60,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -72,6 +75,8 @@ import androidx.compose.ui.unit.dp
 import com.kcalio.app.R
 import com.kcalio.app.domain.model.CustomFoodItem
 import com.kcalio.app.domain.model.FoodPortion
+import com.kcalio.app.domain.model.NutritionLabelBasis
+import com.kcalio.app.domain.model.NutritionLabelDraftResult
 import com.kcalio.app.domain.model.PortionFormatter
 import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.StandardPortionUnit
@@ -153,6 +158,9 @@ fun CustomFoodSheet(
         fatPer100g: Double,
         portions: List<FoodPortion>,
     ) -> Unit,
+    onScanNutritionLabel: (() -> Unit)? = null,
+    ocrPrefillDraft: NutritionLabelDraftResult? = null,
+    onConsumeOcrPrefillDraft: () -> Unit = {},
 ) {
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
@@ -168,6 +176,9 @@ fun CustomFoodSheet(
             editingFood = editingFood,
             onDismiss = onDismiss,
             onSave = onSave,
+            onScanNutritionLabel = onScanNutritionLabel,
+            ocrPrefillDraft = ocrPrefillDraft,
+            onConsumeOcrPrefillDraft = onConsumeOcrPrefillDraft,
         )
     }
 }
@@ -231,6 +242,9 @@ internal fun CustomFoodSheetContent(
     ) -> Unit,
     modifier: Modifier = Modifier,
     initialPrimaryUnitMenuExpanded: Boolean = false,
+    onScanNutritionLabel: (() -> Unit)? = null,
+    ocrPrefillDraft: NutritionLabelDraftResult? = null,
+    onConsumeOcrPrefillDraft: () -> Unit = {},
 ) {
     key(editingFood?.id ?: -1L) {
         val sortedExistingPortions = remember(editingFood?.portions) {
@@ -375,6 +389,71 @@ internal fun CustomFoodSheetContent(
             )
         }
 
+        LaunchedEffect(ocrPrefillDraft) {
+            val draft = ocrPrefillDraft ?: return@LaunchedEffect
+            if (draft.name.isNotBlank()) {
+                nameState.setTextAndPlaceCursorAtEnd(draft.name)
+            }
+            if (draft.brand.isNotBlank()) {
+                brandState.setTextAndPlaceCursorAtEnd(draft.brand)
+            }
+            entryMode = when (draft.basis) {
+                NutritionLabelBasis.PER_SERVING -> CustomFoodEntryMode.PER_SERVING
+                NutritionLabelBasis.PER_100G -> CustomFoodEntryMode.PER_100G
+            }
+            draft.kcal?.let { kcalState.setTextAndPlaceCursorAtEnd(formatInputNumber(it)) }
+            draft.proteinG?.let { proteinState.setTextAndPlaceCursorAtEnd(formatInputNumber(it)) }
+            draft.carbsG?.let { carbsState.setTextAndPlaceCursorAtEnd(formatInputNumber(it)) }
+            draft.fatG?.let { fatState.setTextAndPlaceCursorAtEnd(formatInputNumber(it)) }
+
+            val rawUnit = draft.servingUnit?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { PortionUnitNormalizer.normalizeUnitLabel(it) }
+                ?.takeIf { it.isNotBlank() }
+            if (rawUnit != null) {
+                if (rawUnit in PRIMARY_UNIT_PRESETS) {
+                    primaryUnitPreset = rawUnit
+                    primaryCustomUnitState.setTextAndPlaceCursorAtEnd("")
+                } else {
+                    primaryUnitPreset = CUSTOM_UNIT_SENTINEL
+                    primaryCustomUnitState.setTextAndPlaceCursorAtEnd(rawUnit)
+                }
+            } else if (draft.basis == NutritionLabelBasis.PER_100G && draft.servingGrams == null) {
+                primaryUnitPreset = StandardPortionUnit.GRAM.singular
+                primaryCustomUnitState.setTextAndPlaceCursorAtEnd("")
+            }
+
+            val qty = draft.servingQuantity?.takeIf { it.isFinite() && it > 0.0 }
+            if (qty != null) {
+                defaultQtyState.setTextAndPlaceCursorAtEnd(formatInputNumber(qty))
+            }
+
+            val effectiveUnit = rawUnit ?: if (primaryUnitPreset == CUSTOM_UNIT_SENTINEL) {
+                PortionUnitNormalizer.normalizeUnitLabel(primaryCustomUnitState.text.toString())
+            } else {
+                primaryUnitPreset
+            }
+            val isGram = PortionUnitNormalizer.isGramUnit(effectiveUnit)
+            if (isGram) {
+                gramsPerUnitState.setTextAndPlaceCursorAtEnd("1")
+                if (qty == null && draft.servingGrams != null && draft.servingGrams >= 0.1) {
+                    defaultQtyState.setTextAndPlaceCursorAtEnd(formatInputNumber(draft.servingGrams))
+                }
+            } else if (draft.servingGrams != null && draft.servingGrams.isFinite() && draft.servingGrams >= 0.1) {
+                val effectiveQty = qty ?: parsePositiveDecimal(defaultQtyState.text.toString()) ?: 1.0
+                val gramsPerUnit = draft.servingGrams / effectiveQty
+                if (gramsPerUnit.isFinite() && gramsPerUnit >= 0.1) {
+                    gramsPerUnitState.setTextAndPlaceCursorAtEnd(formatInputNumber(gramsPerUnit))
+                } else {
+                    gramsPerUnitState.setTextAndPlaceCursorAtEnd("")
+                }
+            } else {
+                gramsPerUnitState.setTextAndPlaceCursorAtEnd("")
+            }
+
+            validationError = null
+            onConsumeOcrPrefillDraft()
+        }
+
         val switchEntryMode: (CustomFoodEntryMode) -> Unit = { targetMode ->
             if (entryMode != targetMode) {
                 val servingGrams = liveServingGramsState.value
@@ -426,6 +505,31 @@ internal fun CustomFoodSheetContent(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    if (onScanNutritionLabel != null) {
+                        val scanButtonHeight = ButtonDefaults.MinHeight
+                        FilledTonalButton(
+                            onClick = onScanNutritionLabel,
+                            shapes = ButtonDefaults.shapesFor(scanButtonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(scanButtonHeight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_document_scanner),
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.iconSizeFor(scanButtonHeight)),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.custom_food_scan_label),
+                                style = ButtonDefaults.textStyleFor(scanButtonHeight),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
 
                     // Connected entry-mode ToggleButton group
                     val toggleColors = ToggleButtonDefaults.colors(

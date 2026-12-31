@@ -1,6 +1,8 @@
 package com.kcalio.app.ui.navigation
 
 import androidx.navigation3.runtime.NavKey
+import com.kcalio.app.domain.model.ScannerLaunchMode
+import com.kcalio.app.domain.model.ScannerMode
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -24,6 +26,14 @@ sealed interface Route : NavKey {
     data class AiEstimator(
         val targetDateIso: String? = null,
         val initialMealSlotName: String? = null,
+    ) : Route
+
+    @Serializable
+    data class BarcodeScanner(
+        val targetDateIso: String? = null,
+        val initialMealSlotName: String? = null,
+        val initialModeName: String = ScannerMode.BARCODE.name,
+        val launchModeName: String = ScannerLaunchMode.LOG_FOOD.name,
     ) : Route
 
     @Serializable

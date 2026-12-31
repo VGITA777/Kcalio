@@ -12,6 +12,8 @@ import com.kcalio.app.data.ai.ImagePreprocessor
 import com.kcalio.app.data.ai.MultiProviderByokClient
 import com.kcalio.app.data.ai.NanoImagePreprocessor
 import com.kcalio.app.data.ai.NetworkMonitor
+import com.kcalio.app.data.barcode.OpenFoodFactsClient
+import com.kcalio.app.data.barcode.OpenFoodFactsParser
 import com.kcalio.app.data.local.backup.JsonCsvExporter
 import com.kcalio.app.data.local.backup.WalSafeSqliteBackupManager
 import com.kcalio.app.data.local.catalog.CatalogDatabase
@@ -21,12 +23,18 @@ import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.security.EncryptedApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.ocr.AndroidOcrModelManager
+import com.kcalio.app.data.ocr.NutritionLabelOcrEngine
+import com.kcalio.app.data.ocr.OcrModelManager
+import com.kcalio.app.data.ocr.OnnxNutritionLabelOcrEngine
 import com.kcalio.app.data.repository.AiUsageRepository
+import com.kcalio.app.data.repository.BarcodeRepository
 import com.kcalio.app.data.repository.CustomFoodRepository
 import com.kcalio.app.data.repository.DiaryRepository
 import com.kcalio.app.data.repository.FoodCatalogRepository
 import com.kcalio.app.data.repository.GoalRepository
 import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.data.repository.RoomBarcodeRepository
 import com.kcalio.app.data.repository.RoomCustomFoodRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomFoodCatalogRepository
@@ -38,9 +46,12 @@ import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.usecase.CalculateGoalPlanUseCase
 import com.kcalio.app.domain.usecase.CalculateStatisticsSnapshotUseCase
 import com.kcalio.app.domain.usecase.ConfirmAiMealLogUseCase
+import com.kcalio.app.domain.usecase.EnhanceNutritionLabelWithAiUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithByokUseCase
 import com.kcalio.app.domain.usecase.EstimateMealWithRoutingUseCase
+import com.kcalio.app.domain.usecase.LookupBarcodeUseCase
 import com.kcalio.app.domain.usecase.ReconcileAiItemsWithCatalogUseCase
+import com.kcalio.app.domain.usecase.SaveAndLogBarcodeFoodUseCase
 import com.kcalio.app.domain.usecase.SaveGoalPlanUseCase
 import com.kcalio.app.ui.catalog.CatalogViewModel
 import java.util.concurrent.atomic.AtomicBoolean
@@ -85,6 +96,13 @@ data class AppDependencies(
     val estimateMealWithRoutingUseCase: EstimateMealWithRoutingUseCase,
     val reconcileAiItemsWithCatalogUseCase: ReconcileAiItemsWithCatalogUseCase,
     val confirmAiMealLogUseCase: ConfirmAiMealLogUseCase,
+    val barcodeRepository: BarcodeRepository,
+    val openFoodFactsClient: OpenFoodFactsClient,
+    val ocrModelManager: OcrModelManager,
+    val nutritionLabelOcrEngine: NutritionLabelOcrEngine,
+    val lookupBarcodeUseCase: LookupBarcodeUseCase,
+    val saveAndLogBarcodeFoodUseCase: SaveAndLogBarcodeFoodUseCase,
+    val enhanceNutritionLabelWithAiUseCase: EnhanceNutritionLabelWithAiUseCase,
     val walSafeSqliteBackupManager: WalSafeSqliteBackupManager,
     val jsonCsvExporter: JsonCsvExporter,
 )
@@ -167,6 +185,43 @@ class AppContainer(
     }
 
     @Volatile
+    private var openFoodFactsClientCloseable: AutoCloseable? = null
+
+    val openFoodFactsClient: OpenFoodFactsClient by lazy {
+        OpenFoodFactsClient().also { client ->
+            openFoodFactsClientCloseable = client
+        }
+    }
+
+    @Volatile
+    private var ocrModelManagerCloseable: AutoCloseable? = null
+
+    @Volatile
+    private var ocrEngineCloseable: AutoCloseable? = null
+
+    @Volatile
+    private var ocrEngineInstance: OnnxNutritionLabelOcrEngine? = null
+
+    val ocrModelManager: OcrModelManager by lazy {
+        AndroidOcrModelManager(
+            filesDir = appContext.filesDir,
+            ioDispatcher = ioDispatcher,
+            onModelsChanged = { ocrEngineInstance?.invalidateSessions() },
+        ).also { manager ->
+            ocrModelManagerCloseable = manager
+        }
+    }
+
+    val nutritionLabelOcrEngine: NutritionLabelOcrEngine by lazy {
+        OnnxNutritionLabelOcrEngine(
+            modelManager = ocrModelManager,
+        ).also { engine ->
+            ocrEngineInstance = engine
+            ocrEngineCloseable = engine
+        }
+    }
+
+    @Volatile
     private var initializationStarted = false
 
     @Volatile
@@ -214,6 +269,9 @@ class AppContainer(
                     nanoImagePreprocessor
                     networkMonitor
                     geminiNanoClient
+                    openFoodFactsClient
+                    ocrModelManager
+                    nutritionLabelOcrEngine
 
                     themeWarmupDeferred.await()
                     Triple(
@@ -346,6 +404,25 @@ class AppContainer(
         val confirmAiMealLogUseCase = ConfirmAiMealLogUseCase(
             userDatabase = userDatabase,
         )
+        val barcodeRepo: BarcodeRepository = RoomBarcodeRepository(userDatabase)
+        val lookupBarcodeUseCase = LookupBarcodeUseCase(
+            barcodeRepository = barcodeRepo,
+            openFoodFactsClient = openFoodFactsClient,
+            openFoodFactsParser = OpenFoodFactsParser,
+            userPreferencesStore = prefsStore,
+            networkMonitor = networkMonitor,
+        )
+        val saveAndLogBarcodeFoodUseCase = SaveAndLogBarcodeFoodUseCase(
+            userDatabase = userDatabase,
+            barcodeRepository = barcodeRepo,
+            diaryRepository = diaryRepo,
+            customFoodRepository = customFoodRepo,
+        )
+        val enhanceNutritionLabelWithAiUseCase = EnhanceNutritionLabelWithAiUseCase(
+            context = appContext,
+            aiRoutingEngine = aiRoutingEngine,
+            ioDispatcher = ioDispatcher,
+        )
         val walSafeSqliteBackupManager = WalSafeSqliteBackupManager(
             liveDbFileProvider = { appContext.getDatabasePath(UserDatabaseHolder.DATABASE_NAME) },
             cacheDirProvider = { appContext.cacheDir },
@@ -369,6 +446,7 @@ class AppContainer(
             userPreferencesStore = prefsStore,
             contentResolver = appContext.contentResolver,
             ioDispatcher = ioDispatcher,
+            barcodeProductDao = userDatabase.barcodeProductDao(),
         )
 
         return AppDependencies(
@@ -395,6 +473,13 @@ class AppContainer(
             estimateMealWithRoutingUseCase = estimateMealWithRoutingUseCase,
             reconcileAiItemsWithCatalogUseCase = reconcileAiItemsWithCatalogUseCase,
             confirmAiMealLogUseCase = confirmAiMealLogUseCase,
+            barcodeRepository = barcodeRepo,
+            openFoodFactsClient = openFoodFactsClient,
+            ocrModelManager = ocrModelManager,
+            nutritionLabelOcrEngine = nutritionLabelOcrEngine,
+            lookupBarcodeUseCase = lookupBarcodeUseCase,
+            saveAndLogBarcodeFoodUseCase = saveAndLogBarcodeFoodUseCase,
+            enhanceNutritionLabelWithAiUseCase = enhanceNutritionLabelWithAiUseCase,
             walSafeSqliteBackupManager = walSafeSqliteBackupManager,
             jsonCsvExporter = jsonCsvExporter,
         )
@@ -441,6 +526,13 @@ class AppContainer(
     fun close() {
         runCatching { byokClientCloseable?.close() }
         byokClientCloseable = null
+        runCatching { openFoodFactsClientCloseable?.close() }
+        openFoodFactsClientCloseable = null
+        runCatching { ocrEngineCloseable?.close() }
+        ocrEngineCloseable = null
+        ocrEngineInstance = null
+        runCatching { ocrModelManagerCloseable?.close() }
+        ocrModelManagerCloseable = null
         runCatching { networkMonitorCloseable?.close() }
         networkMonitorCloseable = null
         runCatching { geminiNanoCloseable?.close() }

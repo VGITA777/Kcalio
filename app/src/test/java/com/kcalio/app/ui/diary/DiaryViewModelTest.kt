@@ -706,6 +706,106 @@ class DiaryViewModelTest {
         }
     }
 
+    @Test
+    fun scannedFoodEntries_barcodeAndLabelOcr_surfaceInSectionsAndSupportDeleteUndo() = runBlocking {
+        val db = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        val harness = createHarness(db)
+        var vm: DiaryViewModel? = null
+        try {
+            vm = DiaryViewModel(
+                savedStateHandle = SavedStateHandle(),
+                diaryRepository = harness.diaryRepo,
+                customFoodRepository = harness.customFoodRepo,
+                goalRepository = harness.goalRepo,
+                todayProvider = { fixedToday },
+            )
+            vm.awaitState { !it.isLoading }
+
+            val linkedFoodId = harness.customFoodRepo.createCustomFood(
+                name = "Protein Crunch Bar",
+                brand = "Peak",
+                kcalPer100g = 400.0,
+                proteinPer100g = 33.3,
+                carbsPer100g = 35.0,
+                fatPer100g = 12.0,
+                portions = listOf(FoodPortion(unitLabel = "bar", gramsPerUnit = 60.0, defaultQuantity = 1.0, sortOrder = 0)),
+            )
+
+            // Log one BARCODE entry (without custom food link) and one LABEL_OCR entry (linked to custom food)
+            harness.diaryRepo.logScannedFood(
+                date = fixedToday,
+                mealSlot = MealSlot.BREAKFAST,
+                foodName = "Greek Yogurt Cup",
+                grams = 150.0,
+                kcal = 90.0,
+                proteinG = 15.0,
+                carbsG = 5.0,
+                fatG = 0.5,
+                aiSource = AiSource.BARCODE,
+                customFoodId = null,
+                portionQuantity = 1.0,
+                portionUnit = "cup",
+            )
+            val ocrLogId = harness.diaryRepo.logScannedFood(
+                date = fixedToday,
+                mealSlot = MealSlot.SNACKS,
+                foodName = "Protein Crunch Bar",
+                grams = 60.0,
+                kcal = 240.0,
+                proteinG = 20.0,
+                carbsG = 21.0,
+                fatG = 7.2,
+                aiSource = AiSource.LABEL_OCR,
+                customFoodId = linkedFoodId,
+                portionQuantity = 1.0,
+                portionUnit = "bar",
+            )
+
+            val loaded = vm.awaitState {
+                it.summary.entryCount == 2 &&
+                    it.loggedDaySummaries[fixedToday.toString()]?.entryCount == 2
+            }
+            assertEquals(330.0, loaded.summary.totalKcal, 1e-6)
+            assertEquals(35.0, loaded.summary.totalProteinG, 1e-6)
+
+            val bySlot = loaded.mealSlotSections.associateBy { it.mealSlot }
+            val breakfast = bySlot.getValue(MealSlot.BREAKFAST)
+            val barcodeEntry = breakfast.entries.single()
+            assertEquals(AiSource.BARCODE, barcodeEntry.aiSource)
+            assertNull(barcodeEntry.customFoodId)
+            assertEquals("1 cup · 150g", breakfast.entryDisplays.single().portionLabel)
+            assertEquals("90 kcal", breakfast.entryDisplays.single().kcalLabel)
+
+            val snacks = bySlot.getValue(MealSlot.SNACKS)
+            val ocrEntry = snacks.entries.single()
+            assertEquals(AiSource.LABEL_OCR, ocrEntry.aiSource)
+            assertEquals(linkedFoodId, ocrEntry.customFoodId)
+            assertEquals("1 bar · 60g", snacks.entryDisplays.single().portionLabel)
+            assertEquals("240 kcal", snacks.entryDisplays.single().kcalLabel)
+
+            // Soft-delete & undo preserve AiSource.LABEL_OCR and customFoodId
+            vm.softDeleteFoodLog(ocrLogId)
+            val deleted = vm.awaitState {
+                it.summary.entryCount == 1 && it.snackbarEvent?.undoLogId == ocrLogId
+            }
+            assertEquals(90.0, deleted.summary.totalKcal, 1e-6)
+
+            vm.undoSoftDeleteFoodLog(ocrLogId)
+            val restored = vm.awaitState {
+                it.summary.entryCount == 2 && it.snackbarEvent == null
+            }
+            val restoredOcr = restored.mealSlotSections
+                .first { it.mealSlot == MealSlot.SNACKS }
+                .entries
+                .single()
+            assertEquals(AiSource.LABEL_OCR, restoredOcr.aiSource)
+            assertEquals(linkedFoodId, restoredOcr.customFoodId)
+        } finally {
+            vm?.cancelAndJoinScope()
+            db.close()
+        }
+    }
+
     private fun createHarness(db: UserDatabase): RepositoryHarness {
         var clockMs = 1_700_000_000_000L
         val nextClock: () -> Long = { ++clockMs }

@@ -19,7 +19,9 @@ import com.kcalio.app.data.local.backup.WalSafeSqliteBackupManager
 import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStatus
 import com.kcalio.app.data.local.security.ApiKeyStore
+import com.kcalio.app.data.ocr.OcrModelManager
 import com.kcalio.app.data.repository.AiUsageRepository
+import com.kcalio.app.data.repository.BarcodeRepository
 import com.kcalio.app.data.repository.GoalRepository
 import com.kcalio.app.data.repository.WeightRepository
 import com.kcalio.app.domain.model.ActiveGoal
@@ -38,6 +40,7 @@ import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
 import com.kcalio.app.domain.model.GoalValidationError
 import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.domain.model.OcrModelState
 import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.model.UserProfilePreferences
@@ -104,6 +107,10 @@ data class SettingsUiState(
     val todayDate: LocalDate = LocalDate.now(),
     val onDeviceNanoSupported: Boolean = true,
     val isLoaded: Boolean = true,
+    val barcodeOnlineLookupEnabled: Boolean = true,
+    val ocrModelState: OcrModelState = OcrModelState.NotDownloaded,
+    val cachedBarcodeCount: Int = 0,
+    val barcodeCacheMessage: String? = null,
 ) {
     val effectiveRoutingMode: AiRoutingMode
         get() = aiPreferences.effectiveRoutingMode(onDeviceNanoSupported)
@@ -124,6 +131,8 @@ class SettingsViewModel(
     private val saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
     private val todayProvider: () -> LocalDate = LocalDate::now,
     private val onDeviceNanoSupported: Boolean = true,
+    private val barcodeRepository: BarcodeRepository? = null,
+    private val ocrModelManager: OcrModelManager? = null,
 ) : ViewModel() {
 
     private val customModelDraftOverrideFlow: StateFlow<String?> = savedStateHandle.getStateFlow(
@@ -144,6 +153,7 @@ class SettingsViewModel(
     private val clearKeyInputEventIdFlow = MutableStateFlow<Long?>(null)
     private val isVaultBusyFlow = MutableStateFlow(false)
     private val goalFeedbackFlow = MutableStateFlow<VaultStatusMessage?>(null)
+    private val barcodeCacheMessageFlow = MutableStateFlow<String?>(null)
     private val todayDate: LocalDate = todayProvider()
     private val todayIso: String = todayDate.toString()
     private val vaultStatusFlow = MutableStateFlow<VaultStatusMessage?>(
@@ -160,6 +170,8 @@ class SettingsViewModel(
         } else {
             fallbackNanoAvailabilityFlow
         }
+    private val ocrModelStateFlow: StateFlow<OcrModelState> =
+        ocrModelManager?.state ?: MutableStateFlow(OcrModelState.NotDownloaded)
 
     private val eventIdGenerator = AtomicLong(0L)
     private val testConnectionToken = AtomicLong(0L)
@@ -211,6 +223,13 @@ class SettingsViewModel(
         val onDeviceNanoUsage: AiUsageSummary,
     )
 
+    private data class BarcodeAndOcrSnapshot(
+        val barcodeOnlineLookupEnabled: Boolean,
+        val ocrModelState: OcrModelState,
+        val cachedBarcodeCount: Int,
+        val barcodeCacheMessage: String?,
+    )
+
     private data class VaultAndNanoState(
         val isVaultBusy: Boolean,
         val vaultStatusMessage: VaultStatusMessage?,
@@ -220,6 +239,7 @@ class SettingsViewModel(
         val latestWeightKg: Double?,
         val goalFeedback: VaultStatusMessage?,
         val themePreferences: ThemePreferences,
+        val barcodeAndOcr: BarcodeAndOcrSnapshot,
     )
 
     private data class GoalSnapshot(
@@ -303,13 +323,27 @@ class SettingsViewModel(
         )
     }.distinctUntilChanged()
 
+    private val barcodeAndOcrFlow = combine(
+        userPreferencesStore.barcodeOnlineLookupEnabled,
+        ocrModelStateFlow,
+        barcodeRepository?.observeCachedCount()?.distinctUntilChanged() ?: flowOf(0),
+        barcodeCacheMessageFlow,
+    ) { onlineLookupEnabled, ocrState, cachedCount, cacheMessage ->
+        BarcodeAndOcrSnapshot(
+            barcodeOnlineLookupEnabled = onlineLookupEnabled,
+            ocrModelState = ocrState,
+            cachedBarcodeCount = cachedCount,
+            barcodeCacheMessage = cacheMessage,
+        )
+    }.distinctUntilChanged()
+
     private val vaultAndNanoFlow = combine(
         isVaultBusyFlow,
         vaultStatusFlow,
         nanoAvailabilityFlow,
         goalStateFlow,
-        userPreferencesStore.themePreferences,
-    ) { isVaultBusy, vaultStatus, nanoAvailability, goalSnapshot, themePrefs ->
+        combine(userPreferencesStore.themePreferences, barcodeAndOcrFlow, ::Pair),
+    ) { isVaultBusy, vaultStatus, nanoAvailability, goalSnapshot, (themePrefs, barcodeAndOcr) ->
         VaultAndNanoState(
             isVaultBusy = isVaultBusy,
             vaultStatusMessage = vaultStatus,
@@ -319,6 +353,7 @@ class SettingsViewModel(
             latestWeightKg = goalSnapshot.latestWeightKg,
             goalFeedback = goalSnapshot.goalFeedback,
             themePreferences = themePrefs,
+            barcodeAndOcr = barcodeAndOcr,
         )
     }.distinctUntilChanged()
 
@@ -361,6 +396,10 @@ class SettingsViewModel(
             todayDate = todayDate,
             onDeviceNanoSupported = onDeviceNanoSupported,
             isLoaded = true,
+            barcodeOnlineLookupEnabled = vaultAndNano.barcodeAndOcr.barcodeOnlineLookupEnabled,
+            ocrModelState = vaultAndNano.barcodeAndOcr.ocrModelState,
+            cachedBarcodeCount = vaultAndNano.barcodeAndOcr.cachedBarcodeCount,
+            barcodeCacheMessage = vaultAndNano.barcodeAndOcr.barcodeCacheMessage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -370,6 +409,7 @@ class SettingsViewModel(
             vaultStatusMessage = vaultStatusFlow.value,
             todayDate = todayDate,
             onDeviceNanoSupported = onDeviceNanoSupported,
+            ocrModelState = ocrModelStateFlow.value,
             isLoaded = false,
         ),
     )
@@ -1111,6 +1151,71 @@ class SettingsViewModel(
         }
     }
 
+    fun setBarcodeOnlineLookupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                userPreferencesStore.setBarcodeOnlineLookupEnabled(enabled)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep UI resilient if DataStore write fails transiently.
+            }
+        }
+    }
+
+    fun downloadOcrModel() {
+        val manager = ocrModelManager ?: return
+        viewModelScope.launch {
+            try {
+                manager.downloadModelPack()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // OcrModelManager exposes failures via OcrModelState.Error.
+            }
+        }
+    }
+
+    fun cancelOcrModelDownload() {
+        ocrModelManager?.cancelDownload()
+    }
+
+    fun deleteOcrModel() {
+        val manager = ocrModelManager ?: return
+        viewModelScope.launch {
+            try {
+                manager.deleteModelPack()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // OcrModelManager exposes failures via OcrModelState.Error.
+            }
+        }
+    }
+
+    fun clearUnlinkedBarcodeCache() {
+        val repo = barcodeRepository ?: return
+        viewModelScope.launch {
+            try {
+                val removed = repo.clearUnlinkedCache()
+                barcodeCacheMessageFlow.value = if (removed > 0) {
+                    "Removed $removed unlinked cached products."
+                } else {
+                    "No unlinked cached products to remove."
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                barcodeCacheMessageFlow.value = e.message?.takeIf { it.isNotBlank() }
+                    ?: "Could not clear cached barcode products."
+            }
+        }
+    }
+
+    fun clearBarcodeCacheMessage() {
+        barcodeCacheMessageFlow.value = null
+    }
+
     companion object {
         const val KEY_CUSTOM_MODEL_DRAFT = "settings_custom_model_draft"
         const val KEY_IS_CUSTOM_SELECTED_DRAFT = "settings_is_custom_selected_draft"
@@ -1130,6 +1235,8 @@ class SettingsViewModel(
             saveGoalPlanUseCase: SaveGoalPlanUseCase? = null,
             todayProvider: () -> LocalDate = LocalDate::now,
             onDeviceNanoSupported: Boolean = true,
+            barcodeRepository: BarcodeRepository? = null,
+            ocrModelManager: OcrModelManager? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(
@@ -1155,6 +1262,8 @@ class SettingsViewModel(
                     saveGoalPlanUseCase = saveGoalPlanUseCase,
                     todayProvider = todayProvider,
                     onDeviceNanoSupported = onDeviceNanoSupported,
+                    barcodeRepository = barcodeRepository,
+                    ocrModelManager = ocrModelManager,
                 ) as T
             }
         }

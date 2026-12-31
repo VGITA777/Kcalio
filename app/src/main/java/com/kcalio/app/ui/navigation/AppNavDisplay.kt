@@ -30,9 +30,14 @@ import com.kcalio.app.data.ai.GeminiNanoClient
 import com.kcalio.app.data.ai.NetworkMonitor
 import com.kcalio.app.di.AppDependencies
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.NutritionLabelDraftResult
+import com.kcalio.app.domain.model.ScannerLaunchMode
+import com.kcalio.app.domain.model.ScannerMode
 import com.kcalio.app.domain.model.StatisticsFocusSection
 import com.kcalio.app.ui.ai.AiEstimatorScreen
 import com.kcalio.app.ui.ai.AiEstimatorViewModel
+import com.kcalio.app.ui.barcode.BarcodeScannerScreen
+import com.kcalio.app.ui.barcode.BarcodeScannerViewModel
 import com.kcalio.app.ui.catalog.CatalogSearchScreen
 import com.kcalio.app.ui.catalog.CatalogViewModel
 import com.kcalio.app.ui.catalog.ProvideCatalogRowResources
@@ -49,10 +54,16 @@ import com.kcalio.app.ui.statistics.StatisticsScreen
 import com.kcalio.app.ui.statistics.StatisticsViewModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private val NavMotionScheme: MotionScheme = MotionScheme.standard()
+
+private val NavOcrDraftJson = Json {
+    ignoreUnknownKeys = true
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -97,6 +108,22 @@ fun AppNavDisplay(
                 }
                 var pendingStatsFocusSection by rememberSaveable(databaseGeneration) {
                     mutableStateOf<StatisticsFocusSection?>(null)
+                }
+                var pendingCustomFoodOcrDraftJson by rememberSaveable(databaseGeneration) {
+                    mutableStateOf<String?>(null)
+                }
+                var pendingScannedFoodSnackbar by rememberSaveable(databaseGeneration) {
+                    mutableStateOf<String?>(null)
+                }
+                val pendingCustomFoodOcrDraft = remember(pendingCustomFoodOcrDraftJson) {
+                    pendingCustomFoodOcrDraftJson?.let { raw ->
+                        runCatching {
+                            NavOcrDraftJson.decodeFromString(
+                                NutritionLabelDraftResult.serializer(),
+                                raw,
+                            )
+                        }.getOrNull()
+                    }
                 }
                 val navigateToDiaryDate: (String) -> Unit = { dateIso ->
                     pendingDiaryDateIso = dateIso
@@ -194,6 +221,32 @@ fun AppNavDisplay(
                                             ),
                                         )
                                     },
+                                    onOpenBarcodeScanner = { dateIso, mealSlot ->
+                                        navigator.pushDistinct(
+                                            Route.BarcodeScanner(
+                                                targetDateIso = dateIso,
+                                                initialMealSlotName = mealSlot?.name,
+                                                initialModeName = ScannerMode.BARCODE.name,
+                                                launchModeName = ScannerLaunchMode.LOG_FOOD.name,
+                                            ),
+                                        )
+                                    },
+                                    onOpenLabelScannerForCustomFood = {
+                                        navigator.pushDistinct(
+                                            Route.BarcodeScanner(
+                                                initialModeName = ScannerMode.NUTRITION_LABEL.name,
+                                                launchModeName = ScannerLaunchMode.RETURN_NUTRITION_LABEL.name,
+                                            ),
+                                        )
+                                    },
+                                    pendingCustomFoodOcrDraft = pendingCustomFoodOcrDraft,
+                                    onConsumePendingCustomFoodOcrDraft = {
+                                        pendingCustomFoodOcrDraftJson = null
+                                    },
+                                    externalSnackbarMessage = pendingScannedFoodSnackbar,
+                                    onConsumeExternalSnackbarMessage = {
+                                        pendingScannedFoodSnackbar = null
+                                    },
                                     onOpenSettings = {
                                         initialSettingsCategory = null
                                         navigator.pushDistinct(Route.Settings)
@@ -234,6 +287,32 @@ fun AppNavDisplay(
                                         initialSettingsCategory = null
                                         navigator.pushDistinct(Route.Settings)
                                     },
+                                    onOpenBarcodeScanner = {
+                                        navigator.pushDistinct(
+                                            Route.BarcodeScanner(
+                                                targetDateIso = null,
+                                                initialMealSlotName = null,
+                                                initialModeName = ScannerMode.BARCODE.name,
+                                                launchModeName = ScannerLaunchMode.LOG_FOOD.name,
+                                            ),
+                                        )
+                                    },
+                                    onOpenLabelScannerForCustomFood = {
+                                        navigator.pushDistinct(
+                                            Route.BarcodeScanner(
+                                                initialModeName = ScannerMode.NUTRITION_LABEL.name,
+                                                launchModeName = ScannerLaunchMode.RETURN_NUTRITION_LABEL.name,
+                                            ),
+                                        )
+                                    },
+                                    pendingCustomFoodOcrDraft = pendingCustomFoodOcrDraft,
+                                    onConsumePendingCustomFoodOcrDraft = {
+                                        pendingCustomFoodOcrDraftJson = null
+                                    },
+                                    externalSnackbarMessage = pendingScannedFoodSnackbar,
+                                    onConsumeExternalSnackbarMessage = {
+                                        pendingScannedFoodSnackbar = null
+                                    },
                                 )
                             }
 
@@ -247,6 +326,32 @@ fun AppNavDisplay(
                                     reselectEvents = null,
                                     onNavigateBack = { navigator.popSafely(route) },
                                     onOpenSettings = null,
+                                    onOpenBarcodeScanner = {
+                                        navigator.pushDistinct(
+                                            Route.BarcodeScanner(
+                                                targetDateIso = route.targetDateIso,
+                                                initialMealSlotName = route.initialMealSlotName,
+                                                initialModeName = ScannerMode.BARCODE.name,
+                                                launchModeName = ScannerLaunchMode.LOG_FOOD.name,
+                                            ),
+                                        )
+                                    },
+                                    onOpenLabelScannerForCustomFood = {
+                                        navigator.pushDistinct(
+                                            Route.BarcodeScanner(
+                                                initialModeName = ScannerMode.NUTRITION_LABEL.name,
+                                                launchModeName = ScannerLaunchMode.RETURN_NUTRITION_LABEL.name,
+                                            ),
+                                        )
+                                    },
+                                    pendingCustomFoodOcrDraft = pendingCustomFoodOcrDraft,
+                                    onConsumePendingCustomFoodOcrDraft = {
+                                        pendingCustomFoodOcrDraftJson = null
+                                    },
+                                    externalSnackbarMessage = pendingScannedFoodSnackbar,
+                                    onConsumeExternalSnackbarMessage = {
+                                        pendingScannedFoodSnackbar = null
+                                    },
                                 )
                             }
 
@@ -269,6 +374,39 @@ fun AppNavDisplay(
                                     onOpenSettings = {
                                         initialSettingsCategory = SettingsCategory.AI_ESTIMATOR
                                         navigator.pushDistinct(Route.Settings)
+                                    },
+                                )
+                            }
+
+                            entry<Route.BarcodeScanner>(
+                                metadata = NavDisplay.transitionSpec {
+                                    AppTransitions.modalForward(NavMotionScheme)
+                                } + NavDisplay.popTransitionSpec {
+                                    AppTransitions.modalPop(NavMotionScheme)
+                                } + NavDisplay.predictivePopTransitionSpec { swipeEdge ->
+                                    AppTransitions.predictivePop(NavMotionScheme, layoutDirection, swipeEdge)
+                                },
+                            ) { route ->
+                                BarcodeScannerRoute(
+                                    route = route,
+                                    dependencies = dependencies,
+                                    appContext = appContext,
+                                    onNavigateBack = { navigator.popSafely(route) },
+                                    onOpenSettings = {
+                                        initialSettingsCategory = SettingsCategory.BARCODE_AND_OCR
+                                        navigator.pushDistinct(Route.Settings)
+                                    },
+                                    onFoodLogged = { foodName, kcal ->
+                                        pendingScannedFoodSnackbar =
+                                            "Logged $foodName (${kcal.roundToInt()} kcal)"
+                                        navigator.popSafely(route)
+                                    },
+                                    onApplyNutritionLabelResult = { draft ->
+                                        pendingCustomFoodOcrDraftJson = NavOcrDraftJson.encodeToString(
+                                            NutritionLabelDraftResult.serializer(),
+                                            draft,
+                                        )
+                                        navigator.popSafely(route)
                                     },
                                 )
                             }
@@ -362,6 +500,12 @@ private fun DiaryRoute(
     onConsumePendingDiaryDate: () -> Unit,
     onOpenCatalog: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenAiEstimator: (dateIso: String, mealSlot: MealSlot?) -> Unit,
+    onOpenBarcodeScanner: (dateIso: String, mealSlot: MealSlot?) -> Unit,
+    onOpenLabelScannerForCustomFood: () -> Unit,
+    pendingCustomFoodOcrDraft: NutritionLabelDraftResult?,
+    onConsumePendingCustomFoodOcrDraft: () -> Unit,
+    externalSnackbarMessage: String?,
+    onConsumeExternalSnackbarMessage: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStatistics: (StatisticsFocusSection) -> Unit,
 ) {
@@ -385,6 +529,12 @@ private fun DiaryRoute(
         onConsumePendingDiaryDate = onConsumePendingDiaryDate,
         onOpenCatalog = onOpenCatalog,
         onOpenAiEstimator = onOpenAiEstimator,
+        onOpenBarcodeScanner = onOpenBarcodeScanner,
+        onOpenLabelScannerForCustomFood = onOpenLabelScannerForCustomFood,
+        pendingCustomFoodOcrDraft = pendingCustomFoodOcrDraft,
+        onConsumePendingCustomFoodOcrDraft = onConsumePendingCustomFoodOcrDraft,
+        externalSnackbarMessage = externalSnackbarMessage,
+        onConsumeExternalSnackbarMessage = onConsumeExternalSnackbarMessage,
         onOpenSettings = onOpenSettings,
         onOpenStatistics = onOpenStatistics,
     )
@@ -399,6 +549,12 @@ private fun DiaryRouteContent(
     onConsumePendingDiaryDate: () -> Unit,
     onOpenCatalog: (dateIso: String, mealSlot: MealSlot?) -> Unit,
     onOpenAiEstimator: (dateIso: String, mealSlot: MealSlot?) -> Unit,
+    onOpenBarcodeScanner: (dateIso: String, mealSlot: MealSlot?) -> Unit,
+    onOpenLabelScannerForCustomFood: () -> Unit,
+    pendingCustomFoodOcrDraft: NutritionLabelDraftResult?,
+    onConsumePendingCustomFoodOcrDraft: () -> Unit,
+    externalSnackbarMessage: String?,
+    onConsumeExternalSnackbarMessage: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenStatistics: (StatisticsFocusSection) -> Unit,
 ) {
@@ -451,6 +607,12 @@ private fun DiaryRouteContent(
         hasBottomNavigationBar = hasBottomNavigationBar,
         reselectEvents = reselectEvents,
         onOpenStatistics = onOpenStatistics,
+        onOpenBarcodeScanner = onOpenBarcodeScanner,
+        onOpenLabelScannerForCustomFood = onOpenLabelScannerForCustomFood,
+        pendingCustomFoodOcrDraft = pendingCustomFoodOcrDraft,
+        onConsumePendingCustomFoodOcrDraft = onConsumePendingCustomFoodOcrDraft,
+        externalSnackbarMessage = externalSnackbarMessage,
+        onConsumeExternalSnackbarMessage = onConsumeExternalSnackbarMessage,
     )
 }
 
@@ -502,6 +664,12 @@ private fun CatalogRoute(
     reselectEvents: Flow<Route>?,
     onNavigateBack: () -> Unit,
     onOpenSettings: (() -> Unit)?,
+    onOpenBarcodeScanner: () -> Unit,
+    onOpenLabelScannerForCustomFood: () -> Unit,
+    pendingCustomFoodOcrDraft: NutritionLabelDraftResult?,
+    onConsumePendingCustomFoodOcrDraft: () -> Unit,
+    externalSnackbarMessage: String?,
+    onConsumeExternalSnackbarMessage: () -> Unit,
 ) {
     val factory = remember(dependencies, targetDateIso, initialMealSlotName) {
         CatalogViewModel.factory(
@@ -542,6 +710,57 @@ private fun CatalogRoute(
         hasBottomNavigationBar = hasBottomNavigationBar,
         reselectEvents = reselectEvents,
         onOpenSettings = onOpenSettings,
+        onOpenBarcodeScanner = onOpenBarcodeScanner,
+        onOpenLabelScannerForCustomFood = onOpenLabelScannerForCustomFood,
+        pendingCustomFoodOcrDraft = pendingCustomFoodOcrDraft,
+        onConsumePendingCustomFoodOcrDraft = onConsumePendingCustomFoodOcrDraft,
+        externalSnackbarMessage = externalSnackbarMessage,
+        onConsumeExternalSnackbarMessage = onConsumeExternalSnackbarMessage,
+    )
+}
+
+@Composable
+private fun BarcodeScannerRoute(
+    route: Route.BarcodeScanner,
+    dependencies: AppDependencies,
+    appContext: Context,
+    onNavigateBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onFoodLogged: (foodName: String, kcal: Double) -> Unit,
+    onApplyNutritionLabelResult: (NutritionLabelDraftResult) -> Unit,
+) {
+    val factory = remember(
+        dependencies,
+        route.targetDateIso,
+        route.initialMealSlotName,
+        route.initialModeName,
+        route.launchModeName,
+        appContext,
+    ) {
+        BarcodeScannerViewModel.factory(
+            lookupBarcodeUseCase = dependencies.lookupBarcodeUseCase,
+            saveAndLogBarcodeFoodUseCase = dependencies.saveAndLogBarcodeFoodUseCase,
+            enhanceNutritionLabelWithAiUseCase = dependencies.enhanceNutritionLabelWithAiUseCase,
+            ocrModelManager = dependencies.ocrModelManager,
+            nutritionLabelOcrEngine = dependencies.nutritionLabelOcrEngine,
+            barcodeRepository = dependencies.barcodeRepository,
+            userPreferencesStore = dependencies.userPreferencesStore,
+            targetDateIso = route.targetDateIso,
+            initialMealSlotName = route.initialMealSlotName,
+            initialModeName = route.initialModeName,
+            launchModeName = route.launchModeName,
+            appContext = appContext,
+            onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
+        )
+    }
+    val viewModel: BarcodeScannerViewModel = viewModel(factory = factory)
+
+    BarcodeScannerScreen(
+        viewModel = viewModel,
+        onNavigateBack = onNavigateBack,
+        onOpenSettings = onOpenSettings,
+        onFoodLogged = onFoodLogged,
+        onApplyNutritionLabelResult = onApplyNutritionLabelResult,
     )
 }
 
@@ -639,6 +858,8 @@ private fun SettingsRoute(
             weightRepository = dependencies.weightRepository,
             saveGoalPlanUseCase = dependencies.saveGoalPlanUseCase,
             onDeviceNanoSupported = BuildConfig.ENABLE_ON_DEVICE_NANO,
+            barcodeRepository = dependencies.barcodeRepository,
+            ocrModelManager = dependencies.ocrModelManager,
         )
     }
     val settingsViewModel: SettingsViewModel = viewModel(factory = factory)
@@ -678,5 +899,11 @@ private fun SettingsRoute(
         onApplyEndpointUrl = settingsViewModel::applyEndpointUrl,
         onSetAllowLocalHttp = settingsViewModel::setAllowLocalHttp,
         onSelectModel = settingsViewModel::selectModel,
+        onToggleBarcodeOnlineLookup = settingsViewModel::setBarcodeOnlineLookupEnabled,
+        onDownloadOcrModel = settingsViewModel::downloadOcrModel,
+        onCancelOcrModelDownload = settingsViewModel::cancelOcrModelDownload,
+        onDeleteOcrModel = settingsViewModel::deleteOcrModel,
+        onClearUnlinkedBarcodeCache = settingsViewModel::clearUnlinkedBarcodeCache,
+        onClearBarcodeCacheMessage = settingsViewModel::clearBarcodeCacheMessage,
     )
 }

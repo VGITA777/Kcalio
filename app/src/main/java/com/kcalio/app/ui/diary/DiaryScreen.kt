@@ -137,6 +137,7 @@ import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.LoggedDaySummary
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.NutritionLabelDraftResult
 import com.kcalio.app.domain.model.PortionFormatter
 import com.kcalio.app.domain.model.StatisticsFocusSection
 import com.kcalio.app.domain.model.WeightLogEntry
@@ -222,6 +223,7 @@ internal class DiaryRowResources(
     val addPainter: Painter,
     val closePainter: Painter,
     val searchPainter: Painter,
+    val barcodeScannerPainter: Painter,
     val settingsPainter: Painter,
     val arrowDownPainter: Painter,
     val autoAwesomePainter: Painter,
@@ -405,6 +407,12 @@ fun DiaryScreen(
     hasBottomNavigationBar: Boolean = false,
     reselectEvents: Flow<Route>? = null,
     onOpenStatistics: (StatisticsFocusSection) -> Unit = {},
+    onOpenBarcodeScanner: (targetDateIso: String, mealSlot: MealSlot?) -> Unit = { _, _ -> },
+    onOpenLabelScannerForCustomFood: () -> Unit = {},
+    pendingCustomFoodOcrDraft: NutritionLabelDraftResult? = null,
+    onConsumePendingCustomFoodOcrDraft: () -> Unit = {},
+    externalSnackbarMessage: String? = null,
+    onConsumeExternalSnackbarMessage: () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val undoLabel = stringResource(R.string.undo)
@@ -459,6 +467,17 @@ fun DiaryScreen(
                 currentOnUndoSoftDelete(activeSnackbar.undoLogId)
             }
             currentOnConsumeSnackbar(activeSnackbar.id)
+        }
+    }
+
+    val currentOnConsumeExternalSnackbar by rememberUpdatedState(onConsumeExternalSnackbarMessage)
+    if (!externalSnackbarMessage.isNullOrBlank()) {
+        LaunchedEffect(externalSnackbarMessage) {
+            snackbarHostState.showSnackbar(
+                message = externalSnackbarMessage,
+                duration = SnackbarDuration.Short,
+            )
+            currentOnConsumeExternalSnackbar()
         }
     }
 
@@ -671,6 +690,30 @@ fun DiaryScreen(
                                 ) {
                                     FilledTonalButton(
                                         onClick = {
+                                            onOpenBarcodeScanner(
+                                                uiState.selectedDateIso,
+                                                defaultMealSlot(uiState.mealSlotSections),
+                                            )
+                                        },
+                                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            painter = rowResources.barcodeScannerPainter,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.diary_scan_barcode),
+                                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
                                             onOpenAiEstimator(
                                                 uiState.selectedDateIso,
                                                 defaultMealSlot(uiState.mealSlotSections),
@@ -693,6 +736,42 @@ fun DiaryScreen(
                                             softWrap = false,
                                         )
                                     }
+                                }
+                                CopyYesterdayButton(
+                                    isCopying = uiState.isCopyingYesterday,
+                                    copyPainter = rowResources.contentCopyPainter,
+                                    onClick = onCopyYesterday,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            onOpenBarcodeScanner(
+                                                uiState.selectedDateIso,
+                                                defaultMealSlot(uiState.mealSlotSections),
+                                            )
+                                        },
+                                        shapes = ButtonDefaults.shapesFor(buttonHeight),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            painter = rowResources.barcodeScannerPainter,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.diary_scan_barcode),
+                                            style = ButtonDefaults.textStyleFor(buttonHeight),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
                                     CopyYesterdayButton(
                                         isCopying = uiState.isCopyingYesterday,
                                         copyPainter = rowResources.contentCopyPainter,
@@ -700,13 +779,6 @@ fun DiaryScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                            } else {
-                                CopyYesterdayButton(
-                                    isCopying = uiState.isCopyingYesterday,
-                                    copyPainter = rowResources.contentCopyPainter,
-                                    onClick = onCopyYesterday,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
                             }
                         }
                     }
@@ -979,6 +1051,13 @@ fun DiaryScreen(
                         defaultMealSlot(uiState.mealSlotSections),
                     )
                 },
+                onScanBarcode = {
+                    fabMenuExpanded = false
+                    onOpenBarcodeScanner(
+                        uiState.selectedDateIso,
+                        defaultMealSlot(uiState.mealSlotSections),
+                    )
+                },
                 onAiEstimate = {
                     fabMenuExpanded = false
                     onOpenAiEstimator(
@@ -1133,6 +1212,13 @@ fun DiaryScreen(
                     editingCustomFoodId = null
                     activeSheet = ActiveDiarySheet.LOG_CUSTOM_FOOD
                 },
+                onScanNutritionLabel = onOpenLabelScannerForCustomFood,
+                ocrPrefillDraft = if (editingCustomFoodId != null && editingFood == null) {
+                    null
+                } else {
+                    pendingCustomFoodOcrDraft
+                },
+                onConsumeOcrPrefillDraft = onConsumePendingCustomFoodOcrDraft,
             )
         }
 
@@ -1368,6 +1454,7 @@ private fun DiaryFabMenu(
     isAiEnabled: Boolean,
     resources: DiaryRowResources,
     onAddFood: () -> Unit,
+    onScanBarcode: () -> Unit,
     onAiEstimate: () -> Unit,
     onQuickAdd: () -> Unit,
     onCustomFood: () -> Unit,
@@ -1434,6 +1521,16 @@ private fun DiaryFabMenu(
             icon = {
                 Icon(
                     painter = resources.searchPainter,
+                    contentDescription = null,
+                )
+            },
+        )
+        FloatingActionButtonMenuItem(
+            onClick = onScanBarcode,
+            text = { Text(stringResource(R.string.diary_scan_barcode)) },
+            icon = {
+                Icon(
+                    painter = resources.barcodeScannerPainter,
                     contentDescription = null,
                 )
             },
@@ -2450,6 +2547,7 @@ private fun rememberDiaryRowResources(
     val addPainter = painterResource(R.drawable.ic_add)
     val closePainter = painterResource(R.drawable.ic_close)
     val searchPainter = painterResource(R.drawable.ic_search)
+    val barcodeScannerPainter = painterResource(R.drawable.ic_barcode_scanner)
     val settingsPainter = painterResource(R.drawable.ic_settings)
     val arrowDownPainter = painterResource(R.drawable.ic_keyboard_arrow_down)
     val autoAwesomePainter = painterResource(R.drawable.ic_auto_awesome)
@@ -2474,6 +2572,7 @@ private fun rememberDiaryRowResources(
         addPainter,
         closePainter,
         searchPainter,
+        barcodeScannerPainter,
         settingsPainter,
         arrowDownPainter,
         autoAwesomePainter,
@@ -2508,6 +2607,7 @@ private fun rememberDiaryRowResources(
             addPainter = addPainter,
             closePainter = closePainter,
             searchPainter = searchPainter,
+            barcodeScannerPainter = barcodeScannerPainter,
             settingsPainter = settingsPainter,
             arrowDownPainter = arrowDownPainter,
             autoAwesomePainter = autoAwesomePainter,
@@ -2939,6 +3039,8 @@ private fun FoodLogSegmentedRow(
                         AiSource.CLOUD_BYOK -> "Cloud BYOK"
                         AiSource.ON_DEVICE_NANO -> "On-device Nano"
                         AiSource.CATALOG -> "Catalog"
+                        AiSource.BARCODE -> "Barcode"
+                        AiSource.LABEL_OCR -> "Label scan"
                         AiSource.MANUAL -> null
                     }
                     if (sourceLabel != null) {

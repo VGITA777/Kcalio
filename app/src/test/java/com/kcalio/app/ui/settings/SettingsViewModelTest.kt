@@ -20,7 +20,11 @@ import com.kcalio.app.data.local.preferences.UserPreferencesStore
 import com.kcalio.app.data.local.security.ApiKeyStore
 import com.kcalio.app.data.local.user.UserDatabase
 import com.kcalio.app.data.local.user.UserDatabaseHolder
+import com.kcalio.app.data.ocr.OcrModelFiles
+import com.kcalio.app.data.ocr.OcrModelManager
+import com.kcalio.app.data.repository.BarcodeRepository
 import com.kcalio.app.data.repository.RoomAiUsageRepository
+import com.kcalio.app.data.repository.RoomBarcodeRepository
 import com.kcalio.app.data.repository.RoomDiaryRepository
 import com.kcalio.app.data.repository.RoomGoalRepository
 import com.kcalio.app.domain.model.AiProviderPreset
@@ -29,6 +33,8 @@ import com.kcalio.app.domain.model.AiRoutingMode
 import com.kcalio.app.domain.model.AiSource
 import com.kcalio.app.domain.model.AiUsageSummary
 import com.kcalio.app.domain.model.AppColorPalette
+import com.kcalio.app.domain.model.BarcodeProduct
+import com.kcalio.app.domain.model.BarcodeProductSource
 import com.kcalio.app.domain.model.GeminiModelPreset
 import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalCalculationResult
@@ -36,6 +42,7 @@ import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.MealSlot
 import com.kcalio.app.domain.model.NanoAvailabilityState
 import com.kcalio.app.domain.model.NanoFeatureStatus
+import com.kcalio.app.domain.model.OcrModelState
 import com.kcalio.app.domain.model.ParsedMealResult
 import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
@@ -51,6 +58,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
@@ -1248,6 +1257,160 @@ class SettingsViewModelTest {
         }
     }
 
+    @Test
+    fun barcodeAndOcrSettings_toggleOnlineLookup_ocrPackLifecycle_andClearUnlinkedCache() = runBlocking {
+        val harness = createHarness()
+        val barcodeRepo = RoomBarcodeRepository(harness.userDatabase, nowEpochMs = { 1_735_500_000_000L })
+        val tessDir = tempFolder.newFolder("settings_tess")
+        var activeDownloadGate: CompletableDeferred<Unit>? = null
+        val ocrStateFlow = MutableStateFlow<OcrModelState>(OcrModelState.NotDownloaded)
+        val cancelCalls = AtomicInteger(0)
+        val deleteCalls = AtomicInteger(0)
+        val fakeModelManager = object : OcrModelManager {
+            override val state: StateFlow<OcrModelState> = ocrStateFlow
+
+            override suspend fun downloadModelPack() {
+                ocrStateFlow.value = OcrModelState.Downloading(
+                    progressFraction = 0.5f,
+                    bytesRead = 6_362_044L,
+                    totalBytes = 12_724_089L,
+                )
+                activeDownloadGate?.await()
+                if (ocrStateFlow.value is OcrModelState.Downloading) {
+                    ocrStateFlow.value = OcrModelState.Ready(12_724_089L)
+                }
+            }
+
+            override fun cancelDownload() {
+                cancelCalls.incrementAndGet()
+                ocrStateFlow.value = OcrModelState.NotDownloaded
+                activeDownloadGate?.complete(Unit)
+            }
+
+            override suspend fun deleteModelPack() {
+                deleteCalls.incrementAndGet()
+                ocrStateFlow.value = OcrModelState.NotDownloaded
+            }
+
+            override fun getInstalledModelFiles(): OcrModelFiles? =
+                if (ocrStateFlow.value is OcrModelState.Ready) {
+                    OcrModelFiles(File(tessDir, "det.onnx"), File(tessDir, "rec.onnx"))
+                } else {
+                    null
+                }
+
+            override fun refreshState() = Unit
+        }
+
+        var vm1: SettingsViewModel? = null
+        var vm2: SettingsViewModel? = null
+        try {
+            // Seed 2 unlinked products + 1 linked product before launching ViewModel
+            barcodeRepo.cacheProduct(
+                BarcodeProduct(
+                    barcode = "3017620422003",
+                    name = "Unlinked Spread",
+                    kcalPer100g = 539.0,
+                    proteinPer100g = 6.3,
+                    carbsPer100g = 57.5,
+                    fatPer100g = 30.9,
+                    source = BarcodeProductSource.OPEN_FOOD_FACTS,
+                ),
+            )
+            barcodeRepo.cacheProduct(
+                BarcodeProduct(
+                    barcode = "4006381333931",
+                    name = "Unlinked Snack",
+                    kcalPer100g = 350.0,
+                    proteinPer100g = 8.0,
+                    carbsPer100g = 60.0,
+                    fatPer100g = 9.0,
+                    source = BarcodeProductSource.USER_MANUAL,
+                ),
+            )
+            barcodeRepo.saveAsCustomFoodAndLink(
+                BarcodeProduct(
+                    barcode = "5901234123457",
+                    name = "Linked Oats",
+                    kcalPer100g = 380.0,
+                    proteinPer100g = 13.0,
+                    carbsPer100g = 67.0,
+                    fatPer100g = 7.0,
+                    source = BarcodeProductSource.LABEL_OCR,
+                ),
+            )
+
+            vm1 = harness.createViewModel(
+                barcodeRepository = barcodeRepo,
+                ocrModelManager = fakeModelManager,
+            )
+            val initial = vm1.awaitState { it.isLoaded }
+            assertTrue(initial.barcodeOnlineLookupEnabled)
+            assertEquals(OcrModelState.NotDownloaded, initial.ocrModelState)
+            assertEquals(3, initial.cachedBarcodeCount)
+            assertNull(initial.barcodeCacheMessage)
+
+            // 1. Toggle online lookup off -> persists across ViewModel recreation, then toggle back on
+            vm1.setBarcodeOnlineLookupEnabled(false)
+            vm1.awaitState { !it.barcodeOnlineLookupEnabled }
+            vm1.cancelAndJoinScope()
+            vm1 = null
+
+            vm2 = harness.createViewModel(
+                barcodeRepository = barcodeRepo,
+                ocrModelManager = fakeModelManager,
+            )
+            val reloaded = vm2.awaitState { it.isLoaded }
+            assertFalse(reloaded.barcodeOnlineLookupEnabled)
+            vm2.setBarcodeOnlineLookupEnabled(true)
+            vm2.awaitState { it.barcodeOnlineLookupEnabled }
+
+            // 2. OCR pack download -> cancel -> download -> ready -> delete
+            val gate1 = CompletableDeferred<Unit>()
+            activeDownloadGate = gate1
+            vm2.downloadOcrModel()
+            val downloading1 = vm2.awaitState { it.ocrModelState is OcrModelState.Downloading }
+            assertEquals(0.5f, (downloading1.ocrModelState as OcrModelState.Downloading).progressFraction, 1e-4f)
+            vm2.cancelOcrModelDownload()
+            assertEquals(OcrModelState.NotDownloaded, vm2.awaitState { it.ocrModelState == OcrModelState.NotDownloaded }.ocrModelState)
+            assertEquals(1, cancelCalls.get())
+
+            val gate2 = CompletableDeferred<Unit>()
+            activeDownloadGate = gate2
+            vm2.downloadOcrModel()
+            vm2.awaitState { it.ocrModelState is OcrModelState.Downloading }
+            gate2.complete(Unit)
+            val ready = vm2.awaitState { it.ocrModelState is OcrModelState.Ready }
+            assertEquals(12_724_089L, (ready.ocrModelState as OcrModelState.Ready).fileSizeBytes)
+
+            vm2.deleteOcrModel()
+            assertEquals(OcrModelState.NotDownloaded, vm2.awaitState { it.ocrModelState == OcrModelState.NotDownloaded }.ocrModelState)
+            assertEquals(1, deleteCalls.get())
+
+            // 3. Clear unlinked cache deletes only unlinked entries, preserves linked entry, and updates message
+            vm2.clearUnlinkedBarcodeCache()
+            val afterClear = vm2.awaitState { it.cachedBarcodeCount == 1 && it.barcodeCacheMessage != null }
+            assertEquals("Removed 2 unlinked cached products.", afterClear.barcodeCacheMessage)
+            assertNull(barcodeRepo.findCachedProduct("3017620422003"))
+            assertNull(barcodeRepo.findCachedProduct("4006381333931"))
+            assertNotNull(barcodeRepo.findCachedProduct("5901234123457"))
+
+            vm2.clearBarcodeCacheMessage()
+            assertNull(vm2.awaitState { it.barcodeCacheMessage == null }.barcodeCacheMessage)
+
+            // Clearing again with only linked product remaining emits empty-cache feedback
+            vm2.clearUnlinkedBarcodeCache()
+            val afterSecondClear = vm2.awaitState { it.barcodeCacheMessage != null }
+            assertEquals("No unlinked cached products to remove.", afterSecondClear.barcodeCacheMessage)
+            assertEquals(1, afterSecondClear.cachedBarcodeCount)
+        } finally {
+            activeDownloadGate?.complete(Unit)
+            vm1?.cancelAndJoinScope()
+            vm2?.cancelAndJoinScope()
+            harness.close()
+        }
+    }
+
     private inner class TestHarness(
         val userDatabase: UserDatabase,
         val usageRepository: RoomAiUsageRepository,
@@ -1261,6 +1424,8 @@ class SettingsViewModelTest {
             byokAiClient: ByokAiClient = restClient,
             geminiNanoClient: GeminiNanoClient? = null,
             onDeviceNanoSupported: Boolean = true,
+            barcodeRepository: BarcodeRepository? = null,
+            ocrModelManager: OcrModelManager? = null,
         ): SettingsViewModel {
             return SettingsViewModel(
                 savedStateHandle = savedStateHandle,
@@ -1270,6 +1435,8 @@ class SettingsViewModelTest {
                 aiUsageRepository = usageRepository,
                 geminiNanoClient = geminiNanoClient,
                 onDeviceNanoSupported = onDeviceNanoSupported,
+                barcodeRepository = barcodeRepository,
+                ocrModelManager = ocrModelManager,
             )
         }
 

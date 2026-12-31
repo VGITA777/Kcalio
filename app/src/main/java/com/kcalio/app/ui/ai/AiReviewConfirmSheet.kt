@@ -1050,19 +1050,25 @@ private fun ProvenanceBadge(
         AiSource.CATALOG -> MaterialTheme.colorScheme.tertiaryContainer
         AiSource.CLOUD_BYOK -> MaterialTheme.colorScheme.secondaryContainer
         AiSource.ON_DEVICE_NANO -> MaterialTheme.colorScheme.primaryContainer
+        AiSource.BARCODE -> MaterialTheme.colorScheme.tertiaryContainer
+        AiSource.LABEL_OCR -> MaterialTheme.colorScheme.secondaryContainer
         AiSource.MANUAL -> MaterialTheme.colorScheme.surfaceContainerHighest
     }
     val contentColor = when (aiSource) {
         AiSource.CATALOG -> MaterialTheme.colorScheme.onTertiaryContainer
         AiSource.CLOUD_BYOK -> MaterialTheme.colorScheme.onSecondaryContainer
         AiSource.ON_DEVICE_NANO -> MaterialTheme.colorScheme.onPrimaryContainer
+        AiSource.BARCODE -> MaterialTheme.colorScheme.onTertiaryContainer
+        AiSource.LABEL_OCR -> MaterialTheme.colorScheme.onSecondaryContainer
         AiSource.MANUAL -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val labelRes = when (aiSource) {
-        AiSource.CATALOG -> R.string.ai_review_badge_catalog
-        AiSource.CLOUD_BYOK -> R.string.ai_review_badge_cloud_byok
-        AiSource.ON_DEVICE_NANO -> R.string.ai_review_badge_on_device_nano
-        AiSource.MANUAL -> R.string.ai_review_badge_manual
+    val labelText = when (aiSource) {
+        AiSource.CATALOG -> stringResource(R.string.ai_review_badge_catalog)
+        AiSource.CLOUD_BYOK -> stringResource(R.string.ai_review_badge_cloud_byok)
+        AiSource.ON_DEVICE_NANO -> stringResource(R.string.ai_review_badge_on_device_nano)
+        AiSource.BARCODE -> "Barcode"
+        AiSource.LABEL_OCR -> "Label scan"
+        AiSource.MANUAL -> stringResource(R.string.ai_review_badge_manual)
     }
 
     Surface(
@@ -1071,7 +1077,7 @@ private fun ProvenanceBadge(
         modifier = modifier,
     ) {
         Text(
-            text = stringResource(labelRes),
+            text = labelText,
             style = MaterialTheme.typography.labelSmall,
             color = contentColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

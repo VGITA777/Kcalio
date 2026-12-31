@@ -3,6 +3,9 @@ package com.kcalio.app.ui.navigation
 import androidx.compose.runtime.mutableStateOf
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
+import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.ScannerLaunchMode
+import com.kcalio.app.domain.model.ScannerMode
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -10,6 +13,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -220,6 +224,64 @@ class AppNavigatorTest {
         assertTrue(navigator.isTopLevelRoute)
 
         assertFalse(navigator.goBack())
+    }
+
+    @Test
+    fun barcodeScannerRoute_logFoodAndReturnLabel_pushDistinctPopSafelyAndRoundTripSerialize() {
+        val state = createNavigationState()
+        val navigator = AppNavigator(state)
+
+        // 1. LOG_FOOD from Diary
+        val logRoute = Route.BarcodeScanner(
+            targetDateIso = "2026-12-28",
+            initialMealSlotName = MealSlot.LUNCH.name,
+            initialModeName = ScannerMode.BARCODE.name,
+            launchModeName = ScannerLaunchMode.LOG_FOOD.name,
+        )
+        assertTrue(navigator.pushDistinct(logRoute))
+        assertFalse(navigator.pushDistinct(logRoute))
+        assertEquals(logRoute, navigator.currentTopRoute)
+        assertFalse(navigator.isTopLevelRoute)
+
+        // Mismatched expectedTop does not pop; matching expectedTop pops cleanly to Diary
+        assertFalse(navigator.popSafely(expectedTop = Route.Settings))
+        assertTrue(navigator.popSafely(expectedTop = logRoute))
+        assertEquals(Route.Diary, navigator.currentTopRoute)
+        assertTrue(navigator.isTopLevelRoute)
+
+        // 2. RETURN_NUTRITION_LABEL from Foods -> Catalog -> BarcodeScanner
+        navigator.selectTopLevel(Route.Foods)
+        val catalogRoute = Route.Catalog(targetDateIso = "2026-12-28", initialMealSlotName = MealSlot.DINNER.name)
+        val returnLabelRoute = Route.BarcodeScanner(
+            initialModeName = ScannerMode.NUTRITION_LABEL.name,
+            launchModeName = ScannerLaunchMode.RETURN_NUTRITION_LABEL.name,
+        )
+        assertTrue(navigator.pushDistinct(catalogRoute))
+        assertTrue(navigator.pushDistinct(returnLabelRoute))
+        assertFalse(navigator.pushDistinct(returnLabelRoute))
+        assertEquals(returnLabelRoute, navigator.currentTopRoute)
+
+        // Opening Settings from BarcodeScanner and popping unwinds cleanly
+        assertTrue(navigator.pushDistinct(Route.Settings))
+        assertTrue(navigator.goBack())
+        assertEquals(returnLabelRoute, navigator.currentTopRoute)
+        assertTrue(navigator.popSafely(expectedTop = returnLabelRoute))
+        assertEquals(catalogRoute, navigator.currentTopRoute)
+        assertTrue(navigator.popSafely(expectedTop = catalogRoute))
+        assertEquals(Route.Foods, navigator.currentTopRoute)
+
+        // 3. Polymorphic kotlinx.serialization round-trip for BarcodeScanner variants
+        val json = Json { encodeDefaults = true }
+        val routes = listOf(
+            Route.BarcodeScanner(),
+            logRoute,
+            returnLabelRoute,
+        )
+        for (route in routes) {
+            val encoded = json.encodeToString(Route.serializer(), route)
+            val decoded = json.decodeFromString(Route.serializer(), encoded)
+            assertEquals(route, decoded)
+        }
     }
 
     private fun createNavigationState(

@@ -1,0 +1,151 @@
+<resources>
+    <!-- Entry points (Diary, Catalog, CustomFood) -->
+    <string name="diary_scan_barcode">Scan barcode</string>
+    <string name="diary_source_barcode">Barcode</string>
+    <string name="diary_source_label_ocr">Label scan</string>
+    <string name="catalog_scan_barcode_cd">Scan barcode or nutrition label</string>
+    <string name="custom_food_scan_label">Scan nutrition label</string>
+
+    <!-- Scanner Screen -->
+    <string name="barcode_scanner_title">Scanner</string>
+    <string name="barcode_mode_barcode">Barcode</string>
+    <string name="barcode_mode_label">Nutrition label</string>
+    <string name="barcode_close_cd">Close scanner</string>
+    <string name="barcode_torch_on_cd">Turn flashlight off</string>
+    <string name="barcode_torch_off_cd">Turn flashlight on</string>
+    <string name="barcode_manual_entry_cd">Enter barcode manually</string>
+    <string name="barcode_pick_photo_cd">Pick nutrition label photo</string>
+    <string name="barcode_capture_label_cd">Capture nutrition label</string>
+    <string name="barcode_reticle_barcode_cd">Barcode scanning frame. Align a product barcode inside the frame.</string>
+    <string name="barcode_reticle_label_cd">Nutrition label guide. Align the Nutrition Facts panel inside the frame.</string>
+    <string name="barcode_hint_barcode">Point camera at a product barcode</string>
+    <string name="barcode_hint_label">Frame the Nutrition Facts panel, tap to focus, and capture</string>
+    <string name="barcode_zoom_1x">1x</string>
+    <string name="barcode_zoom_2x">2x</string>
+    <string name="barcode_looking_up">Looking up barcode %1$s…</string>
+    <string name="barcode_processing_label">Reading nutrition label…</string>
+    <string name="barcode_recent_scans_title">Recent scans (%1$d)</string>
+    <string name="barcode_recent_scans_toggle_cd">Toggle recent scans</string>
+    <string name="barcode_recent_scans_empty">Scanned products appear here for quick offline logging.</string>
+
+    <!-- Camera Permission & Fallbacks -->
+    <string name="barcode_permission_title">Camera access for scanning</string>
+    <string name="barcode_permission_rationale">Kcalio uses the camera only on your device to read product barcodes and Nutrition Facts labels. No photos are uploaded unless you tap Enhance with AI.</string>
+    <string name="barcode_permission_permanently_denied">Camera permission is turned off in system settings. You can enable it in Settings, or enter a barcode manually or pick a label photo below.</string>
+    <string name="barcode_permission_allow_cta">Allow camera</string>
+    <string name="barcode_permission_settings_cta">Open app settings</string>
+    <string name="barcode_camera_unavailable_title">Camera preview unavailable</string>
+    <string name="barcode_camera_unavailable_body">Unable to start the camera on this device. You can still enter a barcode manually or pick a nutrition label photo.</string>
+    <string name="barcode_fallback_manual_cta">Enter barcode manually</string>
+    <string name="barcode_fallback_pick_photo_cta">Pick label photo</string>
+
+    <!-- Manual Barcode Dialog -->
+    <string name="barcode_manual_dialog_title">Enter barcode</string>
+    <string name="barcode_manual_dialog_body">Type an 8 to 14 digit UPC, EAN, or GTIN barcode printed below the stripes.</string>
+    <string name="barcode_manual_input_label">Barcode digits</string>
+    <string name="barcode_manual_input_placeholder">e.g., 0049000042566</string>
+    <string name="barcode_manual_invalid_error">Enter a valid 8–14 digit UPC, EAN, or GTIN barcode.</string>
+    <string name="barcode_manual_lookup_cta">Look up</string>
+
+    <!-- Not Found / Miss Fallback -->
+    <string name="barcode_not_found_title">Product not found</string>
+    <string name="barcode_not_found_body">Barcode %1$s wasn\'t found in the Open Food Facts database.</string>
+    <string name="barcode_not_found_offline_body">Device is offline and barcode %1$s isn\'t cached locally yet.</string>
+    <string name="barcode_not_found_disabled_body">Online Open Food Facts lookup is off in Settings and barcode %1$s isn\'t cached locally.</string>
+    <string name="barcode_not_found_rate_limited_body">Open Food Facts is temporarily rate-limiting requests. Try again shortly or scan the nutrition label instead.</string>
+    <string name="barcode_not_found_network_error_body">Couldn\'t reach Open Food Facts for barcode %1$s. Scan the nutrition label or enter nutrition manually.</string>
+    <string name="barcode_partial_metadata_body">Open Food Facts has product details for %1$s, but nutrition values are missing. Scan the nutrition label to fill them in.</string>
+    <string name="barcode_scan_label_instead">Scan nutrition label instead</string>
+    <string name="barcode_enter_manually_cta">Enter nutrition manually</string>
+    <string name="barcode_scan_another_cta">Scan another</string>
+
+    <!-- OCR Model Download Card -->
+    <string name="barcode_ocr_pack_title">On-device label reader pack</string>
+    <string name="barcode_ocr_pack_not_downloaded">Download the 12.1 MB PP-OCRv5 Latin pack once to read Nutrition Facts labels offline.</string>
+    <string name="barcode_ocr_pack_downloading">Downloading OCR pack (%1$d%%)…</string>
+    <string name="barcode_ocr_pack_downloading_bytes">Downloading OCR pack (%1$.1f MB)…</string>
+    <string name="barcode_ocr_pack_download_cta">Download pack (12.1 MB)</string>
+    <string name="barcode_ocr_pack_retry_cta">Retry download</string>
+    <string name="barcode_ocr_pack_cancel_cta">Cancel</string>
+    <string name="barcode_ocr_pack_ready_hint">On-device OCR pack ready</string>
+    <string name="barcode_ocr_pack_required_error">Download the PP-OCRv5 OCR pack before scanning a nutrition label.</string>
+    <string name="barcode_ocr_decode_failed">Could not load that image. Please try another photo or frame.</string>
+
+    <!-- Label Crop & Rotate Overlay -->
+    <string name="label_crop_title">Crop nutrition label</string>
+    <string name="label_crop_hint">Drag the corners to frame just the Nutrition Facts panel.</string>
+    <string name="label_crop_rotate_cd">Rotate label 90 degrees</string>
+    <string name="label_crop_reset">Reset</string>
+    <string name="label_crop_scan_cta">Scan label</string>
+    <string name="label_crop_region_cd">Nutrition label crop area. Drag corners or edges to adjust.</string>
+
+    <!-- Scanned Product Log Sheet -->
+    <string name="scanned_product_badge_cached">Cached offline</string>
+    <string name="scanned_product_badge_off">Open Food Facts</string>
+    <string name="scanned_product_badge_my_foods">My Foods</string>
+    <string name="scanned_product_saved_in_my_foods">Saved in My Foods</string>
+    <string name="scanned_product_save_to_my_foods">Save to My Foods</string>
+    <string name="scanned_product_save_to_my_foods_summary">Keep this product in your custom foods list for fast catalog search and portion edits.</string>
+    <string name="scanned_product_edit_nutrition">Edit nutrition</string>
+    <string name="scanned_product_scan_label_instead">Scan label instead</string>
+    <string name="scanned_product_per_100g">Per 100g: %1$s kcal · P %2$sg · C %3$sg · F %4$sg</string>
+
+    <!-- Nutrition Label Review Sheet -->
+    <string name="label_review_title">Review nutrition label</string>
+    <string name="label_review_subtitle">Check every value before saving or logging.</string>
+    <string name="label_review_thumbnail_cd">Captured nutrition label preview</string>
+    <string name="label_review_retake">Retake</string>
+    <string name="label_review_adjust_crop">Adjust crop</string>
+    <string name="label_review_enhance_ai">Enhance with AI</string>
+    <string name="label_review_enhance_ai_hint">Missing or uncertain fields? Tap Enhance with AI to double-check.</string>
+    <string name="label_review_enhancing_ai">Enhancing…</string>
+    <string name="label_review_ai_enhanced_badge">AI enhanced</string>
+    <string name="label_review_basis_per_serving">Per serving</string>
+    <string name="label_review_basis_per_100g">Per 100g</string>
+    <string name="label_review_name_label">Food name</string>
+    <string name="label_review_name_placeholder">e.g., Greek yogurt, Oat bar</string>
+    <string name="label_review_brand_label">Brand (optional)</string>
+    <string name="label_review_kcal_label">Calories (kcal)</string>
+    <string name="label_review_protein_label">Protein (g)</string>
+    <string name="label_review_carbs_label">Carbs (g)</string>
+    <string name="label_review_fat_label">Fat (g)</string>
+    <string name="label_review_confidence_low">Low confidence</string>
+    <string name="label_review_confidence_missing">Missing</string>
+    <string name="label_review_serving_heading">Primary serving</string>
+    <string name="label_review_serving_qty">Qty</string>
+    <string name="label_review_serving_unit">Unit</string>
+    <string name="label_review_serving_custom_unit">Custom unit name</string>
+    <string name="label_review_serving_grams_per_unit">Grams per %1$s</string>
+    <string name="label_review_serving_grams_optional">Serving grams (optional)</string>
+    <string name="label_review_raw_ocr_show">Show raw OCR text</string>
+    <string name="label_review_raw_ocr_hide">Hide raw OCR text</string>
+    <string name="label_review_save_and_log_cta">Save &amp; Log</string>
+    <string name="label_review_apply_custom_food_cta">Apply to Custom Food</string>
+    <string name="label_review_error_name">Enter a food name before continuing.</string>
+    <string name="label_review_error_kcal">Enter valid non-negative calories.</string>
+    <string name="label_review_error_macros">Macros must be valid non-negative numbers.</string>
+    <string name="label_review_error_serving_grams">Enter a serving weight of at least 0.1 g for per-serving labels.</string>
+    <string name="label_review_error_serving_qty">Serving quantity must be greater than 0.</string>
+    <string name="label_review_error_serving_unit">Enter a serving unit name.</string>
+
+    <!-- Settings: Barcode & Label Scanner -->
+    <string name="settings_category_barcode_title">Barcode &amp; label scanner</string>
+    <string name="settings_category_barcode_summary">Open Food Facts lookup, OCR pack &amp; local cache</string>
+    <string name="settings_barcode_lookup_heading">Online product lookup</string>
+    <string name="settings_barcode_off_toggle_title">Open Food Facts lookup</string>
+    <string name="settings_barcode_off_toggle_summary">Look up unknown barcodes via Open Food Facts (ODbL). Turn off for strict offline scanning.</string>
+    <string name="settings_barcode_ocr_heading">On-device nutrition label OCR</string>
+    <string name="settings_barcode_ocr_ready_title">PP-OCRv5 Latin OCR pack installed</string>
+    <string name="settings_barcode_ocr_ready_summary">PP-OCRv5 Mobile (ONNX Runtime) · %1$.1f MB on device</string>
+    <string name="settings_barcode_ocr_not_downloaded_title">OCR pack not downloaded</string>
+    <string name="settings_barcode_ocr_not_downloaded_summary">Required only for scanning printed Nutrition Facts labels offline (~12.1 MB, English &amp; Latin scripts).</string>
+    <string name="settings_barcode_ocr_download_cta">Download pack</string>
+    <string name="settings_barcode_ocr_delete_cta">Remove pack</string>
+    <string name="settings_barcode_cache_heading">Local barcode cache</string>
+    <string name="settings_barcode_cache_count_title">Cached barcode products</string>
+    <string name="settings_barcode_cache_count_format">%1$d products stored offline</string>
+    <string name="settings_barcode_cache_clear_cta">Clear unlinked cache</string>
+    <string name="settings_barcode_cache_clear_summary">Removes cached lookups that are not saved in My Foods.</string>
+    <string name="settings_barcode_cache_cleared_format">Removed %1$d unlinked cached products.</string>
+    <string name="settings_barcode_cache_none_cleared">No unlinked cached products to remove.</string>
+</resources>

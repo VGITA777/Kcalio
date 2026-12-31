@@ -55,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -122,6 +123,7 @@ import com.kcalio.app.domain.model.GoalCalculationInput
 import com.kcalio.app.domain.model.GoalDirection
 import com.kcalio.app.domain.model.GoalMode
 import com.kcalio.app.domain.model.NanoAvailabilityState
+import com.kcalio.app.domain.model.OcrModelState
 import com.kcalio.app.domain.model.ThemeMode
 import com.kcalio.app.domain.model.ThemePreferences
 import com.kcalio.app.domain.model.UserProfilePreferences
@@ -129,6 +131,7 @@ import com.kcalio.app.ui.components.formatLocalizedInteger
 import com.kcalio.app.ui.components.rememberWindowBreakpoints
 import com.kcalio.app.ui.settings.legal.LegalDocuments
 import com.kcalio.app.ui.theme.DataNumeralHeadlineStyle
+import com.kcalio.app.ui.theme.DataNumeralMediumStyle
 import com.kcalio.app.ui.theme.DataNumeralSmallStyle
 import com.kcalio.app.ui.theme.KcalioTheme
 import kotlinx.coroutines.Dispatchers
@@ -150,6 +153,10 @@ enum class SettingsCategory(
     AI_ESTIMATOR(
         titleRes = R.string.settings_category_ai_title,
         iconRes = R.drawable.ic_auto_awesome,
+    ),
+    BARCODE_AND_OCR(
+        titleRes = R.string.settings_category_barcode_title,
+        iconRes = R.drawable.ic_barcode_scanner,
     ),
     DATA_AND_BACKUP(
         titleRes = R.string.settings_category_data_title,
@@ -394,6 +401,12 @@ fun SettingsScreen(
     onApplyEndpointUrl: () -> Unit = {},
     onSetAllowLocalHttp: (Boolean) -> Unit = {},
     onSelectModel: (String) -> Unit = {},
+    onToggleBarcodeOnlineLookup: (Boolean) -> Unit = {},
+    onDownloadOcrModel: () -> Unit = {},
+    onCancelOcrModelDownload: () -> Unit = {},
+    onDeleteOcrModel: () -> Unit = {},
+    onClearUnlinkedBarcodeCache: () -> Unit = {},
+    onClearBarcodeCacheMessage: () -> Unit = {},
 ) {
     val apiKeyFieldState = remember { TextFieldState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -536,6 +549,15 @@ fun SettingsScreen(
     } else {
         ""
     }
+    val barcodeAndOcrSummary = if (uiState.isLoaded) {
+        barcodeAndOcrCategorySummary(
+            onlineLookupEnabled = uiState.barcodeOnlineLookupEnabled,
+            ocrModelState = uiState.ocrModelState,
+            cachedBarcodeCount = uiState.cachedBarcodeCount,
+        )
+    } else {
+        ""
+    }
     val dataBackupSummary = if (uiState.isLoaded) {
         dataBackupCategorySummary(
             isVaultBusy = uiState.isVaultBusy,
@@ -552,6 +574,7 @@ fun SettingsScreen(
     val topBarSubtitle = when (compactSubscreen) {
         SettingsCategory.GOAL_FORMULA -> goalFormulaSummary
         SettingsCategory.AI_ESTIMATOR -> aiEstimatorSummary
+        SettingsCategory.BARCODE_AND_OCR -> barcodeAndOcrSummary
         SettingsCategory.DATA_AND_BACKUP -> dataBackupSummary
         null -> ""
     }
@@ -652,6 +675,7 @@ fun SettingsScreen(
                         SettingsCategoryList(
                             goalFormulaSummary = goalFormulaSummary,
                             aiEstimatorSummary = aiEstimatorSummary,
+                            barcodeAndOcrSummary = barcodeAndOcrSummary,
                             dataBackupSummary = dataBackupSummary,
                             selectedCategory = selectedExpandedCategory,
                             showSelectionHighlight = true,
@@ -693,6 +717,7 @@ fun SettingsScreen(
                             val detailSubtitle = when (category) {
                                 SettingsCategory.GOAL_FORMULA -> goalFormulaSummary
                                 SettingsCategory.AI_ESTIMATOR -> aiEstimatorSummary
+                                SettingsCategory.BARCODE_AND_OCR -> barcodeAndOcrSummary
                                 SettingsCategory.DATA_AND_BACKUP -> dataBackupSummary
                             }
                             Column(
@@ -762,6 +787,12 @@ fun SettingsScreen(
                                         onExportDiaryCsv = onExportDiaryCsv,
                                         onExportWeightCsv = onExportWeightCsv,
                                         onDismissVaultMessage = onDismissVaultMessage,
+                                        onToggleBarcodeOnlineLookup = onToggleBarcodeOnlineLookup,
+                                        onDownloadOcrModel = onDownloadOcrModel,
+                                        onCancelOcrModelDownload = onCancelOcrModelDownload,
+                                        onDeleteOcrModel = onDeleteOcrModel,
+                                        onClearUnlinkedBarcodeCache = onClearUnlinkedBarcodeCache,
+                                        onClearBarcodeCacheMessage = onClearBarcodeCacheMessage,
                                     )
                                 }
                             }
@@ -830,6 +861,7 @@ fun SettingsScreen(
                             SettingsCategoryList(
                                 goalFormulaSummary = goalFormulaSummary,
                                 aiEstimatorSummary = aiEstimatorSummary,
+                                barcodeAndOcrSummary = barcodeAndOcrSummary,
                                 dataBackupSummary = dataBackupSummary,
                                 selectedCategory = null,
                                 showSelectionHighlight = false,
@@ -902,6 +934,12 @@ fun SettingsScreen(
                                 onExportDiaryCsv = onExportDiaryCsv,
                                 onExportWeightCsv = onExportWeightCsv,
                                 onDismissVaultMessage = onDismissVaultMessage,
+                                onToggleBarcodeOnlineLookup = onToggleBarcodeOnlineLookup,
+                                onDownloadOcrModel = onDownloadOcrModel,
+                                onCancelOcrModelDownload = onCancelOcrModelDownload,
+                                onDeleteOcrModel = onDeleteOcrModel,
+                                onClearUnlinkedBarcodeCache = onClearUnlinkedBarcodeCache,
+                                onClearBarcodeCacheMessage = onClearBarcodeCacheMessage,
                                 modifier = sectionModifier,
                             )
                             Spacer(modifier = Modifier.height(24.dp))
@@ -943,6 +981,7 @@ fun SettingsScreen(
 private fun SettingsCategoryList(
     goalFormulaSummary: String,
     aiEstimatorSummary: String,
+    barcodeAndOcrSummary: String,
     dataBackupSummary: String,
     selectedCategory: SettingsCategory?,
     showSelectionHighlight: Boolean,
@@ -968,6 +1007,7 @@ private fun SettingsCategoryList(
                 val summary = when (category) {
                     SettingsCategory.GOAL_FORMULA -> goalFormulaSummary
                     SettingsCategory.AI_ESTIMATOR -> aiEstimatorSummary
+                    SettingsCategory.BARCODE_AND_OCR -> barcodeAndOcrSummary
                     SettingsCategory.DATA_AND_BACKUP -> dataBackupSummary
                 }
                 val badgeBg = if (isSelected) {
@@ -1046,6 +1086,12 @@ private fun SettingsCategoryDetailContent(
     onExportDiaryCsv: (Uri) -> Unit,
     onExportWeightCsv: (Uri) -> Unit,
     onDismissVaultMessage: () -> Unit,
+    onToggleBarcodeOnlineLookup: (Boolean) -> Unit,
+    onDownloadOcrModel: () -> Unit,
+    onCancelOcrModelDownload: () -> Unit,
+    onDeleteOcrModel: () -> Unit,
+    onClearUnlinkedBarcodeCache: () -> Unit,
+    onClearBarcodeCacheMessage: () -> Unit,
     modifier: Modifier = Modifier,
     activeModelId: String = uiState.aiPreferences.activeModelId,
     providerLinks: ProviderLinks? = AiProviderLinks.linksFor(uiState.aiPreferences.providerPreset),
@@ -1199,6 +1245,22 @@ private fun SettingsCategoryDetailContent(
             }
         }
 
+        SettingsCategory.BARCODE_AND_OCR -> {
+            BarcodeAndOcrSettingsSection(
+                onlineLookupEnabled = uiState.barcodeOnlineLookupEnabled,
+                ocrModelState = uiState.ocrModelState,
+                cachedBarcodeCount = uiState.cachedBarcodeCount,
+                barcodeCacheMessage = uiState.barcodeCacheMessage,
+                onToggleOnlineLookup = onToggleBarcodeOnlineLookup,
+                onDownloadOcrModel = onDownloadOcrModel,
+                onCancelOcrModelDownload = onCancelOcrModelDownload,
+                onDeleteOcrModel = onDeleteOcrModel,
+                onClearUnlinkedCache = onClearUnlinkedBarcodeCache,
+                onClearCacheMessage = onClearBarcodeCacheMessage,
+                modifier = modifier,
+            )
+        }
+
         SettingsCategory.DATA_AND_BACKUP -> {
             BackupRestoreSection(
                 isVaultBusy = uiState.isVaultBusy,
@@ -1213,6 +1275,425 @@ private fun SettingsCategoryDetailContent(
                 showHeader = false,
                 modifier = modifier,
             )
+        }
+    }
+}
+
+@Composable
+private fun barcodeAndOcrCategorySummary(
+    onlineLookupEnabled: Boolean,
+    ocrModelState: OcrModelState,
+    cachedBarcodeCount: Int,
+): String {
+    val lookupStatus = if (onlineLookupEnabled) "Open Food Facts on" else "Offline only"
+    val ocrStatus = when (ocrModelState) {
+        is OcrModelState.Ready -> "OCR ready"
+        is OcrModelState.Downloading -> {
+            val pct = (ocrModelState.progressFraction * 100f).roundToInt().coerceIn(0, 100)
+            "OCR downloading ($pct%)"
+        }
+        is OcrModelState.Error -> "OCR retry needed"
+        OcrModelState.NotDownloaded -> "OCR not downloaded"
+    }
+    return if (cachedBarcodeCount > 0) {
+        "$lookupStatus · $ocrStatus · $cachedBarcodeCount cached"
+    } else {
+        "$lookupStatus · $ocrStatus"
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun BarcodeAndOcrSettingsSection(
+    onlineLookupEnabled: Boolean,
+    ocrModelState: OcrModelState,
+    cachedBarcodeCount: Int,
+    barcodeCacheMessage: String?,
+    onToggleOnlineLookup: (Boolean) -> Unit,
+    onDownloadOcrModel: () -> Unit,
+    onCancelOcrModelDownload: () -> Unit,
+    onDeleteOcrModel: () -> Unit,
+    onClearUnlinkedCache: () -> Unit,
+    onClearCacheMessage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val motionScheme = MaterialTheme.motionScheme
+    val sizeAnimSpec = remember(motionScheme) {
+        motionScheme.fastSpatialSpec<IntSize>()
+    }
+    val buttonHeight = ButtonDefaults.MinHeight
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_barcode_lookup_heading),
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+
+            SettingsSegmentedRow(
+                title = stringResource(R.string.settings_barcode_off_toggle_title),
+                supportingText = stringResource(R.string.settings_barcode_off_toggle_summary),
+                onClick = { onToggleOnlineLookup(!onlineLookupEnabled) },
+                index = 0,
+                count = 1,
+                leadingContent = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_public),
+                        contentDescription = null,
+                    )
+                },
+                trailingContent = {
+                    Switch(
+                        checked = onlineLookupEnabled,
+                        onCheckedChange = null,
+                    )
+                },
+                modifier = Modifier.semantics {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(onlineLookupEnabled)
+                },
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_barcode_ocr_heading),
+                    style = MaterialTheme.typography.titleMediumEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .semantics { heading() },
+                )
+
+                val pillBg = when (ocrModelState) {
+                    is OcrModelState.Ready -> MaterialTheme.colorScheme.secondaryContainer
+                    is OcrModelState.Downloading -> MaterialTheme.colorScheme.tertiaryContainer
+                    is OcrModelState.Error -> MaterialTheme.colorScheme.errorContainer
+                    OcrModelState.NotDownloaded -> MaterialTheme.colorScheme.surfaceContainerHighest
+                }
+                val pillFg = when (ocrModelState) {
+                    is OcrModelState.Ready -> MaterialTheme.colorScheme.onSecondaryContainer
+                    is OcrModelState.Downloading -> MaterialTheme.colorScheme.onTertiaryContainer
+                    is OcrModelState.Error -> MaterialTheme.colorScheme.onErrorContainer
+                    OcrModelState.NotDownloaded -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val pillText = when (ocrModelState) {
+                    is OcrModelState.Ready -> "Ready offline"
+                    is OcrModelState.Downloading -> "Downloading"
+                    is OcrModelState.Error -> "Error"
+                    OcrModelState.NotDownloaded -> "Not downloaded"
+                }
+                Text(
+                    text = pillText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = pillFg,
+                    modifier = Modifier
+                        .background(pillBg, CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.extraLarge)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .animateContentSize(animationSpec = sizeAnimSpec)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (ocrModelState) {
+                    OcrModelState.NotDownloaded -> {
+                        Text(
+                            text = stringResource(R.string.settings_barcode_ocr_not_downloaded_title),
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_barcode_ocr_not_downloaded_summary),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = onDownloadOcrModel,
+                            shapes = ButtonDefaults.shapesFor(buttonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_download),
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.settings_barcode_ocr_download_cta),
+                                style = ButtonDefaults.textStyleFor(buttonHeight),
+                            )
+                        }
+                    }
+
+                    is OcrModelState.Downloading -> {
+                        val total = ocrModelState.totalBytes
+                        val statusText = if (total != null && total > 0L) {
+                            val percent = (ocrModelState.progressFraction * 100f).roundToInt().coerceIn(0, 100)
+                            stringResource(R.string.barcode_ocr_pack_downloading, percent)
+                        } else {
+                            val mb = ocrModelState.bytesRead.toDouble() / (1024.0 * 1024.0)
+                            stringResource(R.string.barcode_ocr_pack_downloading_bytes, mb)
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (total != null && total > 0L) {
+                            LinearWavyProgressIndicator(
+                                progress = { ocrModelState.progressFraction.coerceIn(0f, 1f) },
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearWavyProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCancelOcrModelDownload,
+                            shapes = ButtonDefaults.shapesFor(buttonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.barcode_ocr_pack_cancel_cta),
+                                style = ButtonDefaults.textStyleFor(buttonHeight),
+                            )
+                        }
+                    }
+
+                    is OcrModelState.Ready -> {
+                        val sizeMb = ocrModelState.fileSizeBytes.toDouble() / (1024.0 * 1024.0)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_check),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_barcode_ocr_ready_title),
+                                    style = MaterialTheme.typography.titleSmallEmphasized,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_barcode_ocr_ready_summary, sizeMb),
+                                    style = DataNumeralSmallStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onDeleteOcrModel,
+                            shapes = ButtonDefaults.shapesFor(buttonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_delete),
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.settings_barcode_ocr_delete_cta),
+                                style = ButtonDefaults.textStyleFor(buttonHeight),
+                            )
+                        }
+                    }
+
+                    is OcrModelState.Error -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.errorContainer)
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = ocrModelState.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onDownloadOcrModel,
+                            shapes = ButtonDefaults.shapesFor(buttonHeight),
+                            contentPadding = ButtonDefaults.contentPaddingFor(buttonHeight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_download),
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.iconSizeFor(buttonHeight)),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.barcode_ocr_pack_retry_cta),
+                                style = ButtonDefaults.textStyleFor(buttonHeight),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_barcode_cache_heading),
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
+            )
+
+            if (barcodeCacheMessage != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.extraLarge)
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(start = 16.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = barcodeCacheMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onClearCacheMessage,
+                        shapes = IconButtonDefaults.shapes(),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_close),
+                            contentDescription = stringResource(R.string.settings_vault_dismiss),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clip(SettingsSegmentedFirstShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_barcode_scanner),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_barcode_cache_count_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.settings_barcode_cache_count_format,
+                                cachedBarcodeCount,
+                            ),
+                            style = DataNumeralSmallStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = cachedBarcodeCount.toString(),
+                        style = DataNumeralMediumStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                SettingsSegmentedRow(
+                    title = stringResource(R.string.settings_barcode_cache_clear_cta),
+                    supportingText = stringResource(R.string.settings_barcode_cache_clear_summary),
+                    onClick = onClearUnlinkedCache,
+                    enabled = cachedBarcodeCount > 0,
+                    index = 1,
+                    count = 2,
+                    leadingContent = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete),
+                            contentDescription = null,
+                        )
+                    },
+                )
+            }
         }
     }
 }

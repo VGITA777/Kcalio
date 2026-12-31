@@ -107,6 +107,7 @@ import com.kcalio.app.domain.model.CatalogFilter
 import com.kcalio.app.domain.model.FoodOriginType
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.NutritionLabelDraftResult
 import com.kcalio.app.domain.model.PortionFormatter
 import com.kcalio.app.domain.model.PortionUnitNormalizer
 import com.kcalio.app.domain.model.UnifiedFoodItem
@@ -196,6 +197,12 @@ fun CatalogSearchScreen(
     hasBottomNavigationBar: Boolean = false,
     reselectEvents: Flow<Route>? = null,
     onOpenSettings: (() -> Unit)? = null,
+    onOpenBarcodeScanner: () -> Unit = {},
+    onOpenLabelScannerForCustomFood: () -> Unit = {},
+    pendingCustomFoodOcrDraft: NutritionLabelDraftResult? = null,
+    onConsumePendingCustomFoodOcrDraft: () -> Unit = {},
+    externalSnackbarMessage: String? = null,
+    onConsumeExternalSnackbarMessage: () -> Unit = {},
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val searchFieldState = rememberTextFieldState(initialText = uiState.query)
@@ -235,6 +242,17 @@ fun CatalogSearchScreen(
                 duration = SnackbarDuration.Short,
             )
             onConsumeSnackbarEvent(activeSnackbarEvent.id)
+        }
+    }
+
+    val currentOnConsumeExternalSnackbar by rememberUpdatedState(onConsumeExternalSnackbarMessage)
+    if (!externalSnackbarMessage.isNullOrBlank()) {
+        LaunchedEffect(externalSnackbarMessage) {
+            snackbarHostState.showSnackbar(
+                message = externalSnackbarMessage,
+                duration = SnackbarDuration.Short,
+            )
+            currentOnConsumeExternalSnackbar()
         }
     }
 
@@ -393,6 +411,7 @@ fun CatalogSearchScreen(
                         reselectEvents = reselectEvents,
                         onClearQuery = clearSearchQuery,
                         onSearchSubmit = { keyboardController?.hide() },
+                        onOpenBarcodeScanner = onOpenBarcodeScanner,
                         onSelectFilter = onSelectFilter,
                         onSelectQuickQuery = applyQuickQuery,
                         onItemClick = { item -> onSelectItem(item) },
@@ -503,6 +522,7 @@ fun CatalogSearchScreen(
                         reselectEvents = reselectEvents,
                         onClearQuery = clearSearchQuery,
                         onSearchSubmit = { keyboardController?.hide() },
+                        onOpenBarcodeScanner = onOpenBarcodeScanner,
                         onSelectFilter = onSelectFilter,
                         onSelectQuickQuery = applyQuickQuery,
                         onItemClick = { item ->
@@ -593,6 +613,13 @@ fun CatalogSearchScreen(
                 editingCustomFoodId = null
                 showCustomFoodSheet = false
             },
+            onScanNutritionLabel = onOpenLabelScannerForCustomFood,
+            ocrPrefillDraft = if (editingCustomFoodId != null && editingFood == null) {
+                null
+            } else {
+                pendingCustomFoodOcrDraft
+            },
+            onConsumeOcrPrefillDraft = onConsumePendingCustomFoodOcrDraft,
         )
     }
 }
@@ -635,6 +662,12 @@ fun CatalogSearchScreen(
     hasBottomNavigationBar: Boolean = false,
     reselectEvents: Flow<Route>? = null,
     onOpenSettings: (() -> Unit)? = null,
+    onOpenBarcodeScanner: () -> Unit = {},
+    onOpenLabelScannerForCustomFood: () -> Unit = {},
+    pendingCustomFoodOcrDraft: NutritionLabelDraftResult? = null,
+    onConsumePendingCustomFoodOcrDraft: () -> Unit = {},
+    externalSnackbarMessage: String? = null,
+    onConsumeExternalSnackbarMessage: () -> Unit = {},
 ) {
     CatalogSearchScreen(
         uiState = uiState,
@@ -706,6 +739,7 @@ internal class CatalogRowResources(
     val settingsPainter: Painter,
     val addPainter: Painter,
     val searchPainter: Painter,
+    val barcodeScannerPainter: Painter,
     val closePainter: Painter,
     val checkPainter: Painter,
     val nutritionPainter: Painter,
@@ -800,6 +834,7 @@ private fun rememberCatalogRowResources(): CatalogRowResources {
     val settingsPainter = painterResource(R.drawable.ic_settings)
     val addPainter = painterResource(R.drawable.ic_add)
     val searchPainter = painterResource(R.drawable.ic_search)
+    val barcodeScannerPainter = painterResource(R.drawable.ic_barcode_scanner)
     val closePainter = painterResource(R.drawable.ic_close)
     val checkPainter = painterResource(R.drawable.ic_check)
     val nutritionPainter = painterResource(R.drawable.ic_nutrition)
@@ -826,6 +861,7 @@ private fun rememberCatalogRowResources(): CatalogRowResources {
         settingsPainter,
         addPainter,
         searchPainter,
+        barcodeScannerPainter,
         closePainter,
         checkPainter,
         nutritionPainter,
@@ -853,6 +889,7 @@ private fun rememberCatalogRowResources(): CatalogRowResources {
             settingsPainter = settingsPainter,
             addPainter = addPainter,
             searchPainter = searchPainter,
+            barcodeScannerPainter = barcodeScannerPainter,
             closePainter = closePainter,
             checkPainter = checkPainter,
             nutritionPainter = nutritionPainter,
@@ -911,6 +948,7 @@ private fun CatalogListPane(
     bottomContentPadding: Dp,
     onClearQuery: () -> Unit,
     onSearchSubmit: () -> Unit,
+    onOpenBarcodeScanner: () -> Unit,
     onSelectFilter: (CatalogFilter) -> Unit,
     onSelectQuickQuery: (String) -> Unit,
     onItemClick: (UnifiedFoodItem) -> Unit,
@@ -931,6 +969,7 @@ private fun CatalogListPane(
             edgeBleedPadding = edgeBleedPadding,
             onClearQuery = onClearQuery,
             onSearchSubmit = onSearchSubmit,
+            onOpenBarcodeScanner = onOpenBarcodeScanner,
         )
 
         CatalogFilterChipsRow(
@@ -985,8 +1024,10 @@ private fun CatalogSearchBar(
     edgeBleedPadding: Dp,
     onClearQuery: () -> Unit,
     onSearchSubmit: () -> Unit,
+    onOpenBarcodeScanner: () -> Unit,
 ) {
     val placeholderText = stringResource(R.string.catalog_search_hint)
+    val scanBarcodeCd = stringResource(R.string.catalog_scan_barcode_cd)
     val hasQuery by remember(searchFieldState) {
         computedStateOf { searchFieldState.text.isNotEmpty() }
     }
@@ -1009,7 +1050,7 @@ private fun CatalogSearchBar(
                     requestFocusOnMount = true
                     isInputMounted = true
                 }
-                .padding(start = 16.dp, end = if (hasQuery) 4.dp else 16.dp),
+                .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -1034,6 +1075,13 @@ private fun CatalogSearchBar(
                         tint = resources.onSurfaceVariantColor,
                     )
                 }
+            }
+            IconButton(onClick = onOpenBarcodeScanner) {
+                Icon(
+                    painter = resources.barcodeScannerPainter,
+                    contentDescription = scanBarcodeCd,
+                    tint = resources.onSurfaceVariantColor,
+                )
             }
         }
         return
@@ -1075,11 +1123,20 @@ private fun CatalogSearchBar(
                 )
             },
             trailingIcon = {
-                if (hasQuery) {
-                    IconButton(onClick = onClearQuery) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hasQuery) {
+                        IconButton(onClick = onClearQuery) {
+                            Icon(
+                                painter = resources.closePainter,
+                                contentDescription = stringResource(R.string.clear_search),
+                                tint = resources.onSurfaceVariantColor,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onOpenBarcodeScanner) {
                         Icon(
-                            painter = resources.closePainter,
-                            contentDescription = stringResource(R.string.clear_search),
+                            painter = resources.barcodeScannerPainter,
+                            contentDescription = scanBarcodeCd,
                             tint = resources.onSurfaceVariantColor,
                         )
                     }
