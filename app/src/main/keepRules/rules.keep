@@ -13,6 +13,10 @@
 
 -keep class * implements io.ktor.serialization.kotlinx.KotlinxSerializationExtensionProvider { *; }
 
+# ONNX Runtime Android (1.32.0) uses JNI callbacks into ai.onnxruntime.** classes.
+# (io.github.zxing-cpp:android:3.2.2 bundles its own consumer proguard.txt for zxingcpp.**.)
+-keep class ai.onnxruntime.** { *; }
+
 -assumenosideeffects class android.util.Log {
     public static int v(...);
     public static int d(...);
