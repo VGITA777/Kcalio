@@ -13,6 +13,8 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
 ### Added
 - Added support for more AI providers when estimating meals, including **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **Ollama (Local)**, and custom servers.
 - Added separate encrypted API key storage for each AI provider so switching providers keeps your saved keys intact.
@@ -57,7 +59,8 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 - Added local backup and restore for your diary, plus JSON and CSV exports without your Gemini API key.
 - Added an in-app **Privacy policy** page under **Settings → About**.
 
-[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/VGITA777/Kcalio/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/VGITA777/Kcalio/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/VGITA777/Kcalio/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/VGITA777/Kcalio/compare/v1.0...v1.0.1
 [1.0]: https://github.com/VGITA777/Kcalio/releases/tag/v1.0

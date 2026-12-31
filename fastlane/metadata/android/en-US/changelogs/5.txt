@@ -1,0 +1,5 @@
+- Added more AI providers for meal estimation: Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, Ollama (Local), and custom servers.
+- Added separate encrypted API key storage for each provider.
+- Added a fully open-source edition of Kcalio without Google AI components.
+- Updated Settings for provider, model, and optional local server setup.
+- Updated JSON exports and in-app Privacy policy and Terms pages.
