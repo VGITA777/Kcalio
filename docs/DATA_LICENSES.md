@@ -81,5 +81,5 @@ Kcalio's barcode scanner and on-device nutrition label OCR pipeline use 100% ope
 | :--- | :--- | :--- |
 | **Jetpack CameraX** | `androidx.camera:camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-compose` (`1.7.0`) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
 | **ZXing-C++** | `io.github.zxing-cpp:android:3.2.2` | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
-| **ONNX Runtime Android** | `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` | [MIT License](https://opensource.org/licenses/MIT) |
+| **ONNX Runtime Android** | `com.microsoft.onnxruntime:onnxruntime-android:1.28.0` | [MIT License](https://opensource.org/licenses/MIT) |
 | **RapidOCR / PaddleOCR PP-OCRv5 Mobile Latin ONNX Models** | Optional user-triggered download (`ch_PP-OCRv5_det_mobile.onnx` SHA-256 `4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae`, `latin_PP-OCRv5_rec_mobile.onnx` SHA-256 `b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a`) | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |

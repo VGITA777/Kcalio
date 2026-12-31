@@ -18,7 +18,7 @@
 # Surgical JNI keep rules for ONNX Runtime Android (libonnxruntime4j_jni.so).
 # Replaces package-wide `-keep class ai.onnxruntime.** { *; }` so R8 can shrink,
 # optimize, and obfuscate unused ONNX Runtime Java APIs. Native methods are already
-# preserved by AGP defaults, and telemetry classes by onnxruntime-android's consumer rules.
+# preserved by AGP defaults.
 -keep class ai.onnxruntime.OrtException {
     <init>(int, java.lang.String);
 }
