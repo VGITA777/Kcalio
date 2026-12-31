@@ -1,0 +1,1 @@
+Offline-first calorie & macro tracker with 8,400+ foods and optional BYOK AI.

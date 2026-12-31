@@ -1,0 +1,13 @@
+Kcalio is a clean, private, offline-first calorie and macro tracker for Android.
+
+No accounts, no subscriptions, no ads, and no developer servers. All of your nutrition logs, body weight history, goals, and custom foods stay locally on your device.
+
+Key Features:
+- Fast Daily Diary: Log calories, protein, carbs, and fat across Breakfast, Lunch, Dinner, and Snacks with a live progress ring, quick-add entry, and one-tap Copy yesterday.
+- 8,400+ Offline Food Catalog: Search bundled USDA FoodData Central and curated Philippine foods with zero internet required. Save favorites, browse recents, and create custom foods with custom serving units.
+- Body Weight & Trend Charts: Track daily body weight with a 7-day rolling average and inspect 7D, 14D, 30D, and 90D charts for calories, streaks, macros, and meal distribution.
+- Flexible Calorie & Macro Goals: Compute daily targets using a Mifflin-St Jeor timeframe plan (lose, maintain, or gain) or set manual calorie and macro targets.
+- Optional Multi-Provider AI Meal Estimator (BYOK): Describe a meal or attach a photo to estimate portions and macros using your own API key or local server (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, Ollama Local, or Custom endpoints). Review and edit every item before anything is logged.
+- Strong Privacy & Security: Per-provider API keys are encrypted at rest with Tink (AES256-GCM) and Android Keystore, HTTP redirects are disabled, EXIF metadata is stripped from uploaded photos, and cleartext HTTP is blocked except for verified local/private LAN endpoints when explicitly opted in.
+- Full Data Ownership: Back up and restore your complete SQLite database or export key-free JSON and RFC 4180 CSV files anytime.
+- Material 3 Design: Light and Dark themes, Dynamic Color (Android 12+), and curated color palettes.

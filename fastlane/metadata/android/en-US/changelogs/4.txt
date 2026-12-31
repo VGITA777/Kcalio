@@ -1,0 +1,1 @@
+- Fixed an issue where supported Android devices could incorrectly report that on-device Gemini Nano is not supported.
