@@ -1,7 +1,7 @@
 # Terms of Use & Health Disclaimer for Kcalio
 
 **Effective Date:** December 30, 2026  
-**Last Updated:** December 30, 2026  
+**Last Updated:** December 31, 2026  
 **Application:** Kcalio (`com.kcalio.app`)  
 **Source Repository:** [https://github.com/VGITA777/Kcalio](https://github.com/VGITA777/Kcalio)  
 **Software License:** [GNU General Public License v3.0 (GPLv3)](https://github.com/VGITA777/Kcalio/blob/master/LICENSE)
@@ -18,7 +18,7 @@ Kcalio is a free, open-source personal nutrition diary. Please understand these 
 
 ## 1. Acceptance of These Terms
 
-By downloading, installing, or using **Kcalio** (`com.kcalio.app`), you agree to be bound by these Terms of Use & Health Disclaimer. If you do not agree to these terms, do not use Kcalio and uninstall it from your device.
+By downloading, installing, or using **Kcalio** (`com.kcalio.app`, in either its **`foss`** or **`full`** distribution flavor), you agree to be bound by these Terms of Use & Health Disclaimer. If you do not agree to these terms, do not use Kcalio and uninstall it from your device.
 
 - **Personal offline-first tool:** Kcalio is a free, open-source Android nutrition and calorie tracking application maintained by **VGITA777**. It operates locally on your device with no user accounts, no subscriptions, and no developer-operated backend servers.
 - **Related documents:** Your privacy and local data handling are described in the [Privacy Policy](https://github.com/VGITA777/Kcalio/blob/master/PRIVACY_POLICY.md). Source code rights, redistribution, and modification freedoms are governed by the [GNU General Public License v3.0](https://github.com/VGITA777/Kcalio/blob/master/LICENSE).
@@ -45,8 +45,8 @@ Nutrition values and estimates in Kcalio are approximations and may contain erro
 - Reference nutrition values represent general averages and can differ substantially from the specific food you eat due to brand reformulations, regional recipes, preparation methods, moisture loss, or measurement inaccuracies.
 - Any custom foods, quick-add entries, or manual edits you create are solely your responsibility to verify against packaging labels or authoritative nutrition sources.
 
-### 3.2 Optional AI Meal Estimation (Cloud BYOK & On-Device Gemini Nano)
-- Optional AI meal estimation—whether powered by Google's Gemini API using your own API key (Cloud BYOK) or on-device Gemini Nano (`com.google.mlkit:genai-prompt`)—produces **rough automated estimates only**.
+### 3.2 Optional AI Meal Estimation (Multi-Provider BYOK, Local Endpoints & On-Device Gemini Nano)
+- Optional AI meal estimation—whether powered by a cloud BYOK provider (Google Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq), a local/self-hosted endpoint (Ollama or Custom endpoint), or on-device Gemini Nano (`com.google.mlkit:genai-prompt`, available in the `full` build flavor only and omitted from the `foss` build)—produces **rough automated estimates only**.
 - AI models can misidentify dishes, miss hidden ingredients (such as cooking oils, sauces, dressings, or sugars), misjudge portion weights from text or photos, or generate inaccurate calorie and macronutrient values.
 - Kcalio never logs AI outputs automatically: every result opens in an editable **Review & Confirm** sheet. You are solely responsible for reviewing, correcting, or discarding any AI estimate before logging or relying on it.
 
@@ -68,15 +68,15 @@ Nutrition values and estimates in Kcalio are approximations and may contain erro
 
 Consistent with Sections 15–17 of the [GNU General Public License v3.0](https://github.com/VGITA777/Kcalio/blob/master/LICENSE), Kcalio is provided **"AS IS"** and **"AS AVAILABLE"**, without warranty of any kind, whether express, implied, or statutory, including without limitation implied warranties of merchantability, fitness for a particular purpose, accuracy, reliability, uninterrupted availability, or non-infringement.
 
-The developer makes no guarantee that Kcalio will be free of bugs or calculation defects, remain compatible with every Android device or OS update, or continue working with third-party APIs or system services (such as Google Gemini API or Android AICore).
+The developer makes no guarantee that Kcalio will be free of bugs or calculation defects, remain compatible with every Android device or OS update, or continue working with third-party APIs, self-hosted endpoints, or system services (such as Google Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama, or Android AICore in the `full` build).
 
 ---
 
-## 6. Third-Party Services, BYOK API Keys & External Links
+## 6. Third-Party Services, BYOK API Keys, Local Endpoints & External Links
 
-- **Cloud BYOK (Bring Your Own Key):** If you choose to supply your own Google Gemini API key, Kcalio sends meal estimation requests directly from your device over HTTPS to Google's Gemini Developer REST API (`generativelanguage.googleapis.com`). You are solely responsible for safeguarding your API key, complying with Google's [Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/terms) and [Google Privacy Policy](https://policies.google.com/privacy), and paying any usage fees, billing charges, or quota overages incurred on your Google AI Studio or Google Cloud account.
-- **On-device Gemini Nano & Android AICore:** Optional on-device AI inference depends on Android AICore and Google Play services (`com.google.mlkit:genai-prompt`), which are operated and updated by Google and your device manufacturer under their respective terms.
-- **External links:** Kcalio includes optional links to third-party websites (such as GitHub, Google AI Studio, and Google documentation). The developer does not control and is not responsible for the content, availability, policies, or practices of any external website.
+- **Multi-Provider BYOK (Bring Your Own Key) & Local Endpoints:** If you choose to supply an API key or configure a local/custom endpoint, Kcalio sends meal estimation requests directly from your device using pure open-source Ktor and OkHttp (with HTTP redirects disabled) to your selected provider—such as Google's Gemini API (`generativelanguage.googleapis.com`), OpenAI (`api.openai.com/v1`), Anthropic (`api.anthropic.com`), OpenRouter (`openrouter.ai/api/v1`), Groq (`api.groq.com/openai/v1`), Ollama (Local), or a Custom endpoint. API keys are stored per provider in `keysByProvider` inside `encrypted_api_key.pb`. Remote endpoints must use `https://`; cleartext `http://` is permitted solely for verified local or private LAN hosts when **Allow local HTTP** is enabled (`network_security_config.xml` paired with fail-closed endpoint and socket validation). You are solely responsible for safeguarding your API keys, securing any local/custom server you operate, complying with your chosen provider's terms (including Google's [Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/terms), [Google Privacy Policy](https://policies.google.com/privacy), [OpenAI Terms of Use](https://openai.com/policies/terms-of-use), [Anthropic Commercial/Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [OpenRouter Terms of Service](https://openrouter.ai/terms), and [Groq Terms of Use](https://groq.com/terms-of-use)), and paying any usage fees, billing charges, or quota overages incurred on your provider accounts.
+- **On-device Gemini Nano & Android AICore (`full` build only):** In the `full` build flavor, optional on-device AI inference depends on Android AICore and Google Play services (`com.google.mlkit:genai-prompt`), which are operated and updated by Google and your device manufacturer under their respective terms. The **`foss`** build flavor excludes ML Kit, GMS, Firebase, and DataTransport entirely and does not support on-device Gemini Nano.
+- **External links:** Kcalio includes optional links to third-party websites (such as GitHub and supported AI provider portals/documentation). The developer does not control and is not responsible for the content, availability, policies, or practices of any external website.
 
 ---
 

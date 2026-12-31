@@ -21,6 +21,7 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 ### Changed
 - Updated **Settings** so you can choose your AI provider, pick or enter a custom model, and optionally connect to a local network server.
 - Updated JSON exports to include your selected AI provider and model settings while keeping all API keys excluded.
+- Updated the in-app **Privacy policy** and **Terms of use & disclaimer** pages to cover the new AI providers and open-source edition.
 
 ## [1.0.2] - 2026-12-30
 

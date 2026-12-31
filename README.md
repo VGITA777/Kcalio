@@ -30,15 +30,26 @@ Most calorie trackers lock basic tools behind subscriptions, require an account,
 - **Fast Daily Diary** — Track calories, protein, carbs, and fat across Breakfast, Lunch, Dinner, and Snacks with a live progress ring, quick-add entry, one-tap *Copy yesterday*, and daily body weight logging with a 7-day rolling average.
 - **8,400+ Offline Food Catalog** — Instantly search bundled USDA and Philippine foods with zero internet required. Save favorites, browse recents, and create custom foods with your own serving units.
 - **Clear Trends & Charts** — Review 7D, 14D, 30D, and 90D calorie intake against your goal, streaks, macro splits, meal distribution, and body weight trends.
-- **Optional AI Meal Estimation** — Describe a meal in plain text or attach a photo to estimate portions and macros using **your own Gemini API key (BYOK)** or **on-device Gemini Nano** fallback. You always review and edit every estimate before anything is logged.
+- **Optional Multi-Provider AI Meal Estimation (BYOK & Local)** — Describe a meal in plain text or attach a photo to estimate portions and macros using pure open-source Ktor + OkHttp with your choice of **Google Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, **Groq**, **Ollama (Local)**, or any **Custom Endpoint** (Gemini, OpenAI-compatible, or Anthropic protocols). In the `full` build, you can also enable **on-device Gemini Nano** fallback. You always review and edit every estimate before anything is logged.
 - **Flexible Goals & Material 3 Themes** — Calculate daily targets with a Mifflin-St Jeor timeframe plan (lose, maintain, or gain) or set manual macros. Personalize the app with Light/Dark mode, Dynamic Color (Android 12+), and curated palettes (*Botanical Sage, Terracotta Harvest, Coastal Slate, Plum Orchard*).
-- **True Data Ownership** — Zero backend servers. Back up and restore your full `.sqlite` database anytime, or export your diary and weight history to **JSON** and **CSV**.
+- **True Data Ownership** — Zero backend servers. Back up and restore your full `.sqlite` database anytime, or export your diary and weight history to **JSON** and **CSV** (always excluding API keys and Tink keysets).
 
 ---
 
-## Privacy First
+## Build Flavors (`foss` vs `full`)
 
-Kcalio has **no developer backend, no sign-up, and no ads**. Everything is stored locally on your device, and any optional Gemini API key is encrypted at rest using Android Keystore + Tink.
+Kcalio ships two distribution flavors sharing `applicationId = "com.kcalio.app"`:
+
+| Flavor | Target Distribution | Proprietary Google Dependencies | AI Capabilities |
+| :--- | :--- | :--- | :--- |
+| **`foss`** | F-Droid, IzzyOnDroid, privacy-focused installs | **None** (zero `com.google.mlkit`, `com.google.android.gms`, `com.google.android.datatransport`, or `com.google.firebase`; `DependencyInfoBlock` omitted) | Multi-provider BYOK (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama Local, Custom endpoints) over open-source Ktor + OkHttp |
+| **`full`** | GitHub Releases (standard Android) | Includes `com.google.mlkit:genai-prompt` & `genai-schema` for Android AICore | All multi-provider BYOK features **plus** optional on-device **Gemini Nano** inference and `Auto` failover |
+
+---
+
+## Privacy & Security First
+
+Kcalio has **no developer backend, no sign-up, and no ads**. Everything is stored locally on your device, per-provider API keys are encrypted at rest in `encrypted_api_key.pb` using Android Keystore + Tink (`AES256-GCM`), HTTP redirects are disabled, and cleartext `http://` is blocked fail-closed unless **Allow local HTTP** is enabled for verified loopback/private LAN/ULA/`.local` endpoints.
 
 Read the full [Privacy Policy](PRIVACY_POLICY.md) and [Terms of Use & Health Disclaimer](TERMS_OF_USE.md) for complete details.
 
@@ -46,21 +57,40 @@ Read the full [Privacy Policy](PRIVACY_POLICY.md) and [Terms of Use & Health Dis
 
 ## Download
 
-Get the latest signed Android APK (along with its SHA-256 checksum) from [GitHub Releases](https://github.com/VGITA777/Kcalio/releases).
+Get the latest signed Android APKs (`Kcalio-v<version>.apk` for `full` and `Kcalio-v<version>-foss.apk` for `foss`, along with `.sha256` checksums) from [GitHub Releases](https://github.com/VGITA777/Kcalio/releases).
 
 **Requirements:** Android 11+ (API 30+).
 
 ---
 
-## Build from Source
+## Build & Verify from Source
 
-**Requirements:** Android 11+ (API 30+), JDK 21, Android Studio (or Gradle CLI).
+**Requirements:** Android 11+ (API 30+), JDK 21+, Android Studio (or Gradle CLI).
 
 ```bash
 git clone https://github.com/VGITA777/Kcalio.git
 cd Kcalio
-./gradlew :app:assembleDebug
+
+# Verify 100% FOSS dependency hygiene (zero ML Kit / GMS / Firebase / DataTransport)
+./gradlew :app:verifyFossDependencies :app:dependencies --configuration fossReleaseRuntimeClasspath --console=plain
+
+# Run unit tests for both flavors
+./gradlew :app:testFossDebugUnitTest :app:testFullDebugUnitTest
+
+# Build APKs (debug or release)
+./gradlew :app:assembleFossDebug :app:assembleFullDebug
+./gradlew :app:assembleFossRelease :app:assembleFullRelease
 ```
+
+---
+
+## Data, Font & Reproducibility Licenses
+
+See [docs/DATA_LICENSES.md](docs/DATA_LICENSES.md) for licensing and reproducibility details covering:
+- **USDA FoodData Central** Foundation Foods & SR Legacy datasets (CC0 1.0)
+- **Curated Philippine Foods** (`scripts/data/philippine-foods.json`, GPLv3)
+- **Reproducible catalog builder** (`scripts/build-catalog-db.cjs`)
+- **Bundled fonts** (`fraunces.ttf`, `google_sans_code.ttf`, `google_sans_flex.ttf` under SIL OFL 1.1)
 
 ---
 

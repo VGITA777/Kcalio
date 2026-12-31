@@ -68,6 +68,7 @@ class PrivacyPolicyContentParityTest {
             "user.db",
             "kcalio_preferences",
             "encrypted_api_key.pb",
+            "keysByProvider",
             "kcalio_tink_keyset_prefs",
             "kcalio_byok_keyset",
             "catalog.db",
@@ -85,6 +86,20 @@ class PrivacyPolicyContentParityTest {
             "firebaselogging.googleapis.com",
             "generativelanguage.googleapis.com",
             "x-goog-api-key",
+            "api.openai.com/v1",
+            "api.anthropic.com",
+            "anthropic-version: 2023-06-01",
+            "openrouter.ai/api/v1",
+            "api.groq.com/openai/v1",
+            "network_security_config.xml",
+            "ByokEndpointNetworkInterceptor",
+            "ai_provider_preset",
+            "ai_provider_protocol",
+            "ai_provider_base_url",
+            "ai_allow_local_http",
+            "ai_selected_model_id",
+            "foss",
+            "full",
             "PickVisualMedia",
             "TakePicture",
             "cacheDir/ai_images/",
@@ -170,14 +185,20 @@ class PrivacyPolicyContentParityTest {
         assertFalse(filePaths.contains("""path="/""""))
         assertFalse(filePaths.contains("""path=".""""))
 
-        // Zero android.util.Log calls across all main Kotlin sources (Section 7.1 guarantee)
-        val mainSourceRoot = resolveProjectDirectory("app/src/main/java")
+        // Zero android.util.Log calls across all main, foss, and full Kotlin sources (Section 7.1 guarantee)
+        val sourceRoots = listOf(
+            "app/src/main/java",
+            "app/src/foss/java",
+            "app/src/full/java",
+        ).map { rel -> rel to resolveProjectDirectory(rel) }
         val logCallRegex = Regex("""(?m)^\s*import\s+android\.util\.Log\b|\bandroid\.util\.Log\.""")
-        val offenders = mainSourceRoot.walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
-            .filter { file -> logCallRegex.containsMatchIn(file.readText()) }
-            .map { it.relativeTo(mainSourceRoot).path }
-            .toList()
+        val offenders = sourceRoots.flatMap { (rel, root) ->
+            root.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .filter { file -> logCallRegex.containsMatchIn(file.readText()) }
+                .map { file -> "$rel/${file.relativeTo(root).invariantSeparatorsPath}" }
+                .toList()
+        }
         assertEquals(
             "Section 7.1 guarantees zero android.util.Log calls in app code, found in: $offenders",
             emptyList<String>(),
