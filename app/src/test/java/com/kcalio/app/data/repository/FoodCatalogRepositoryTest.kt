@@ -11,8 +11,16 @@ import com.kcalio.app.domain.model.CatalogFoodItem
 import com.kcalio.app.domain.model.FoodOriginType
 import com.kcalio.app.domain.model.FoodPortion
 import com.kcalio.app.domain.model.MealSlot
+import com.kcalio.app.domain.model.UnifiedFoodItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.seconds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -450,6 +458,56 @@ class FoodCatalogRepositoryTest {
             val none = repo.searchFoods("chicken", filter = CatalogFilter.ALL)
             assertTrue(none.isEmpty())
         } finally {
+            userDb.close()
+            catalogDb.close()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun favoriteToggles_neverClobberRefreshedDefaultBrowseCacheUnderReactiveObserver() = runBlocking {
+        val catalogFile = createSeededCatalogDb(
+            listOf(
+                SeedCatalogFood(90000001L, "Jollibee Chickenjoy", "Jollibee", 268.0, 20.5, 10.2, 16.2),
+                SeedCatalogFood(101L, "Brown Rice, Cooked", "USDA", 111.0, 2.6, 23.0, 0.9),
+            ),
+        )
+        val catalogDb = CatalogDatabaseHolder.createFileCatalogDatabaseForTest(catalogFile.absolutePath)
+        val userDb = UserDatabaseHolder.createInMemoryUserDatabaseForTest()
+        var clockMs = 1_700_000_000_000L
+        val repo = RoomFoodCatalogRepository(catalogDb, userDb, nowEpochMs = { ++clockMs })
+
+        val latestItems = MutableStateFlow<List<UnifiedFoodItem>>(emptyList())
+        val collectorJob = launch(Dispatchers.Default) {
+            repo.observeCatalogFavoriteIds()
+                .mapLatest { repo.searchFoods("", filter = CatalogFilter.ALL, limit = 60) }
+                .collect { items -> latestItems.value = items }
+        }
+
+        try {
+            repo.warmUpDefaultBrowse()
+            withTimeout(5.seconds) {
+                latestItems.first { it.size == 2 && !it[0].isFavorite }
+            }
+
+            repeat(25) { index ->
+                val expectedFavorite = index % 2 == 0
+                val toggleJob = launch(Dispatchers.Default) {
+                    repo.setCatalogFavorite(90000001L, expectedFavorite)
+                }
+                val observed = withTimeout(5.seconds) {
+                    latestItems.first { it.size == 2 && it[0].isFavorite == expectedFavorite }
+                }
+                toggleJob.join()
+
+                val cached = requireNotNull(repo.getCachedDefaultBrowse()) {
+                    "Warm cache must not be clobbered after reactive refresh (iteration $index)"
+                }
+                assertEquals(observed, cached)
+                assertEquals(expectedFavorite, cached.first().isFavorite)
+            }
+        } finally {
+            collectorJob.cancel()
             userDb.close()
             catalogDb.close()
         }

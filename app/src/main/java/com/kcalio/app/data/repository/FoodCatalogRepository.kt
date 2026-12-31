@@ -20,6 +20,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.Normalizer
 import java.util.Locale
@@ -64,6 +66,8 @@ class RoomFoodCatalogRepository(
     @Volatile
     private var cachedDefaultBrowseItems: List<UnifiedFoodItem>? = null
 
+    private val defaultBrowseCacheMutex = Mutex()
+
     override fun observeCatalogFavoriteIds(): Flow<Set<Long>> {
         return catalogFavoriteDao.observeFavoriteIds().map { ids -> ids.toHashSet() }
     }
@@ -99,32 +103,40 @@ class RoomFoodCatalogRepository(
     override suspend fun setCatalogFavorite(catalogFoodId: Long, isFavorite: Boolean) {
         ValidationGuards.requirePositiveId(catalogFoodId, "catalogFoodId")
         val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
-        userDatabase.withWriteTransaction {
-            if (isFavorite) {
-                catalogFavoriteDao.insertIgnore(
-                    CatalogFavoriteEntity(
-                        catalogFoodId = catalogFoodId,
-                        createdAt = now,
-                    )
-                )
-            } else {
-                catalogFavoriteDao.deleteByCatalogFoodId(catalogFoodId)
+        withContext(ioDispatcher) {
+            defaultBrowseCacheMutex.withLock {
+                userDatabase.withWriteTransaction {
+                    if (isFavorite) {
+                        catalogFavoriteDao.insertIgnore(
+                            CatalogFavoriteEntity(
+                                catalogFoodId = catalogFoodId,
+                                createdAt = now,
+                            )
+                        )
+                    } else {
+                        catalogFavoriteDao.deleteByCatalogFoodId(catalogFoodId)
+                    }
+                }
+                cachedDefaultBrowseItems = null
             }
         }
-        cachedDefaultBrowseItems = null
     }
 
     override suspend fun setCustomFoodFavorite(customFoodId: Long, isFavorite: Boolean) {
         ValidationGuards.requirePositiveId(customFoodId, "customFoodId")
         val now = ValidationGuards.requireNonNegativeEpochMs(nowEpochMs())
-        userDatabase.withWriteTransaction {
-            customFoodDao.setFavorite(
-                id = customFoodId,
-                isFavorite = isFavorite,
-                updatedAt = now,
-            )
+        withContext(ioDispatcher) {
+            defaultBrowseCacheMutex.withLock {
+                userDatabase.withWriteTransaction {
+                    customFoodDao.setFavorite(
+                        id = customFoodId,
+                        isFavorite = isFavorite,
+                        updatedAt = now,
+                    )
+                }
+                cachedDefaultBrowseItems = null
+            }
         }
-        cachedDefaultBrowseItems = null
     }
 
     override suspend fun getCatalogFoodById(catalogFoodId: Long): CatalogFoodItem? {
@@ -149,41 +161,51 @@ class RoomFoodCatalogRepository(
     }
 
     private suspend fun searchAll(sanitized: String?, limit: Int): List<UnifiedFoodItem> {
+        if (sanitized == null) {
+            return if (limit == DEFAULT_WARMUP_LIMIT) {
+                defaultBrowseCacheMutex.withLock {
+                    val merged = loadDefaultBrowseItems(limit)
+                    val existing = cachedDefaultBrowseItems
+                    if (existing != null && existing == merged) {
+                        existing
+                    } else {
+                        cachedDefaultBrowseItems = merged
+                        merged
+                    }
+                }
+            } else {
+                loadDefaultBrowseItems(limit)
+            }
+        }
+
         val favoriteIds = catalogFavoriteDao.getFavoriteIds().toHashSet()
-        return if (sanitized == null) {
-            val customItems = customFoodDao.getActiveCustomFoods().map { it.toUnified() }
-            val catalogRows = getOrLoadBrowseCatalogRows(limit)
-            val catalogItems = catalogRows.map { row ->
+        val customItems = try {
+            customFoodDao.searchFts(sanitized).map { it.toUnified() }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t.isSqliteException()) emptyList() else throw t
+        }
+        val catalogItems = try {
+            catalogDao.searchFts(sanitized, limit).map { row ->
                 row.toUnified(isFavorite = row.id in favoriteIds)
             }
-            val merged = (customItems + catalogItems).take(limit)
-            if (limit == DEFAULT_WARMUP_LIMIT) {
-                val existing = cachedDefaultBrowseItems
-                if (existing != null && existing == merged) {
-                    return existing
-                }
-                cachedDefaultBrowseItems = merged
-            }
-            merged
-        } else {
-            val customItems = try {
-                customFoodDao.searchFts(sanitized).map { it.toUnified() }
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                if (t.isSqliteException()) emptyList() else throw t
-            }
-            val catalogItems = try {
-                catalogDao.searchFts(sanitized, limit).map { row ->
-                    row.toUnified(isFavorite = row.id in favoriteIds)
-                }
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                if (t.isSqliteException()) emptyList() else throw t
-            }
-            (customItems + catalogItems)
-                .sortedByDescending { it.isFavorite }
-                .take(limit)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (t.isSqliteException()) emptyList() else throw t
         }
+        return (customItems + catalogItems)
+            .sortedByDescending { it.isFavorite }
+            .take(limit)
+    }
+
+    private suspend fun loadDefaultBrowseItems(limit: Int): List<UnifiedFoodItem> {
+        val favoriteIds = catalogFavoriteDao.getFavoriteIds().toHashSet()
+        val customItems = customFoodDao.getActiveCustomFoods().map { it.toUnified() }
+        val catalogRows = getOrLoadBrowseCatalogRows(limit)
+        val catalogItems = catalogRows.map { row ->
+            row.toUnified(isFavorite = row.id in favoriteIds)
+        }
+        return (customItems + catalogItems).take(limit)
     }
 
     private suspend fun getOrLoadBrowseCatalogRows(limit: Int): List<CatalogFoodWithDefaultPortionRow> {

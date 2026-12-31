@@ -29,6 +29,9 @@ Formatting guide for automated GitHub Release notes (.github/workflows/release.y
 - Updated JSON exports to include your saved barcode products and AI provider, model, and barcode lookup settings while keeping all API keys excluded.
 - Updated the in-app **Privacy policy** and **Terms of use & disclaimer** pages to cover the new AI providers, barcode and label scanning, and open-source edition.
 
+### Fixed
+- Fixed an issue where reopening **Food catalog** after starring or unstarring a food could briefly flash a loading screen.
+
 ## [1.0.2] - 2026-12-30
 
 ### Fixed
