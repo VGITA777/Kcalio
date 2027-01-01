@@ -36,14 +36,19 @@ Most calorie trackers lock basic tools behind subscriptions, require an account,
 
 ---
 
-## Build Flavors (`foss` vs `full`)
+## Build Flavors (`full` vs `foss`)
 
-Kcalio ships two distribution flavors sharing `applicationId = "com.kcalio.app"`:
+Kcalio ships in two flavors with identical core features (offline diary, food catalog, barcode & label scanner, charts, themes, backups, and multi-provider BYOK / local AI). The only difference is optional on-device **Gemini Nano** support:
 
-| Flavor | Target Distribution | Proprietary Google Dependencies | AI Capabilities |
+- **`full`** (`Kcalio-v<version>.apk`) — The standard build for most Android users. Includes everything in `foss` **plus** optional on-device **Gemini Nano** meal estimation (with `Auto` fallback) powered by Google's ML Kit and Android AICore on supported devices.
+- **`foss`** (`Kcalio-v<version>-foss.apk`) — The 100% open-source, Google-free build for privacy-focused or de-Googled devices. Contains zero proprietary Google libraries (no ML Kit, GMS, Firebase, or DataTransport) and omits on-device Gemini Nano, while keeping all cloud BYOK and local AI (such as Ollama) features.
+
+Both flavors share `applicationId = "com.kcalio.app"` and the same release signing key, so they cannot be installed side-by-side and you can switch between official GitHub Release builds while keeping your data.
+
+| Flavor | APK | Proprietary Google Dependencies | AI Capabilities |
 | :--- | :--- | :--- | :--- |
-| **`foss`** | GitHub Releases (privacy-focused installs) | **None** (zero `com.google.mlkit`, `com.google.android.gms`, `com.google.android.datatransport`, or `com.google.firebase`; `DependencyInfoBlock` omitted) | Multi-provider BYOK (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama Local, Custom endpoints) over open-source Ktor + OkHttp |
-| **`full`** | GitHub Releases (standard Android) | Includes `com.google.mlkit:genai-prompt` & `genai-schema` for Android AICore | All multi-provider BYOK features **plus** optional on-device **Gemini Nano** inference and `Auto` failover |
+| **`full`** | `Kcalio-v<version>.apk` | Includes `com.google.mlkit:genai-prompt` & `genai-schema` for Android AICore | All multi-provider BYOK & local AI **plus** optional on-device **Gemini Nano** inference and `Auto` failover |
+| **`foss`** | `Kcalio-v<version>-foss.apk` | **None** (zero `com.google.mlkit`, `com.google.android.gms`, `com.google.android.datatransport`, or `com.google.firebase`; `DependencyInfoBlock` omitted) | Multi-provider BYOK (Gemini, OpenAI, Anthropic, OpenRouter, Groq, Ollama Local, Custom endpoints) over open-source Ktor + OkHttp |
 
 ---
 
@@ -57,7 +62,7 @@ Read the full [Privacy Policy](PRIVACY_POLICY.md) and [Terms of Use & Health Dis
 
 ## Download
 
-Get the latest signed Android APKs (`Kcalio-v<version>.apk` for `full` and `Kcalio-v<version>-foss.apk` for `foss`, along with `.sha256` checksums) from [GitHub Releases](https://github.com/VGITA777/Kcalio/releases).
+Get the latest signed Android APKs (`Kcalio-v<version>.apk` for `full` and `Kcalio-v<version>-foss.apk` for `foss`, along with `.sha256` checksums) from [GitHub Releases](https://github.com/VGITA777/Kcalio/releases). See [Build Flavors](#build-flavors-full-vs-foss) above if you are unsure which APK to pick.
 
 **Requirements:** Android 11+ (API 30+).
 
